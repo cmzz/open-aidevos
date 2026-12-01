@@ -26,6 +26,9 @@ importers:
       '@aidevos-open/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@aidevos-open/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@aidevos-open/evidence':
         specifier: workspace:*
         version: link:../../packages/evidence
@@ -47,6 +50,13 @@ importers:
       fastify:
         specifier: ^5.2.1
         version: 5.12.8
+      pg:
+        specifier: ^8.13.3
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.11.11
+        version: 8.23.1
 
   apps/web:
     dependencies:
@@ -78,6 +88,9 @@ importers:
       '@aidevos-open/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@aidevos-open/evidence':
+        specifier: workspace:*
+        version: link:../../packages/evidence
       '@aidevos-open/llm-gateway':
         specifier: workspace:*
         version: link:../../packages/llm-gateway

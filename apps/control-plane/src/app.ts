@@ -3,7 +3,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { ForgeKindSchema, type Attestor, type ForgeKind, type WorkflowDefinition } from '@aidevos-open/contracts';
+import type { Pool } from 'pg';
+import {
+  ForgeKindSchema,
+  type AttestationPayload,
+  type Attestor,
+  type ForgeKind,
+  type GitForgeAdapter,
+  type WorkflowDefinition,
+} from '@aidevos-open/contracts';
+import { createDbPool, PgOrchestrationRepository } from '@aidevos-open/db';
 import { HmacKeyringAttestor } from '@aidevos-open/evidence';
 import {
   detectBatchPathOverlaps,
@@ -11,13 +20,20 @@ import {
   validateAndCompileWorkflow,
   type OpenSpecInput,
 } from '@aidevos-open/openspec';
-import { DagSchedulerEngine } from '@aidevos-open/orchestration';
+import { DagSchedulerEngine, planBatchExecutionWaves } from '@aidevos-open/orchestration';
 import {
   GitForgeRegistry,
   GiteaForgeAdapter,
   GitHubForgeAdapter,
   GitLabForgeAdapter,
 } from '@aidevos-open/forge';
+import {
+  hasRequiredRole,
+  verifyOidcBearerToken,
+  type OidcVerifierConfig,
+  type VerifiedIdentity,
+} from './auth/oidc.js';
+import { PgSpecStore } from './pg-spec-store.js';
 import { TrustedEvidenceAndPublisher } from './publisher-service.js';
 import {
   InMemorySpecStore,
@@ -28,9 +44,12 @@ import {
 
 export interface ControlPlaneOptions {
   authMode?: 'oidc' | 'dev';
+  oidcConfig?: OidcVerifierConfig;
+  pool?: Pool;
   specStore?: SpecStore;
   scheduler?: DagSchedulerEngine;
   attestor?: Attestor;
+  forgeAdapters?: GitForgeAdapter[];
   objectStoreRoot?: string;
   webhookSecrets?: Partial<Record<ForgeKind, string>>;
   webDistDir?: string;
@@ -138,7 +157,13 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   const authMode = options.authMode ?? (process.env.AUTH_MODE === 'oidc' ? 'oidc' : 'dev');
   const objectStoreRoot =
     options.objectStoreRoot ?? path.resolve(process.env.OBJECT_STORE_ROOT ?? './.local-objects');
-  const specStore = options.specStore ?? new InMemorySpecStore();
+  const pgPool =
+    options.pool ??
+    (process.env.DATABASE_URL && process.env.VITEST !== 'true'
+      ? createDbPool(process.env.DATABASE_URL)
+      : undefined);
+  const pgRepo = pgPool ? new PgOrchestrationRepository(pgPool) : null;
+  const specStore = options.specStore ?? (pgPool ? new PgSpecStore(pgPool) : new InMemorySpecStore());
   const specSync = new SpecSyncService(specStore, objectStoreRoot);
   const scheduler = options.scheduler ?? new DagSchedulerEngine();
   const keyId = process.env.ATTESTATION_KEY_ID ?? 'local-dev-v1';
@@ -152,6 +177,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   }
 
   const app = Fastify({ logger: false });
+  const verifiedIdentities = new WeakMap<object, VerifiedIdentity>();
 
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
     const raw = typeof body === 'string' ? body : body.toString('utf8');
@@ -182,12 +208,16 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     .register(new GitHubForgeAdapter('ghe', async () => process.env.GHE_TOKEN ?? ''))
     .register(new GitLabForgeAdapter(async () => process.env.GITLAB_TOKEN ?? ''))
     .register(new GiteaForgeAdapter(async () => process.env.GITEA_TOKEN ?? ''));
+  for (const custom of options.forgeAdapters ?? []) {
+    forgeRegistry.register(custom);
+  }
 
   app.addHook('onRequest', async (request, reply) => {
     const url = request.url;
     if (
       url === '/healthz' ||
       url.startsWith('/api/v1/webhooks/') ||
+      url.startsWith('/api/v1/worker/') ||
       !url.startsWith('/api/')
     ) {
       return;
@@ -200,23 +230,46 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           message: 'OIDC Bearer token required in enterprise mode (no default org fallback).',
         });
       }
+      if (!options.oidcConfig) {
+        return reply.code(401).send({
+          error: 'oidc_verifier_not_configured',
+          message: 'OIDC verification key/issuer must be configured when AUTH_MODE=oidc.',
+        });
+      }
+      try {
+        const identity = verifyOidcBearerToken(auth.slice(7).trim(), options.oidcConfig);
+        verifiedIdentities.set(request, identity);
+        if (request.method !== 'GET' && !hasRequiredRole(identity, 'operator')) {
+          return reply.code(403).send({ error: 'forbidden', message: 'Insufficient RBAC role.' });
+        }
+      } catch (err) {
+        return reply.code(401).send({
+          error: 'invalid_oidc_token',
+          message: err instanceof Error ? err.message : 'OIDC token rejected',
+        });
+      }
     }
   });
 
-  function resolveOrgId(headers: Record<string, string | string[] | undefined>): string {
+  function resolveOrgId(
+    request: { headers: Record<string, string | string[] | undefined> },
+  ): string {
     if (authMode === 'oidc') {
-      const verifiedOrg = headers['x-verified-org-id'];
-      if (typeof verifiedOrg !== 'string' || verifiedOrg.length === 0) {
-        throw new Error('Missing verified org context under OIDC mode');
-      }
-      return verifiedOrg;
+      const id = verifiedIdentities.get(request);
+      if (!id) throw new Error('Missing verified OIDC identity');
+      return id.orgId;
     }
-    const devOrg = headers['x-org-id'];
+    const devOrg = request.headers['x-org-id'];
     return typeof devOrg === 'string' && devOrg.length > 0 ? devOrg : DEFAULT_ORG_ID;
   }
 
-  function resolveActor(headers: Record<string, string | string[] | undefined>): string {
-    const actor = headers['x-actor-subject'];
+  function resolveActor(
+    request: { headers: Record<string, string | string[] | undefined> },
+  ): string {
+    if (authMode === 'oidc') {
+      return verifiedIdentities.get(request)?.subject ?? 'unknown-oidc-actor';
+    }
+    const actor = request.headers['x-actor-subject'];
     return typeof actor === 'string' && actor.length > 0 ? actor : 'dev-operator@local';
   }
 
@@ -224,6 +277,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     status: 'ok',
     service: 'aidevos-open-control-plane',
     authMode,
+    persistence: pgPool ? 'postgres' : 'memory',
     forges: forgeRegistry.listKinds(),
   }));
 
@@ -232,12 +286,12 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   }));
 
   app.get('/api/v1/templates', async (request) => {
-    const orgId = resolveOrgId(request.headers);
+    const orgId = resolveOrgId(request);
     return { templates: scheduler.listTemplates(orgId) };
   });
 
   app.post('/api/v1/templates', async (request, reply) => {
-    const orgId = resolveOrgId(request.headers);
+    const orgId = resolveOrgId(request);
     try {
       const created = scheduler.registerTemplate(orgId, unwrapBody<unknown>(request.body));
       return reply.code(201).send(created);
@@ -250,7 +304,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   });
 
   app.post('/api/v1/projects', async (request, reply) => {
-    const orgId = resolveOrgId(request.headers);
+    const orgId = resolveOrgId(request);
     const body = unwrapBody<{
       id?: string;
       forgeKind: ForgeKind;
@@ -278,17 +332,20 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     };
 
     await specStore.createProject(project);
+    if (pgRepo) {
+      await pgRepo.upsertOrgAndDefaultQuota(orgId, `org-${orgId.slice(0, 8)}`).catch(() => undefined);
+    }
     return reply.code(201).send(project);
   });
 
   app.get('/api/v1/projects', async (request) => {
-    const orgId = resolveOrgId(request.headers);
+    const orgId = resolveOrgId(request);
     const projects = await specStore.listProjects(orgId);
     return { projects };
   });
 
   app.post<{ Params: { id: string } }>('/api/v1/projects/:id/sync-specs', async (request, reply) => {
-    const orgId = resolveOrgId(request.headers);
+    const orgId = resolveOrgId(request);
     const body = unwrapBody<{ repoRoot?: string; sourceSha?: string }>(request.body);
     try {
       const summary = await specSync.syncProjectSpecs({
@@ -309,7 +366,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   app.get<{ Params: { id: string }; Querystring: { latestOnly?: string } }>(
     '/api/v1/projects/:id/specs',
     async (request) => {
-      const orgId = resolveOrgId(request.headers);
+      const orgId = resolveOrgId(request);
       const latestOnly = request.query.latestOnly !== 'false';
       const specs = await specStore.listSpecRevisions(orgId, request.params.id, { latestOnly });
       return { specs };
@@ -317,7 +374,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   );
 
   app.post('/api/v1/runs', async (request, reply) => {
-    const orgId = resolveOrgId(request.headers);
+    const orgId = resolveOrgId(request);
     const body = unwrapBody<{
       projectId: string;
       specId: string;
@@ -363,7 +420,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   });
 
   app.post('/api/v1/batches', async (request, reply) => {
-    const orgId = resolveOrgId(request.headers);
+    const orgId = resolveOrgId(request);
     const body = unwrapBody<{
       projectId: string;
       specIds: string[];
@@ -382,16 +439,16 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     const template = scheduler.getTemplateBySlug(orgId, body.templateSlug ?? 'standard-feature');
     if (!template) return reply.code(404).send({ error: 'template_not_found' });
 
-    const overlapConflicts = detectBatchPathOverlaps(
-      selectedSpecs.map((s) => ({
-        changeKey: s.changeKey,
-        title: s.title,
-        proposalMarkdown: '',
-        targetPaths: s.targetPaths,
-        acceptanceCriteria: ['synced'],
-        verificationCommands: ['synced'],
-      })),
-    );
+    const specInputs: OpenSpecInput[] = selectedSpecs.map((s) => ({
+      changeKey: s.changeKey,
+      title: s.title,
+      proposalMarkdown: '',
+      targetPaths: s.targetPaths,
+      acceptanceCriteria: ['synced'],
+      verificationCommands: ['synced'],
+    }));
+    const overlapConflicts = detectBatchPathOverlaps(specInputs);
+    const wavePlan = planBatchExecutionWaves(specInputs);
 
     const dispatched = selectedSpecs
       .filter((s) => s.state === 'frozen')
@@ -412,24 +469,25 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     return reply.code(201).send({
       dispatchedCount: dispatched.length,
       overlapConflicts,
+      waves: wavePlan.waves,
       runs: dispatched,
     });
   });
 
   app.get('/api/v1/runs', async (request) => {
-    const orgId = resolveOrgId(request.headers);
+    const orgId = resolveOrgId(request);
     return { runs: scheduler.listRuns(orgId) };
   });
 
   app.get<{ Params: { id: string } }>('/api/v1/runs/:id', async (request, reply) => {
-    const orgId = resolveOrgId(request.headers);
+    const orgId = resolveOrgId(request);
     const detail = scheduler.getRun(orgId, request.params.id);
     if (!detail) return reply.code(404).send({ error: 'run_not_found' });
     return detail;
   });
 
   app.get<{ Params: { id: string } }>('/api/v1/runs/:id/evidence', async (request, reply) => {
-    const orgId = resolveOrgId(request.headers);
+    const orgId = resolveOrgId(request);
     const detail = scheduler.getRun(orgId, request.params.id);
     if (!detail) return reply.code(404).send({ error: 'run_not_found' });
     const view = publisher.buildEvidenceView(orgId, detail.run.id, detail.run.generation);
@@ -442,11 +500,21 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   });
 
   app.post<{ Params: { id: string } }>('/api/v1/runs/:id/approve', async (request, reply) => {
-    const orgId = resolveOrgId(request.headers);
-    const actor = resolveActor(request.headers);
-    const body = unwrapBody<{ expectedGeneration: number; expectedHeadSha: string; expectedDiffSha?: string }>(
-      request.body,
-    );
+    const orgId = resolveOrgId(request);
+    const actor = resolveActor(request);
+    if (authMode === 'oidc') {
+      const id = verifiedIdentities.get(request);
+      if (!id || !hasRequiredRole(id, 'approver')) {
+        return reply.code(403).send({ error: 'approver_role_required' });
+      }
+    }
+    const body = unwrapBody<{
+      expectedGeneration: number;
+      expectedHeadSha: string;
+      expectedDiffSha?: string;
+      publishNow?: boolean;
+    }>(request.body);
+
     const detail = scheduler.getRun(orgId, request.params.id);
     if (!detail) return reply.code(404).send({ error: 'run_not_found' });
     if (body.expectedDiffSha && detail.run.diffSha && body.expectedDiffSha !== detail.run.diffSha) {
@@ -485,13 +553,115 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       actorSubject: actor,
       payload: { generation: detail.run.generation, headSha: body.expectedHeadSha, approvalId: approvalRec.id },
     });
+    if (pgRepo) {
+      await pgRepo
+        .appendAuditEvent({
+          orgId,
+          eventType: 'human_gate_approved',
+          actorSubject: actor,
+          payload: { runId: detail.run.id, generation: detail.run.generation, headSha: body.expectedHeadSha },
+        })
+        .catch(() => undefined);
+    }
 
-    return { ok: true, run: res.run, approvalEvidenceId: approvalRec.id };
+    let pullRequest = null;
+    if (body.publishNow) {
+      const project = await specStore.getProject(orgId, detail.run.projectId);
+      const allSpecs = await specStore.listSpecRevisions(orgId, detail.run.projectId, { latestOnly: false });
+      const spec = allSpecs.find((s) => s.id === detail.run.specId);
+      const genEvidence = publisher.listEvidence(orgId, detail.run.id, detail.run.generation);
+      const candidate = genEvidence.find((e) => e.kind === 'candidate');
+      const verifications = genEvidence.filter((e) => e.kind === 'verification');
+      const verifyTasks = detail.tasks.filter((t) => t.kind === 'script');
+
+      if (!project || !spec || !candidate || !detail.run.diffSha) {
+        return reply.code(412).send({ error: 'missing_candidate_or_project_for_publish' });
+      }
+
+      const attestationPayload: AttestationPayload = {
+        orgId,
+        projectId: project.id,
+        runId: detail.run.id,
+        generation: detail.run.generation,
+        specDigest: spec.bundleSha,
+        templateDigest: detail.run.inputSha,
+        policyDigest: detail.run.inputSha,
+        baseSha: detail.run.baseSha,
+        headSha: body.expectedHeadSha,
+        diffSha: detail.run.diffSha,
+        candidateBundleDigest: candidate.objectSha,
+        toolchainDigest: 'aidevos-open-v1',
+        gateReports: verifyTasks.map((vt) => {
+          const rec = verifications.find((v) => v.taskId === vt.id);
+          return {
+            nodeKey: vt.nodeKey,
+            exitCode: typeof rec?.payload?.exitCode === 'number' ? rec.payload.exitCode : 1,
+            reportDigest: rec?.objectSha ?? '0'.repeat(64),
+          };
+        }),
+        approvalEvidenceIds: [approvalRec.id],
+      };
+
+      const pubTask = detail.tasks.find((t) => t.kind === 'system');
+      const { record: attRec } = await publisher.signAndStoreAttestation({
+        taskId: pubTask?.id ?? detail.run.id,
+        leaseEpoch: 1,
+        payload: attestationPayload,
+      });
+
+      const adapter = forgeRegistry.get(project.forgeKind);
+      pullRequest = await publisher.publishIdempotently({
+        orgId,
+        projectId: project.id,
+        runId: detail.run.id,
+        generation: detail.run.generation,
+        repo: {
+          forgeKind: project.forgeKind,
+          instance: project.forgeInstance,
+          id: project.forgeRepoId,
+        },
+        sourceRef: detail.run.sourceRef,
+        targetRef: detail.run.targetRef,
+        baseSha: detail.run.baseSha,
+        expectedHeadSha: body.expectedHeadSha,
+        expectedDiffSha: detail.run.diffSha,
+        requiredGateNodeKeys: verifyTasks.map((t) => t.nodeKey),
+        requireHumanApproval: true,
+        title: `feat(${spec.changeKey}): ${spec.title}`,
+        specChangeKey: spec.changeKey,
+        sourceSha: spec.sourceSha,
+        candidateBundleUri: candidate.objectUri,
+        candidateBundleDigest: candidate.objectSha,
+        attestationRecord: attRec,
+        attestationPayload,
+        adapter,
+        actorSubject: actor,
+      });
+
+      if (pubTask) {
+        const claimedPub = scheduler.claimNextTask({ orgId, workerId: 'control-plane-publisher' });
+        if (claimedPub && claimedPub.task.id === pubTask.id) {
+          scheduler.completeTask({
+            orgId,
+            runId: detail.run.id,
+            taskId: pubTask.id,
+            generation: pubTask.generation,
+            leaseEpoch: claimedPub.task.leaseEpoch,
+            leaseOwner: 'control-plane-publisher',
+            status: 'succeeded',
+            headSha: body.expectedHeadSha,
+            diffSha: detail.run.diffSha,
+          });
+        }
+      }
+    }
+
+    return { ok: true, run: res.run, approvalEvidenceId: approvalRec.id, pullRequest };
   });
 
   app.post<{ Params: { id: string } }>('/api/v1/runs/:id/reject', async (request, reply) => {
-    const orgId = resolveOrgId(request.headers);
-    const actor = resolveActor(request.headers);
+    const orgId = resolveOrgId(request);
+    const actor = resolveActor(request);
     const body = unwrapBody<{ expectedGeneration: number; expectedHeadSha: string; reason?: string }>(
       request.body,
     );
@@ -522,7 +692,18 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       orgId: body.orgId,
       leaseSeconds: body.leaseSeconds,
     });
-    return { claimed };
+    if (!claimed) return { claimed: null };
+    const project = await specStore.getProject(claimed.run.orgId, claimed.run.projectId);
+    const candidateEvidence = publisher
+      .listEvidence(claimed.run.orgId, claimed.run.id, claimed.run.generation)
+      .find((e) => e.kind === 'candidate');
+    return {
+      claimed: {
+        ...claimed,
+        project,
+        candidateBundleUri: candidateEvidence?.objectUri ?? null,
+      },
+    };
   });
 
   app.post('/api/v1/worker/heartbeat', async (request, reply) => {

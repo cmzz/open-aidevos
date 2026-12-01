@@ -57,7 +57,7 @@ export function exportCleanCandidateBundle(input: {
   }
 
   fs.mkdirSync(path.dirname(input.outputBundlePath), { recursive: true });
-  runGit(input.workdir, ['bundle', 'create', input.outputBundlePath, `${input.baseSha}..${headSha}`, 'HEAD']);
+  runGit(input.workdir, ['bundle', 'create', input.outputBundlePath, 'HEAD']);
 
   const bundleBytes = fs.readFileSync(input.outputBundlePath);
   const bundleDigest = crypto.createHash('sha256').update(bundleBytes).digest('hex');

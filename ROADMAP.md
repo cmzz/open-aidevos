@@ -24,53 +24,50 @@ Every feature on this roadmap is explicitly traceable either to **battle-tested 
 
 ---
 
-## 2. Three-Wave Evolution Roadmap
+## 2. Three-Wave Evolution Roadmap (Code-Verified Honest Status)
+
+> **Status Discipline**:
+> - **Live E2E Proven**: Verified end-to-end against real PostgreSQL 16 + real Docker `--network=none` + real Git bundle push (`pnpm verify:live` & `pnpm verify:e2e-live`).
+> - **Modules Verified**: Core logic, contracts, and unit/fault-injection tests pass, with remaining production runtime wiring explicitly listed in Section 2.5 below.
 
 ### Wave 1 — v0.1 Self-Bootstrapping Delivery Core (Day 1–30)
 > **Goal**: Push an OpenSpec into a source Git repo → `aidevos-open` discovers it automatically, runs isolated coding + offline verification, attests exact `head_sha` & `diff_sha`, and publishes a verified PR/MR on Gitea, GitHub, GHE, or GitLab.
 
-| Order | OpenSpec Change ID | Status | Key Outcome & Exit Gate |
+| Order | OpenSpec Change ID | Honest Status | Key Outcome & Verification |
 | :---: | :--- | :--- | :--- |
-| 1 | [`001-repo-native-openspec-sync`](openspec/changes/001-repo-native-openspec-sync/proposal.md) | **Done (Verified)** | Scan & sync `openspec/changes/*` from source Git repos at exact `source_sha`; zero manual upload forms; webhook + manual refresh. |
-| 2 | [`002-pg-dag-scheduler-and-lease-fencing`](openspec/changes/002-pg-dag-scheduler-and-lease-fencing/proposal.md) | **Done (Core Verified)** | 12-table Postgres repo + DAG scheduler, `FOR UPDATE SKIP LOCKED` fair org scheduling, 60s/15s lease fencing (`generation + lease_epoch + owner`), bounded `failure_loop`, paginated reaper. |
-| 3 | [`003-two-phase-docker-sandbox-and-worker`](openspec/changes/003-two-phase-docker-sandbox-and-worker/proposal.md) | **Done (Core Verified)** | Real Docker Engine API `hydrate` + `start` provider, anti-reward-hacking `evaluateDiffPolicy` (immutablePaths / allowedWriteGlobs / CBSE), bare-mirror candidate bundler, worker poll/heartbeat & orphan reaper. |
-| 4 | [`004-sha-bound-attestation-and-multi-forge-publish`](openspec/changes/004-sha-bound-attestation-and-multi-forge-publish/proposal.md) | **Done (Core Verified)** | Canonical binary `diff_sha` (`--no-ext-diff`), HMAC keyring attestation, `GIT_ASKPASS` safe push, fail-closed `TrustedEvidenceAndPublisher` reconciler (`intent -> reconciling -> open`), human approve/reject endpoints. |
-| 5 | [`005-fleet-console-live-wiring-and-compose-e2e`](openspec/changes/005-fleet-console-live-wiring-and-compose-e2e/proposal.md) | **Done (Core Verified)** | Live 4-screen Fleet Web Console wired to Control Plane APIs, SPA static serving, unified diff cockpit, and full real-Git E2E test (`001 -> 005`). *(Live Compose/Gitea + GitHub/GitLab remote soak next)* |
-
-**Wave 1 Hard Exit Gate**:
-- `Time-to-First-PR < 10 min` via `docker compose up` on local Gitea;
-- Real E2E verified PR on **GitHub / GHE** AND real MR on **GitLab**;
-- `0` fake-pass PRs, `0` leaked containers, `0` DB/Forge/Docker secrets inside task sandboxes;
-- **Self-bootstrap milestone**: `aidevos-open` runs `006` against its own repo!
+| 1 | [`001-repo-native-openspec-sync`](openspec/changes/001-repo-native-openspec-sync/proposal.md) | **Live E2E Proven** | Scans `openspec/changes/*` at exact `source_sha`, persists to live PostgreSQL 16 (`PgSpecStore`), dogfoods all 9 repo OpenSpecs, push webhook sync verified. |
+| 2 | [`002-pg-dag-scheduler-and-lease-fencing`](openspec/changes/002-pg-dag-scheduler-and-lease-fencing/proposal.md) | **Live DB + Unit Proven** | `PgOrchestrationRepository` verified live on Postgres 16 (`FOR UPDATE SKIP LOCKED` + fenced lease renewal + RLS); `DagSchedulerEngine` wired in Control Plane (`runs/tasks` full Postgres swap tracked in §2.5). |
+| 3 | [`003-two-phase-docker-sandbox-and-worker`](openspec/changes/003-two-phase-docker-sandbox-and-worker/proposal.md) | **Live E2E Proven** | Real Docker `--network=none` + `/workspace` bind mount + `uid=10001` + `CapDrop: ALL` + `evaluateDiffPolicy` + real `git bundle` export & 0 leaked containers proven live (`pnpm verify:e2e-live`). |
+| 4 | [`004-sha-bound-attestation-and-multi-forge-publish`](openspec/changes/004-sha-bound-attestation-and-multi-forge-publish/proposal.md) | **Live E2E Proven** | `approve(publishNow:true)` -> HMAC attestation -> `verifyReleaseEligibility` -> real `pushCandidateBundleExact` Git push into bare remote -> exact-SHA PR #1 verified live (`remote SHA === attested SHA`). |
+| 5 | [`005-fleet-console-live-wiring-and-compose-e2e`](openspec/changes/005-fleet-console-live-wiring-and-compose-e2e/proposal.md) | **Live API + UI Built** | 4-screen Fleet Console wired to live Control Plane endpoints + SPA static serving + `pnpm verify:e2e-live` GREEN (live Gitea Compose bootstrap automation tracked in §2.5). |
 
 ---
 
 ### Wave 2 — v0.2 Enterprise Multi-PR Fleet & Governance (Day 31–60)
-> **Goal**: Scale from 1 spec to **10–20 concurrent OpenSpecs** across enterprise teams with adversarial cross-model review, corporate OIDC/LLM Gateway, and batch wave conflict orchestration.
 
-| Order | OpenSpec Change ID | Status | Key Outcome & Exit Gate |
+| Order | OpenSpec Change ID | Honest Status | Key Outcome & Verification |
 | :---: | :--- | :--- | :--- |
-| 6 | [`006-multi-cli-fresh-context-and-cross-model-review`](openspec/changes/006-multi-cli-fresh-context-and-cross-model-review/proposal.md) | **Done (Verified)** | Fresh-Context CLI plans (`claude-code`, `codex`, `opencode`) + strict cross-backend credential stripping + `parseCrossModelReview` / `evaluateCrossModelGate` enforcing implementer ≠ reviewer & Blocker gating. |
-| 7 | [`007-enterprise-oidc-rls-and-llm-gateway`](openspec/changes/007-enterprise-oidc-rls-and-llm-gateway/proposal.md) | **Done (Verified)** | Cryptographic OIDC JWT (`RS256`/`HS256`) verification + group-to-org RBAC + standard `CODEOWNERS` last-match-wins approver resolver + verified Postgres 16 RLS isolation under `NOBYPASSRLS`. |
-| 8 | [`008-multi-pr-merge-train-and-auto-rebase`](openspec/changes/008-multi-pr-merge-train-and-auto-rebase/proposal.md) | **Done (Verified)** | Conflict-graph `planBatchExecutionWaves()` wave partitioning, bounded `generation + 1` auto-rebase (`stale` old PR), and `openspec/changes/archive/YYYY-MM-DD-<change>/` lifecycle archival helper. |
-
-**Wave 2 Hard Exit Gate**:
-- 1 engineer comfortably manages **15+ concurrent OpenSpec runs** via Exception-First Fleet Tower;
-- First-Pass Merge Rate **≥ 65%** across Wave 1/2 pilot tasks (Test Backfill, Mechanical Migrations, Targeted Bugfixes);
-- Reviewer time per PR drops **≥ 40%**.
+| 6 | [`006-multi-cli-fresh-context-and-cross-model-review`](openspec/changes/006-multi-cli-fresh-context-and-cross-model-review/proposal.md) | **Modules Verified** | Fresh-Context CLI argv builders (`claude-code`, `codex`, `opencode`) + credential stripping + `parseCrossModelReview` / `evaluateCrossModelGate` tested (live containerized CLI invocation & Issue→Spec compiler in §2.5). |
+| 7 | [`007-enterprise-oidc-rls-and-llm-gateway`](openspec/changes/007-enterprise-oidc-rls-and-llm-gateway/proposal.md) | **Wired + Live RLS Proven** | `verifyOidcBearerToken` (`RS256`/`HS256`) + RBAC wired into Control Plane `onRequest`/`approve`; Postgres 16 `NOBYPASSRLS` cross-org isolation proven live; `CODEOWNERS` parser tested. |
+| 8 | [`008-multi-pr-merge-train-and-auto-rebase`](openspec/changes/008-multi-pr-merge-train-and-auto-rebase/proposal.md) | **Wired + Modules Verified** | `planBatchExecutionWaves()` wired into `POST /api/v1/batches`; bounded `generation + 1` auto-rebase planner & `openspec/changes/archive/` helper verified. |
 
 ---
 
 ### Wave 3 — v1.0 Multi-Team Scale & Fault-Injection Hardening (Day 61–90)
-> **Goal**: Production-grade 50–100 concurrency on Kubernetes/Kata with cryptographic KMS attestation and automated 5-scenario fault-injection certification.
 
-| Order | OpenSpec Change ID | Status | Key Outcome & Exit Gate |
+| Order | OpenSpec Change ID | Honest Status | Key Outcome & Verification |
 | :---: | :--- | :--- | :--- |
-| 9 | [`009-k8s-job-kata-scale-and-fault-injection-gates`](openspec/changes/009-k8s-job-kata-scale-and-fault-injection-gates/proposal.md) | **Done (Verified)** | `KubernetesJobSandboxProvider` (`backoffLimit: 0`, `RuntimeClass: kata`, `automountServiceAccountToken: false`), `EcdsaKmsAttestor` (`ECDSA-P256-SHA256` rotation & revocation), multi-language images (`node`/`python`/`go`/`jvm`), Helm Chart, and certified 5-scenario Fault-Injection + 100-concurrency soak suite. |
+| 9 | [`009-k8s-job-kata-scale-and-fault-injection-gates`](openspec/changes/009-k8s-job-kata-scale-and-fault-injection-gates/proposal.md) | **Modules + Soak Verified** | `KubernetesJobSandboxProvider` (`backoffLimit: 0`, Kata, no SA token), `EcdsaKmsAttestor` rotation/revocation, 4-language Dockerfiles, Helm Chart, and 5-scenario Fault-Injection + 100-concurrency soak suite GREEN. |
 
-**Wave 3 Hard Exit Gate**:
-- All 5 Codex Fault-Injection Gates pass (`0` unverified publishes, `0` duplicate active PRs, `0` cross-org RLS leaks, `0` un-reaped orphan sandboxes);
-- **≥ 300 merged verified PRs** across ≥ 3–5 internal enterprise teams, First-Pass Merge Rate **≥ 75%**.
+---
+
+### 2.5 Honest Remaining Production Hardening Backlog (Next Real-World Step)
+
+Before deploying to large enterprise production clusters, complete these concrete runtime wiring items:
+1. **Full PostgreSQL State Convergence**: Migrate `DagSchedulerEngine` and `TrustedEvidenceAndPublisher` runtime state in `apps/control-plane` from in-memory maps onto `PgOrchestrationRepository` so Control Plane restarts preserve active runs/tasks/evidence across replicas.
+2. **Live Containerized Coding CLI + Hydration**: Execute real `hydrate()` (`npm ci --ignore-scripts` against corporate mirrors) and real `claude-code`/`codex`/`opencode` CLI processes inside `gateway-only` Docker/K8s sandboxes.
+3. **Live External Forge Proof**: Run an end-to-end PR/MR against a real remote GitHub Enterprise and Self-Managed GitLab repository (plus full automated Gitea token seeding in `deploy/compose/bootstrap.mjs`).
+4. **Enterprise Ecosystem Connectors**: Add built-in Kubernetes REST `K8sTransport` (in-cluster ServiceAccount), AWS KMS / Vault Transit `KmsSignerDelegate`, Jira/Issue→OpenSpec PR compiler, OpenTelemetry metrics exporter, and Slack/Feishu/WeCom approval webhooks.
 
 ---
 

@@ -12,6 +12,7 @@ import type {
   ReviewIntent,
   ReviewResult,
 } from '@aidevos-open/contracts';
+import { pushCandidateBundleExact } from './git-push.js';
 
 export interface ForgeHttpClient {
   request(input: {
@@ -141,6 +142,19 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
         `Exact-ref precondition failed for ${input.ref}: expected ${input.expected ?? 'null'}, found ${current ?? 'null'}`,
       );
     }
+    if (current === input.head) return;
+    const host = /^https?:\/\//.test(input.repo.instance)
+      ? input.repo.instance.replace(/\/+$/, '')
+      : `https://${input.repo.instance.replace(/\/+$/, '')}`;
+    pushCandidateBundleExact({
+      bundleUri: input.candidate.uri,
+      remoteUrl: `${host}/${input.repo.id}.git`,
+      remoteRef: input.ref,
+      expectedRemoteSha: current,
+      expectedHeadSha: input.head,
+      username: 'x-access-token',
+      token: input.credential.token,
+    });
   }
 
   async upsertReview(intent: ReviewIntent): Promise<ReviewResult> {
@@ -360,6 +374,19 @@ export class GitLabForgeAdapter implements GitForgeAdapter {
         `GitLab exact-ref precondition failed for ${input.ref}: expected ${input.expected ?? 'null'}, found ${current ?? 'null'}`,
       );
     }
+    if (current === input.head) return;
+    const host = /^https?:\/\//.test(input.repo.instance)
+      ? input.repo.instance.replace(/\/+$/, '')
+      : `https://${input.repo.instance.replace(/\/+$/, '')}`;
+    pushCandidateBundleExact({
+      bundleUri: input.candidate.uri,
+      remoteUrl: `${host}/${input.repo.id}.git`,
+      remoteRef: input.ref,
+      expectedRemoteSha: current,
+      expectedHeadSha: input.head,
+      username: 'oauth2',
+      token: input.credential.token,
+    });
   }
 
   async upsertReview(intent: ReviewIntent): Promise<ReviewResult> {
@@ -589,6 +616,19 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
     if (current !== input.expected && current !== input.head) {
       throw new Error(`Gitea exact-ref precondition failed for ${input.ref}`);
     }
+    if (current === input.head) return;
+    const host = /^https?:\/\//.test(input.repo.instance)
+      ? input.repo.instance.replace(/\/+$/, '')
+      : `http://${input.repo.instance.replace(/\/+$/, '')}`;
+    pushCandidateBundleExact({
+      bundleUri: input.candidate.uri,
+      remoteUrl: `${host}/${input.repo.id}.git`,
+      remoteRef: input.ref,
+      expectedRemoteSha: current,
+      expectedHeadSha: input.head,
+      username: 'gitea',
+      token: input.credential.token,
+    });
   }
 
   async upsertReview(intent: ReviewIntent): Promise<ReviewResult> {

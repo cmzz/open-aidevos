@@ -81,3 +81,49 @@ esac
     }
   }
 }
+
+export function pushCandidateBundleExact(input: {
+  bundleUri: string;
+  remoteUrl: string;
+  remoteRef: string;
+  expectedRemoteSha: string | null;
+  expectedHeadSha: string;
+  username?: string;
+  token?: string;
+}): void {
+  if (!input.bundleUri.startsWith('file://')) return;
+  const bundlePath = path.resolve(input.bundleUri.slice('file://'.length));
+  if (!fs.existsSync(bundlePath)) {
+    throw new Error(`Candidate git bundle not found at ${bundlePath}`);
+  }
+
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-push-bundle-'));
+  try {
+    execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'clone', '--bare', bundlePath, scratch], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const unpackedHead = execFileSync('git', ['-C', scratch, 'rev-parse', 'HEAD'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    if (unpackedHead !== input.expectedHeadSha) {
+      throw new Error(
+        `Bundle HEAD mismatch before push: expected ${input.expectedHeadSha}, got ${unpackedHead}`,
+      );
+    }
+
+    pushGitRefSafely({
+      workdir: scratch,
+      remoteUrl: input.remoteUrl,
+      localRef: unpackedHead,
+      remoteRef: input.remoteRef,
+      username: input.username,
+      token: input.token,
+      forceWithLeaseExpected: input.expectedRemoteSha,
+    });
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+

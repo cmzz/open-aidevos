@@ -159,10 +159,18 @@ export function App() {
         expectedGeneration: evidenceView.run.generation,
         expectedHeadSha: evidenceView.run.headSha,
         expectedDiffSha: evidenceView.run.diffSha,
+        publishNow: approved,
       }),
     });
+    const data = await res.json().catch(() => ({}));
     if (res.ok) {
-      setStatusMessage(approved ? 'Approved with exact SHA binding.' : 'Rejected run.');
+      setStatusMessage(
+        approved
+          ? data.pullRequest?.url
+            ? `Published verified PR/MR: ${data.pullRequest.url}`
+            : 'Approved with exact SHA binding.'
+          : 'Rejected run.',
+      );
       await refreshAll();
     }
   }

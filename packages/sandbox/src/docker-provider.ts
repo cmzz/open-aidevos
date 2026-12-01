@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import type {
   AttemptRef,
   BlobRef,
@@ -11,6 +13,39 @@ import type {
   ToolchainRef,
 } from '@aidevos-open/contracts';
 import { buildHardenedDockerSpec } from './index.js';
+
+function demuxDockerLogs(raw: Buffer): string {
+  // Docker Engine stream frames have an 8-byte header: [streamType, 0, 0, 0, sizeBE(4)]
+  if (raw.length < 8) return raw.toString('utf8');
+  let offset = 0;
+  const parts: Buffer[] = [];
+  while (offset + 8 <= raw.length) {
+    const streamType = raw[offset];
+    if (streamType !== 1 && streamType !== 2 && streamType !== 0) {
+      return raw.toString('utf8');
+    }
+    const frameLen = raw.readUInt32BE(offset + 4);
+    if (offset + 8 + frameLen > raw.length) {
+      return raw.toString('utf8');
+    }
+    parts.push(raw.subarray(offset + 8, offset + 8 + frameLen));
+    offset += 8 + frameLen;
+  }
+  return Buffer.concat(parts).toString('utf8');
+}
+
+function resolveFileUriDir(uri: string): string | null {
+  if (!uri.startsWith('file://')) return null;
+  const localPath = path.resolve(uri.slice('file://'.length));
+  try {
+    if (fs.existsSync(localPath) && fs.statSync(localPath).isDirectory()) {
+      return localPath;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 export interface DockerEngineClientOptions {
   socketPath?: string;
@@ -119,6 +154,9 @@ export class DockerSandboxProvider implements SandboxProvider {
       workerId: this.workerId,
     });
 
+    const workspaceHostDir = resolveFileUriDir(input.input.uri);
+    const binds = workspaceHostDir ? [`${workspaceHostDir}:/workspace:rw`] : undefined;
+
     const envList = Object.entries(spec.env).map(([k, v]) => `${k}=${v}`);
     const createRes = await dockerRequest(this.socketPath, 'POST', '/containers/create', {
       Image: spec.image,
@@ -135,6 +173,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         Memory: spec.memoryBytes,
         PidsLimit: spec.pidsLimit,
         AutoRemove: false,
+        ...(binds ? { Binds: binds } : {}),
       },
     });
 
@@ -184,7 +223,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       'GET',
       `/containers/${encodeURIComponent(handle.sandboxId)}/logs?stdout=1&stderr=1`,
     );
-    const logs = logRes.raw.toString('utf8');
+    const logs = demuxDockerLogs(logRes.raw);
 
     await this.terminate(handle).catch(() => undefined);
 
