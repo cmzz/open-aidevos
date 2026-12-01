@@ -1,0 +1,38 @@
+slug: targeted-bugfix
+version: 1
+name: Targeted Bugfix (Red-to-Green)
+description: Enforce failing reproduction test first, then fix, verify offline, and deliver SHA-bound PR/MR
+nodes:
+  - key: reproduce_and_fix
+    kind: agent
+    backend: claude-code
+    modelRoute: coding-primary
+    network: gateway-only
+    promptPolicy: require_failing_repro_test_first
+    timeoutSeconds: 900
+  - key: verify_regression
+    kind: script
+    network: none
+    commands:
+      - pnpm test
+    timeoutSeconds: 300
+  - key: review_gate
+    kind: human_gate
+    approverPolicy: codeowners_or_operator
+  - key: publish
+    kind: system
+    action: publish_pr
+edges:
+  - from: reproduce_and_fix
+    to: verify_regression
+    kind: success
+  - from: verify_regression
+    to: reproduce_and_fix
+    kind: failure_loop
+    maxLoops: 2
+  - from: verify_regression
+    to: review_gate
+    kind: success
+  - from: review_gate
+    to: publish
+    kind: success

@@ -1,0 +1,29 @@
+{
+  "name": "aidevos-open",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-source enterprise AI-Native delivery engine: compile many deterministic OpenSpecs into many verified, SHA-bound Pull Requests and Merge Requests.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r --if-present typecheck",
+    "build": "pnpm -r --if-present build",
+    "test": "pnpm -r --if-present test",
+    "db:migrate": "pnpm --filter @aidevos-open/db migrate",
+    "dev:control-plane": "pnpm --filter @aidevos-open/control-plane dev",
+    "dev:worker": "pnpm --filter @aidevos-open/worker dev",
+    "dev:web": "pnpm --filter @aidevos-open/web dev",
+    "compose:up": "docker compose up -d",
+    "compose:down": "docker compose down -v"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

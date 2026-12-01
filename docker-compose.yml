@@ -1,0 +1,120 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: aidevos
+      POSTGRES_PASSWORD: aidevos
+      POSTGRES_DB: aidevos_open
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aidevos -d aidevos_open"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks:
+      - internal
+
+  gitea:
+    image: gitea/gitea:1.22-rootless
+    environment:
+      USER_UID: 1000
+      USER_GID: 1000
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__service__DISABLE_REGISTRATION: "true"
+      GITEA__server__ROOT_URL: "http://127.0.0.1:3000/"
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      - internal
+
+  demo-gateway:
+    image: node:22-alpine
+    working_dir: /app
+    command: ["node", "deploy/compose/demo-gateway.mjs"]
+    volumes:
+      - ./deploy/compose:/app/deploy/compose:ro
+    environment:
+      DEMO_GATEWAY_PORT: "4199"
+    networks:
+      - internal
+      - gateway_only
+
+  bootstrap:
+    image: node:22-alpine
+    working_dir: /app
+    command: ["node", "deploy/compose/bootstrap.mjs"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      gitea:
+        condition: service_started
+    volumes:
+      - ./:/app:ro
+    environment:
+      DATABASE_URL: postgres://aidevos:aidevos@postgres:5432/aidevos_open
+      GITEA_URL: http://gitea:3000
+    networks:
+      - internal
+
+  control-plane:
+    image: node:22-alpine
+    working_dir: /app
+    command: ["sh", "-c", "corepack enable && pnpm --filter @aidevos-open/control-plane start"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:4100:4100"
+    volumes:
+      - ./:/app
+      - object_store:/var/lib/aidevos/objects
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: "4100"
+      AUTH_MODE: dev
+      DATABASE_URL: postgres://aidevos:aidevos@postgres:5432/aidevos_open
+      ATTESTATION_KEY_ID: compose-demo-v1
+      ATTESTATION_HMAC_SECRET: demo-only-replace-in-enterprise-kms
+      OBJECT_STORE_ROOT: /var/lib/aidevos/objects
+      LLM_GATEWAY_ENDPOINT: http://demo-gateway:4199/v1
+      DEFAULT_FORGE_KIND: gitea
+    networks:
+      - internal
+
+  worker:
+    image: node:22-alpine
+    working_dir: /app
+    command: ["sh", "-c", "corepack enable && pnpm --filter @aidevos-open/worker start"]
+    depends_on:
+      control-plane:
+        condition: service_started
+    volumes:
+      - ./:/app
+      # Only the trusted worker touches Docker socket to provision isolated sandboxes.
+      # Task sandboxes NEVER receive /var/run/docker.sock, DB credentials, or Forge write keys.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - object_store:/var/lib/aidevos/objects
+    environment:
+      CONTROL_PLANE_URL: http://control-plane:4100
+      WORKER_ID: compose-worker-1
+      WORKER_CONCURRENCY: "2"
+      SANDBOX_GATEWAY_NETWORK: aidevos_gateway_only
+      LLM_GATEWAY_ENDPOINT: http://demo-gateway:4199/v1
+      OBJECT_STORE_ROOT: /var/lib/aidevos/objects
+    networks:
+      - internal
+
+networks:
+  internal:
+    driver: bridge
+  gateway_only:
+    name: aidevos_gateway_only
+    driver: bridge
+    internal: true
+
+volumes:
+  object_store:

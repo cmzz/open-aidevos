@@ -1,0 +1,41 @@
+slug: test-backfill
+version: 1
+name: Test Backfill (Strict Source Guard)
+description: Generate unit tests only; fail closed if production source files outside test directories are modified
+nodes:
+  - key: write_tests
+    kind: agent
+    backend: codex
+    modelRoute: coding-primary
+    network: gateway-only
+    allowedWriteGlobs:
+      - tests/**
+      - "**/*.test.*"
+      - "**/*.spec.*"
+    timeoutSeconds: 600
+  - key: verify_tests
+    kind: script
+    network: none
+    commands:
+      - pnpm test
+    timeoutSeconds: 300
+  - key: review_gate
+    kind: human_gate
+    approverPolicy: codeowners_or_operator
+  - key: publish
+    kind: system
+    action: publish_pr
+edges:
+  - from: write_tests
+    to: verify_tests
+    kind: success
+  - from: verify_tests
+    to: write_tests
+    kind: failure_loop
+    maxLoops: 2
+  - from: verify_tests
+    to: review_gate
+    kind: success
+  - from: review_gate
+    to: publish
+    kind: success

@@ -1,0 +1,52 @@
+slug: cross-model-hardening
+version: 1
+name: Cross-Model Adversarial Hardening
+description: Implement with Backend A, verify offline, then run independent read-only audit with Backend B before human approval
+nodes:
+  - key: implement
+    kind: agent
+    backend: claude-code
+    modelRoute: coding-primary
+    network: gateway-only
+    timeoutSeconds: 900
+  - key: verify
+    kind: script
+    network: none
+    commands:
+      - pnpm typecheck
+      - pnpm test
+    timeoutSeconds: 300
+  - key: cross_review
+    kind: agent
+    backend: codex
+    modelRoute: review-independent
+    network: gateway-only
+    readOnly: true
+    timeoutSeconds: 300
+  - key: review_gate
+    kind: human_gate
+    approverPolicy: codeowners_or_operator
+  - key: publish
+    kind: system
+    action: publish_pr
+edges:
+  - from: implement
+    to: verify
+    kind: success
+  - from: verify
+    to: implement
+    kind: failure_loop
+    maxLoops: 2
+  - from: verify
+    to: cross_review
+    kind: success
+  - from: cross_review
+    to: implement
+    kind: failure_loop
+    maxLoops: 1
+  - from: cross_review
+    to: review_gate
+    kind: success
+  - from: review_gate
+    to: publish
+    kind: success

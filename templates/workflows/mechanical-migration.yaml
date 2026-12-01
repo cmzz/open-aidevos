@@ -1,0 +1,39 @@
+slug: mechanical-migration
+version: 1
+name: Mechanical API / Framework Migration
+description: High-throughput deterministic migration across many repositories with strict build and test gates
+nodes:
+  - key: migrate
+    kind: agent
+    backend: codex
+    modelRoute: migration-fast
+    network: gateway-only
+    timeoutSeconds: 600
+  - key: verify_build
+    kind: script
+    network: none
+    commands:
+      - pnpm typecheck
+      - pnpm test
+      - pnpm build
+    timeoutSeconds: 300
+  - key: review_gate
+    kind: human_gate
+    approverPolicy: codeowners_or_operator
+  - key: publish
+    kind: system
+    action: publish_pr
+edges:
+  - from: migrate
+    to: verify_build
+    kind: success
+  - from: verify_build
+    to: migrate
+    kind: failure_loop
+    maxLoops: 2
+  - from: verify_build
+    to: review_gate
+    kind: success
+  - from: review_gate
+    to: publish
+    kind: success

@@ -1,0 +1,19 @@
+{
+  "name": "@aidevos-open/worker",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@aidevos-open/coder": "workspace:*",
+    "@aidevos-open/contracts": "workspace:*",
+    "@aidevos-open/llm-gateway": "workspace:*",
+    "@aidevos-open/orchestration": "workspace:*",
+    "@aidevos-open/sandbox": "workspace:*"
+  }
+}

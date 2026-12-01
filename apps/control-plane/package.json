@@ -1,0 +1,21 @@
+{
+  "name": "@aidevos-open/control-plane",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/server.js",
+  "scripts": {
+    "dev": "tsx src/server.ts",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aidevos-open/contracts": "workspace:*",
+    "@aidevos-open/evidence": "workspace:*",
+    "@aidevos-open/forge": "workspace:*",
+    "@aidevos-open/openspec": "workspace:*",
+    "@aidevos-open/orchestration": "workspace:*",
+    "fastify": "^5.2.1"
+  }
+}
