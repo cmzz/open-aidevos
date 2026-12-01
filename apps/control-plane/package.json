@@ -16,6 +16,7 @@
     "@aidevos-open/forge": "workspace:*",
     "@aidevos-open/openspec": "workspace:*",
     "@aidevos-open/orchestration": "workspace:*",
+    "@aidevos-open/sandbox": "workspace:*",
     "fastify": "^5.2.1"
   }
 }

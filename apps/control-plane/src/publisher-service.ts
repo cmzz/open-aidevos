@@ -1,0 +1,321 @@
+import crypto from 'node:crypto';
+import type {
+  AttestationPayload,
+  Attestor,
+  EvidenceKind,
+  GitForgeAdapter,
+  PrState,
+  RepoRef,
+  SignatureEnvelope,
+} from '@aidevos-open/contracts';
+import { parseUnifiedDiff, verifyReleaseEligibility, type ParsedDiffFile } from '@aidevos-open/evidence';
+import { buildPublishOperationKey } from '@aidevos-open/orchestration';
+
+export interface StoredEvidenceRecord {
+  id: string;
+  orgId: string;
+  runId: string;
+  taskId: string;
+  generation: number;
+  leaseEpoch: number;
+  kind: EvidenceKind;
+  slot: string;
+  headSha: string | null;
+  diffSha: string | null;
+  objectSha: string;
+  objectUri: string;
+  envelope?: SignatureEnvelope;
+  payload?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface StoredPullRequest {
+  orgId: string;
+  runId: string;
+  generation: number;
+  projectId: string;
+  attestationId: string;
+  operationKey: string;
+  sourceRef: string;
+  targetRef: string;
+  baseSha: string;
+  headSha: string;
+  externalId: string | null;
+  url: string | null;
+  state: PrState;
+  createdAt: string;
+}
+
+export interface AuditEventRecord {
+  id: number;
+  orgId: string;
+  runId: string | null;
+  eventKey: string;
+  eventType: string;
+  actorSubject: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export class TrustedEvidenceAndPublisher {
+  private readonly evidence: StoredEvidenceRecord[] = [];
+  private readonly pullRequests = new Map<string, StoredPullRequest>();
+  private readonly auditEvents: AuditEventRecord[] = [];
+  private auditSeq = 0;
+
+  constructor(private readonly attestor: Attestor) {}
+
+  recordEvidence(record: Omit<StoredEvidenceRecord, 'id' | 'createdAt'>): StoredEvidenceRecord {
+    const saved: StoredEvidenceRecord = {
+      ...record,
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+    };
+    this.evidence.push(saved);
+    return saved;
+  }
+
+  listEvidence(orgId: string, runId: string, generation?: number): StoredEvidenceRecord[] {
+    return this.evidence.filter(
+      (e) =>
+        e.orgId === orgId &&
+        e.runId === runId &&
+        (generation === undefined || e.generation === generation),
+    );
+  }
+
+  appendAudit(input: {
+    orgId: string;
+    runId?: string;
+    eventKey?: string;
+    eventType: string;
+    actorSubject: string;
+    payload?: Record<string, unknown>;
+  }): AuditEventRecord {
+    const key = input.eventKey ?? crypto.randomUUID();
+    const existing = this.auditEvents.find((a) => a.orgId === input.orgId && a.eventKey === key);
+    if (existing) return existing;
+    this.auditSeq += 1;
+    const evt: AuditEventRecord = {
+      id: this.auditSeq,
+      orgId: input.orgId,
+      runId: input.runId ?? null,
+      eventKey: key,
+      eventType: input.eventType,
+      actorSubject: input.actorSubject,
+      payload: input.payload ?? {},
+      createdAt: new Date().toISOString(),
+    };
+    this.auditEvents.push(evt);
+    return evt;
+  }
+
+  listAuditEvents(orgId: string, runId?: string): AuditEventRecord[] {
+    return this.auditEvents.filter(
+      (a) => a.orgId === orgId && (runId === undefined || a.runId === runId),
+    );
+  }
+
+  getPullRequest(orgId: string, runId: string, generation: number): StoredPullRequest | null {
+    return this.pullRequests.get(`${orgId}:${runId}:g${generation}`) ?? null;
+  }
+
+  listPullRequestsForRun(orgId: string, runId: string): StoredPullRequest[] {
+    return [...this.pullRequests.values()].filter((p) => p.orgId === orgId && p.runId === runId);
+  }
+
+  async signAndStoreAttestation(input: {
+    taskId: string;
+    leaseEpoch: number;
+    payload: AttestationPayload;
+  }): Promise<{ record: StoredEvidenceRecord; envelope: SignatureEnvelope }> {
+    const envelope = await this.attestor.sign(input.payload);
+    const serialized = JSON.stringify(input.payload);
+    const objectSha = crypto.createHash('sha256').update(serialized).digest('hex');
+    const record = this.recordEvidence({
+      orgId: input.payload.orgId,
+      runId: input.payload.runId,
+      taskId: input.taskId,
+      generation: input.payload.generation,
+      leaseEpoch: input.leaseEpoch,
+      kind: 'attestation',
+      slot: `attestation-g${input.payload.generation}`,
+      headSha: input.payload.headSha,
+      diffSha: input.payload.diffSha,
+      objectSha,
+      objectUri: `memory://attestation/${objectSha}`,
+      envelope,
+      payload: input.payload as unknown as Record<string, unknown>,
+    });
+    return { record, envelope };
+  }
+
+  async publishIdempotently(input: {
+    orgId: string;
+    projectId: string;
+    runId: string;
+    generation: number;
+    repo: RepoRef;
+    sourceRef: string;
+    targetRef: string;
+    baseSha: string;
+    expectedHeadSha: string;
+    expectedDiffSha: string;
+    requiredGateNodeKeys: readonly string[];
+    requireHumanApproval: boolean;
+    title: string;
+    specChangeKey: string;
+    sourceSha: string;
+    candidateBundleUri: string;
+    candidateBundleDigest: string;
+    attestationRecord: StoredEvidenceRecord;
+    attestationPayload: AttestationPayload;
+    adapter: GitForgeAdapter;
+    actorSubject: string;
+  }): Promise<StoredPullRequest> {
+    if (!input.attestationRecord.envelope) {
+      throw new Error('Missing attestation signature envelope; fail-closed publish abort.');
+    }
+
+    const eligibility = await verifyReleaseEligibility({
+      attestation: input.attestationPayload,
+      envelope: input.attestationRecord.envelope,
+      expectedGeneration: input.generation,
+      expectedHeadSha: input.expectedHeadSha,
+      expectedDiffSha: input.expectedDiffSha,
+      requiredGateNodeKeys: input.requiredGateNodeKeys,
+      requireHumanApproval: input.requireHumanApproval,
+      attestor: this.attestor,
+    });
+    if (!eligibility.eligible) {
+      this.appendAudit({
+        orgId: input.orgId,
+        runId: input.runId,
+        eventType: 'publish_blocked',
+        actorSubject: input.actorSubject,
+        payload: { reason: eligibility.reason, generation: input.generation },
+      });
+      throw Object.assign(new Error(`Release gate blocked publish: ${eligibility.reason}`), {
+        statusCode: 412,
+        code: eligibility.reason,
+      });
+    }
+
+    const prKey = `${input.orgId}:${input.runId}:g${input.generation}`;
+    const operationKey = buildPublishOperationKey(input.orgId, input.runId, input.generation);
+
+    let pr = this.pullRequests.get(prKey);
+    if (!pr) {
+      pr = {
+        orgId: input.orgId,
+        runId: input.runId,
+        generation: input.generation,
+        projectId: input.projectId,
+        attestationId: input.attestationRecord.id,
+        operationKey,
+        sourceRef: input.sourceRef,
+        targetRef: input.targetRef,
+        baseSha: input.baseSha,
+        headSha: input.expectedHeadSha,
+        externalId: null,
+        url: null,
+        state: 'intent',
+        createdAt: new Date().toISOString(),
+      };
+      this.pullRequests.set(prKey, pr);
+    }
+
+    if (pr.state === 'open' && pr.externalId) {
+      return pr;
+    }
+
+    const credential = await input.adapter.grant(input.repo, 'push', 300);
+    const currentRemoteSha = await input.adapter.readRef(input.repo, input.sourceRef);
+    if (currentRemoteSha !== input.expectedHeadSha) {
+      await input.adapter.pushExact({
+        repo: input.repo,
+        ref: input.sourceRef,
+        expected: currentRemoteSha,
+        head: input.expectedHeadSha,
+        candidate: {
+          digest: input.candidateBundleDigest,
+          uri: input.candidateBundleUri,
+        },
+        credential,
+      });
+    }
+
+    pr.state = 'reconciling';
+
+    const proofBody = [
+      `## Proof of Verifiable Delivery (\`aidevos-open\`)`,
+      `- **OpenSpec Change**: \`openspec/changes/${input.specChangeKey}/\` @ \`${input.sourceSha.slice(0, 12)}\``,
+      `- **Verified Commit SHA**: \`${input.expectedHeadSha}\``,
+      `- **Canonical Diff SHA-256**: \`${input.expectedDiffSha}\``,
+      `- **Generation**: \`g${input.generation}\` · **Attestation Key**: \`${input.attestationRecord.envelope.keyId}\``,
+      `- **Deterministic Gates**: ${input.attestationPayload.gateReports.map((g) => `\`${g.nodeKey}\` (exit=${g.exitCode})`).join(', ')}`,
+    ].join('\n');
+
+    const review = await input.adapter.upsertReview({
+      operationKey,
+      repo: input.repo,
+      sourceRef: input.sourceRef,
+      targetRef: input.targetRef,
+      expectedHeadSha: input.expectedHeadSha,
+      title: input.title,
+      body: proofBody,
+    });
+
+    if (review.headSha !== input.expectedHeadSha) {
+      throw new Error(
+        `Remote review head SHA mismatch after upsert: expected ${input.expectedHeadSha}, got ${review.headSha}`,
+      );
+    }
+
+    await input.adapter.writeCheck({
+      repo: input.repo,
+      headSha: input.expectedHeadSha,
+      name: 'aidevos-open / attested-delivery',
+      status: 'completed',
+      conclusion: 'success',
+      summary: `Attested diff_sha=${input.expectedDiffSha.slice(0, 16)} (g${input.generation})`,
+    });
+
+    pr.externalId = review.id;
+    pr.url = review.url;
+    pr.state = 'open';
+
+    this.appendAudit({
+      orgId: input.orgId,
+      runId: input.runId,
+      eventKey: `published:${operationKey}`,
+      eventType: 'pull_request_published',
+      actorSubject: input.actorSubject,
+      payload: {
+        externalId: pr.externalId,
+        url: pr.url,
+        headSha: pr.headSha,
+        diffSha: input.expectedDiffSha,
+        generation: pr.generation,
+      },
+    });
+
+    return pr;
+  }
+
+  buildEvidenceView(orgId: string, runId: string, generation: number): {
+    evidence: StoredEvidenceRecord[];
+    parsedDiff: ParsedDiffFile[];
+    pullRequest: StoredPullRequest | null;
+  } {
+    const records = this.listEvidence(orgId, runId, generation);
+    const candidate = records.find((r) => r.kind === 'candidate');
+    const unified =
+      typeof candidate?.payload?.unifiedDiff === 'string' ? candidate.payload.unifiedDiff : '';
+    return {
+      evidence: records,
+      parsedDiff: unified ? parseUnifiedDiff(unified) : [],
+      pullRequest: this.getPullRequest(orgId, runId, generation),
+    };
+  }
+}

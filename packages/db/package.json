@@ -17,6 +17,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@aidevos-open/contracts": "workspace:*",
     "pg": "^8.13.3"
   },
   "devDependencies": {

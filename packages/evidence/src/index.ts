@@ -115,3 +115,6 @@ export async function verifyReleaseEligibility(
 
   return { eligible: true };
 }
+
+export * from './git-diff.js';
+

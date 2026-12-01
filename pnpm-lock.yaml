@@ -38,6 +38,9 @@ importers:
       '@aidevos-open/orchestration':
         specifier: workspace:*
         version: link:../../packages/orchestration
+      '@aidevos-open/sandbox':
+        specifier: workspace:*
+        version: link:../../packages/sandbox
       fastify:
         specifier: ^5.2.1
         version: 5.12.8
@@ -96,6 +99,9 @@ importers:
 
   packages/db:
     dependencies:
+      '@aidevos-open/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       pg:
         specifier: ^8.13.3
         version: 8.23.1
@@ -133,6 +139,9 @@ importers:
       '@aidevos-open/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@aidevos-open/openspec':
+        specifier: workspace:*
+        version: link:../openspec
 
   packages/sandbox:
     dependencies:

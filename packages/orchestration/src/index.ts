@@ -139,3 +139,6 @@ export function decideNextTransition(input: {
 export function sortResourceLocksDeterministically(locks: readonly string[]): string[] {
   return [...new Set(locks)].sort((a, b) => a.localeCompare(b));
 }
+
+export * from './scheduler.js';
+

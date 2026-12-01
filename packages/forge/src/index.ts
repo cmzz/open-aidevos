@@ -711,3 +711,6 @@ export class GitForgeRegistry {
     return [...this.adapters.keys()];
   }
 }
+
+export * from './git-push.js';
+

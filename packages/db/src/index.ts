@@ -81,3 +81,6 @@ export async function runMigrations(pool: Pool): Promise<string[]> {
   }
   return applied;
 }
+
+export * from './orchestration-repo.js';
+

@@ -85,3 +85,7 @@ export function buildHardenedDockerSpec(input: {
     command: input.command,
   };
 }
+
+export * from './diff-policy.js';
+export * from './docker-provider.js';
+
