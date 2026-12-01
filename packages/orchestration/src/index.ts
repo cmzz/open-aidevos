@@ -141,4 +141,6 @@ export function sortResourceLocksDeterministically(locks: readonly string[]): st
 }
 
 export * from './scheduler.js';
+export * from './batch-waves.js';
+
 

@@ -107,3 +107,7 @@ export class CoderBackendRegistry {
     return adapter;
   }
 }
+
+export * from './cli-adapters.js';
+export * from './cross-model-review.js';
+

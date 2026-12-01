@@ -29,7 +29,7 @@ CREATE TYPE edge_kind AS ENUM ('success', 'failure_loop');
 CREATE TYPE evidence_kind AS ENUM ('candidate', 'verification', 'approval', 'attestation', 'log');
 CREATE TYPE pr_state AS ENUM ('intent', 'reconciling', 'open', 'stale', 'closed', 'merged');
 
-CREATE TABLE schema_migrations (
+CREATE TABLE IF NOT EXISTS schema_migrations (
   version text PRIMARY KEY,
   applied_at timestamptz NOT NULL DEFAULT now()
 );

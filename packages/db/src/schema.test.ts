@@ -9,7 +9,7 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
     expect(files).toEqual(['0001_initial.sql']);
 
     const sql = fs.readFileSync(path.join(getMigrationsDir(), '0001_initial.sql'), 'utf8');
-    const createdTables = [...sql.matchAll(/CREATE TABLE\s+([a-z_]+)\s*\(/g)].map((m) => m[1]);
+    const createdTables = [...sql.matchAll(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?([a-z_]+)\s*\(/g)].map((m) => m[1]);
     const domainTables = createdTables.filter((t) => t !== 'schema_migrations');
 
     expect(domainTables).toEqual([

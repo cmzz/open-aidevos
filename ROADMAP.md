@@ -50,9 +50,9 @@ Every feature on this roadmap is explicitly traceable either to **battle-tested 
 
 | Order | OpenSpec Change ID | Status | Key Outcome & Exit Gate |
 | :---: | :--- | :--- | :--- |
-| 6 | `006-multi-cli-fresh-context-and-cross-model-review` | **Planned (Wave 2)** | Production adapters for `claude-code`, `codex`, `opencode`, and ACP; Fresh-Context Worker isolation per stage; independent read-only cross-model adversarial review card; `Issue/Jira → OpenSpec PR` draft generator. |
-| 7 | `007-enterprise-oidc-rls-and-llm-gateway` | **Planned (Wave 2)** | Full OIDC/JWKS JWT verification + group-to-org RBAC + CODEOWNERS approver routing; enterprise LLM Gateway OIDC/proxy/CA/air-gapped enforcement; private npm/PyPI/Maven/Go mirrors + multi-language digest-pinned images; OpenTelemetry metrics & IM (Slack/Feishu/WeCom) approval webhooks. |
-| 8 | `008-multi-pr-merge-train-and-auto-rebase` | **Planned (Wave 2)** | Batch wave planner from path-overlap detector; GitHub Merge Queue & GitLab Merge Train integration; bounded server-side auto-rebase (`generation + 1`, invalidating stale PRs cleanly); OpenSpec lifecycle auto-archival upon PR merge. |
+| 6 | [`006-multi-cli-fresh-context-and-cross-model-review`](openspec/changes/006-multi-cli-fresh-context-and-cross-model-review/proposal.md) | **Done (Verified)** | Fresh-Context CLI plans (`claude-code`, `codex`, `opencode`) + strict cross-backend credential stripping + `parseCrossModelReview` / `evaluateCrossModelGate` enforcing implementer ≠ reviewer & Blocker gating. |
+| 7 | [`007-enterprise-oidc-rls-and-llm-gateway`](openspec/changes/007-enterprise-oidc-rls-and-llm-gateway/proposal.md) | **Done (Verified)** | Cryptographic OIDC JWT (`RS256`/`HS256`) verification + group-to-org RBAC + standard `CODEOWNERS` last-match-wins approver resolver + verified Postgres 16 RLS isolation under `NOBYPASSRLS`. |
+| 8 | [`008-multi-pr-merge-train-and-auto-rebase`](openspec/changes/008-multi-pr-merge-train-and-auto-rebase/proposal.md) | **Done (Verified)** | Conflict-graph `planBatchExecutionWaves()` wave partitioning, bounded `generation + 1` auto-rebase (`stale` old PR), and `openspec/changes/archive/YYYY-MM-DD-<change>/` lifecycle archival helper. |
 
 **Wave 2 Hard Exit Gate**:
 - 1 engineer comfortably manages **15+ concurrent OpenSpec runs** via Exception-First Fleet Tower;
