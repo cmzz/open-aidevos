@@ -58,6 +58,11 @@ interface EvidenceRecord {
   payload?: Record<string, unknown>;
 }
 
+interface DiffLine {
+  kind: 'context' | 'add' | 'del';
+  content: string;
+}
+
 interface EvidenceResponse {
   run: RunSummary;
   tasks: Array<{ id: string; nodeKey: string; kind: string; state: string; failureCode: string | null }>;
@@ -67,7 +72,7 @@ interface EvidenceResponse {
     newPath: string;
     additions: number;
     deletions: number;
-    hunks: Array<{ header: string; lines: string[] }>;
+    hunks: Array<{ header: string; lines: Array<DiffLine | string> }>;
   }>;
   pullRequest: { externalId: string | null; url: string | null; state: string; headSha: string } | null;
   auditEvents: Array<{ id: number; eventType: string; actorSubject: string; createdAt: string }>;
@@ -365,6 +370,9 @@ export function App(): React.ReactElement {
           <input
             className="input"
             type="password"
+            autoComplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
             placeholder="OIDC Bearer token (optional)"
             value={authToken}
             onChange={(e) => {
@@ -753,7 +761,7 @@ export function App(): React.ReactElement {
                   .map((v) => (
                     <details key={v.id} style={{ marginBottom: 8, fontSize: 12 }}>
                       <summary style={{ cursor: 'pointer' }}>
-                        Gate <code>{v.slot}</code> · exit={String(v.payload?.exitCode ?? '?')} · sha={v.objectSha.slice(0, 12)}
+                        Gate <code>{v.slot}</code> · exit={String(v.payload?.exitCode ?? '?')} · sha={(v.objectSha ?? '').slice(0, 12)}
                       </summary>
                       <pre className="diff-box" style={{ padding: 10 }}>
                         {String(v.payload?.logs ?? 'No stdout captured')}
@@ -779,14 +787,27 @@ export function App(): React.ReactElement {
                         <div key={i}>
                           <div className="diff-line diff-hunk">{h.header}</div>
                           {h.lines.map((line, j) => {
-                            const cls = line.startsWith('+')
-                              ? 'diff-line diff-add'
-                              : line.startsWith('-')
-                                ? 'diff-line diff-del'
-                                : 'diff-line';
+                            const kind =
+                              typeof line === 'string'
+                                ? line.startsWith('+')
+                                  ? 'add'
+                                  : line.startsWith('-')
+                                    ? 'del'
+                                    : 'context'
+                                : line.kind;
+                            const text =
+                              typeof line === 'string'
+                                ? line
+                                : `${kind === 'add' ? '+' : kind === 'del' ? '-' : ' '}${line.content}`;
+                            const cls =
+                              kind === 'add'
+                                ? 'diff-line diff-add'
+                                : kind === 'del'
+                                  ? 'diff-line diff-del'
+                                  : 'diff-line';
                             return (
                               <div key={j} className={cls}>
-                                {line}
+                                {text}
                               </div>
                             );
                           })}
