@@ -21,6 +21,11 @@
 
 ## 2. Core Architectural Invariants
 
+0. **Repo-Native OpenSpec Single Source of Truth (Zero Detached Uploads)**:
+   - OpenSpec artifacts (`openspec/changes/<change-id>/{proposal.md, design.md, tasks.md, specs/...}`) ALWAYS live inside the **source Git repository** — authored alongside the real codebase where full context exists.
+   - `aidevos-open` NEVER treats detached manual web uploads as canonical specs. Instead, it discovers, lints, and freezes `openspec/changes/*` directly from GitHub / GHE / GitLab / Gitea pinned to exact `source_sha`, then iterates continuously via Git push/webhook triggers.
+   - `aidevos-open` itself dogfoods this exact loop through its own [`openspec/`](openspec/) directory and [`ROADMAP.md`](ROADMAP.md).
+
 1. **Minimal 12-Table PostgreSQL Schema (`packages/db/migrations/0001_initial.sql`)**:
    - `orgs`, `projects`, `specs`, `workflow_templates`, `runs`, `tasks`, `task_edges`, `artifacts_evidence`, `pull_requests`, `audit_events`, `quota_policies`, `resource_locks`.
    - Strict org-level Row-Level Security (RLS), append-only triggers on `artifacts_evidence` and `audit_events`, and zero DB credentials inside task sandboxes.

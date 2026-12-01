@@ -3,8 +3,21 @@
 `aidevos-open` is designed around a single verifiable delivery chain:
 
 ```text
-Frozen OpenSpec -> PostgreSQL State Machine -> Isolated Worker & Sandboxes -> Signed Evidence -> Exact-SHA PR/MR
+Repo-Native OpenSpec (openspec/changes/<id>/ in Source Git Repo @ source_sha)
+  -> Git Sync / Webhook Discovery & Pre-Flight Linter
+  -> PostgreSQL State Machine (12 Tables + RLS)
+  -> Isolated Worker & Two-Phase Sandboxes
+  -> Signed Evidence (head_sha + diff_sha)
+  -> Exact-SHA PR/MR (GitHub / GHE / GitLab / Gitea)
 ```
+
+## 0. Repo-Native OpenSpec Principle
+
+OpenSpec artifacts cannot be authored accurately in isolation inside a web upload form. Every specification lives in the **source Git repository** (`openspec/changes/<change-id>/`) where engineers and local assistants analyze the real codebase:
+
+1. **Author & Push in Source Repo**: Developers commit `proposal.md`, `design.md`, `tasks.md`, and `specs/*/spec.md` under `openspec/changes/<change-id>/` on a spec branch or default branch.
+2. **Discover & Freeze by `source_sha`**: `aidevos-open` syncs `openspec/changes/*` via Git/Forge webhooks or manual refresh, runs the pre-flight linter/sizing check, and freezes a content-addressed `bundle_sha` bound to `source_sha`.
+3. **Batch Dispatch & Archive**: Engineers dispatch 1 to N discovered OpenSpecs from the Fleet Console (or via PR label/webhook). Verified implementation PRs link directly back to the source change and archive it upon merge.
 
 ## 1. Execution Layer Separation
 

@@ -1,0 +1,24 @@
+schema: spec-driven
+
+context: |
+  Project: aidevos-open (Apache-2.0)
+  Mission: Open-source enterprise AI-Native delivery engine compiling repo-native OpenSpecs into verified, SHA-bound Pull Requests and Merge Requests (GitHub, GitHub Enterprise, GitLab, Gitea).
+  Tech stack: Pure TypeScript monorepo (pnpm workspaces), Fastify control plane, React/Vite 4-screen Fleet Console, PostgreSQL 16 (12 core tables + org RLS), Docker two-phase sandboxes (hydrate -> gateway-only agent -> network=none verifier).
+  Hard invariants:
+  - Repo-native OpenSpec truth: OpenSpec artifacts ALWAYS live in the source repository (openspec/changes/<id>/), never detached web uploads.
+  - Zero commercialization / zero SaaS billing / zero OPC concepts.
+  - Fail-closed verification: head_sha, diff_sha, generation, required gates, and human approval must match exactly.
+  - Zero-secret sandboxes: never inject DATABASE_URL, docker.sock, attestation keys, or raw Forge write tokens into task containers.
+  - Lease fencing: every heartbeat and terminal transition checks (org_id, run_id, task_id, generation, lease_epoch, lease_owner) against DB clock.
+  - Commit discipline: DCO Signed-off-by required (`git commit -s`); verify with `pnpm build && pnpm typecheck && pnpm test`.
+
+rules:
+  proposal:
+    - Keep concise and concrete; always include Explicit Non-Goals and Target Paths.
+    - State which blueprint asset or benchmark pattern this change inherits or improves.
+  design:
+    - Explicitly specify security boundaries, failure modes, and database/API invariants.
+  tasks:
+    - Break into verifiable engineering steps ending with exact `pnpm` verification commands.
+  specs:
+    - Use strict WHEN / THEN scenarios testable by automated unit, contract, or fault-injection tests.

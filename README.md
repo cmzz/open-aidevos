@@ -14,7 +14,7 @@ Engineering teams adopting Claude Code, Codex, OpenCode, or internal coding CLIs
 
 `aidevos-open` is the **delivery control plane between `OpenSpec` and your Git Forge** (GitHub, GitHub Enterprise, GitLab, Gitea):
 
-- **Deterministic Spec Intake**: Native `OpenSpec` ingestion with pre-flight linting, blast-radius sizing, and path-overlap detection across concurrent specs.
+- **Repo-Native Spec Intake**: OpenSpec artifacts (`openspec/changes/<id>/`) ALWAYS live inside the source Git repository where full code context exists — discovered and frozen by exact `source_sha` via Git sync/webhooks (zero detached web uploads), with pre-flight linting, blast-radius sizing, and path-overlap detection across concurrent specs.
 - **Multi-Spec → Multi-PR Concurrency**: Declarative, non-Turing-complete SOP engine (`agent` / `script` / `human_gate` / `system`) with bounded `failure_loop`, per-candidate branch isolation (`refs/heads/ai-delivery/<org>/<run>/g<gen>`), and Forge Merge Queue / GitLab Merge Train coordination.
 - **Zero-Secret Isolated Sandboxes**: Two-phase **Hydrate-then-Isolate** execution — hydration uses private enterprise mirrors with install hooks disabled; agent containers only reach the enterprise LLM Gateway (`gateway-only`); independent verifiers run completely offline (`--network=none`). Task containers never receive `docker.sock`, PostgreSQL credentials, or raw Git write tokens.
 - **Immutable SHA-Bound Evidence**: Independent canonical `diff_sha` computation + HMAC/KMS signed attestation bound strictly to `(org, run, generation, head_sha, diff_sha)`. Zero fake-pass PRs.
@@ -53,13 +53,14 @@ pnpm test
 pnpm build
 ```
 
-## Documentation
+## Documentation & Self-Bootstrapping Roadmap
 
-1. [Quickstart](docs/quickstart.md) — 10-minute local `docker compose up` walkthrough
-2. [Architecture](docs/architecture.md) — 12-table schema, state machine, concurrency & fencing
-3. [Adapters](docs/adapters.md) — GitHub / GHE / GitLab / Gitea, Coder Backends, LLM Gateway, Sandboxes
-4. [Enterprise Deployment](docs/enterprise.md) — OIDC, RLS, Corporate CA, Private Mirrors, K8s/Kata
-5. [Operations](docs/operations.md) — Failure taxonomy, reaper, observability, fault-injection gates
+1. [Roadmap & Wave 1–3 OpenSpecs](ROADMAP.md) — Self-bootstrapping evolution plan (`openspec/changes/001..005` ready)
+2. [Quickstart](docs/quickstart.md) — 10-minute local `docker compose up` walkthrough
+3. [Architecture](docs/architecture.md) — Repo-native OpenSpec sync, 12-table schema, state machine, concurrency & fencing
+4. [Adapters](docs/adapters.md) — GitHub / GHE / GitLab / Gitea, Coder Backends, LLM Gateway, Sandboxes
+5. [Enterprise Deployment](docs/enterprise.md) — OIDC, RLS, Corporate CA, Private Mirrors, K8s/Kata
+6. [Operations](docs/operations.md) — Failure taxonomy, reaper, observability, fault-injection gates
 
 ## License
 
