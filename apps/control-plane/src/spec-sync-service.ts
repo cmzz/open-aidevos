@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ForgeKind, SpecState } from '@aidevos-open/contracts';
+import { syncManagedBareMirror } from '@aidevos-open/forge';
 import {
   scanOpenSpecChangesFromDir,
   writeContentAddressedSpecBundle,
@@ -161,10 +162,22 @@ export function resolveGitHeadSha(repoRoot: string): string {
 export class SpecSyncService {
   private readonly store: SpecStore;
   private readonly objectStoreRoot: string;
+  private readonly mirrorRoot: string;
+  private readonly resolveToken?: (project: ProjectRecord) => Promise<string>;
 
-  constructor(store: SpecStore, objectStoreRoot: string) {
+  constructor(
+    store: SpecStore,
+    objectStoreRoot: string,
+    options: {
+      mirrorRoot?: string;
+      resolveToken?: (project: ProjectRecord) => Promise<string>;
+    } = {},
+  ) {
     this.store = store;
     this.objectStoreRoot = objectStoreRoot;
+    this.mirrorRoot =
+      options.mirrorRoot ?? path.resolve(process.env.MIRROR_ROOT ?? path.join(objectStoreRoot, 'mirrors'));
+    this.resolveToken = options.resolveToken;
   }
 
   getStore(): SpecStore {
@@ -182,14 +195,31 @@ export class SpecSyncService {
       throw new Error(`Project "${input.projectId}" not found in org "${input.orgId}"`);
     }
 
-    const repoRoot = input.repoRootOverride ?? project.localRepoPath;
-    if (!repoRoot) {
-      throw new Error(
-        `Project "${project.id}" has no localRepoPath configured; provide mirror checkout path to sync OpenSpecs.`,
-      );
+    let repoRoot = input.repoRootOverride ?? project.localRepoPath;
+    let syncedHeadSha: string | undefined;
+
+    // Auto-clone/fetch remote GitHub / GHE / GitLab / Gitea repository when no localRepoPath is provided
+    // (or when existing localRepoPath is inside our managed mirrorRoot, fetch latest commits before scanning!)
+    const isManagedMirror =
+      Boolean(repoRoot) && path.resolve(repoRoot!).startsWith(path.resolve(this.mirrorRoot) + path.sep);
+    if (!repoRoot || isManagedMirror) {
+      const token = this.resolveToken ? await this.resolveToken(project).catch(() => '') : '';
+      const mirror = syncManagedBareMirror({
+        mirrorRoot: this.mirrorRoot,
+        forgeKind: project.forgeKind,
+        forgeInstance: project.forgeInstance,
+        forgeRepoId: project.forgeRepoId,
+        defaultBranch: project.defaultBranch,
+        token: token || undefined,
+      });
+      repoRoot = mirror.mirrorDir;
+      syncedHeadSha = mirror.headSha;
+      if (project.localRepoPath !== mirror.mirrorDir) {
+        await this.store.createProject({ ...project, localRepoPath: mirror.mirrorDir });
+      }
     }
 
-    const sourceSha = input.sourceShaOverride ?? resolveGitHeadSha(repoRoot);
+    const sourceSha = input.sourceShaOverride ?? syncedHeadSha ?? resolveGitHeadSha(repoRoot);
 
     // 011: When repoRoot is a real Git repo and sourceSha exists as a commit, scan the exact pinned Git tree
     // (avoiding dirty worktree drift). For non-git test fixtures, scan directory directly.

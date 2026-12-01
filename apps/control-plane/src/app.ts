@@ -249,7 +249,17 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       : undefined);
   const pgRepo = pgPool ? new PgOrchestrationRepository(pgPool) : null;
   const specStore = options.specStore ?? (pgPool ? new PgSpecStore(pgPool) : new InMemorySpecStore());
-  const specSync = new SpecSyncService(specStore, objectStoreRoot);
+  const resolveTokenForProject = async (proj: ProjectRecord): Promise<string> => {
+    if (proj.forgeSecretRef) {
+      const resolved = await secretResolver.resolve(proj.forgeSecretRef).catch(() => '');
+      if (resolved) return resolved;
+    }
+    return process.env[`${proj.forgeKind.toUpperCase()}_TOKEN`] ?? '';
+  };
+  const specSync = new SpecSyncService(specStore, objectStoreRoot, {
+    mirrorRoot: process.env.MIRROR_ROOT,
+    resolveToken: resolveTokenForProject,
+  });
   const memScheduler = options.scheduler ?? new DagSchedulerEngine();
   const orchestrator = new ControlPlaneOrchestrator(memScheduler, pgRepo, BUILTIN_WORKFLOWS);
   const attestor = options.attestor ?? buildDefaultAttestor();
@@ -1337,11 +1347,11 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           event.instance,
           event.repoId,
         );
-        if (!project || !project.localRepoPath) {
+        if (!project) {
           return {
             accepted: true,
             synced: false,
-            reason: 'project_not_registered_or_no_local_mirror',
+            reason: 'project_not_registered',
             eventType: event.type,
           };
         }

@@ -47,6 +47,12 @@ services:
       - ./deploy/compose:/app/deploy/compose:ro
     environment:
       DEMO_GATEWAY_PORT: "4199"
+      # Optional: provide real upstream LLM keys ONLY to this isolated gateway container.
+      # Task sandboxes NEVER see these keys; they send requests through aidevos_gateway_only.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_UPSTREAM_URL: ${OPENAI_UPSTREAM_URL:-https://api.openai.com}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_UPSTREAM_URL: ${ANTHROPIC_UPSTREAM_URL:-https://api.anthropic.com}
     networks:
       - internal
       - gateway_only
@@ -100,8 +106,12 @@ services:
       ATTESTATION_KEY_ID: compose-demo-v1
       ATTESTATION_HMAC_SECRET: demo-only-replace-in-enterprise-kms
       OBJECT_STORE_ROOT: /var/lib/aidevos/objects
+      MIRROR_ROOT: /var/lib/aidevos/mirrors
       LLM_GATEWAY_ENDPOINT: http://demo-gateway:4199/v1
       DEFAULT_FORGE_KIND: gitea
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GHE_TOKEN: ${GHE_TOKEN:-}
+      GITLAB_TOKEN: ${GITLAB_TOKEN:-}
       GITEA_TOKEN: ${GITEA_TOKEN:-}
     networks:
       - internal
@@ -125,7 +135,10 @@ services:
       WORKER_ID: compose-worker-1
       WORKER_AUTH_TOKEN: compose-demo-worker-token
       WORKER_CONCURRENCY: "2"
-      SANDBOX_IMAGE: node:22-alpine
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-node:22-alpine}
+      ENABLE_CONTAINER_HYDRATE: ${ENABLE_CONTAINER_HYDRATE:-false}
+      CODEX_MODEL: ${CODEX_MODEL:-gpt-5-codex}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-4-5}
       SANDBOX_GATEWAY_NETWORK: aidevos_gateway_only
       SANDBOX_SHARED_VOLUME: aidevos_sandbox_workspaces
       SANDBOX_WORKSPACE_ROOT: /var/lib/aidevos/workspaces

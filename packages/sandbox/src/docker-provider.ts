@@ -178,7 +178,17 @@ export class DockerSandboxProvider implements SandboxProvider {
       const hydrateCmd = fs.existsSync(path.join(workspaceDir, 'pnpm-lock.yaml'))
         ? 'pnpm install --frozen-lockfile --ignore-scripts'
         : 'npm ci --ignore-scripts';
-      const handle = await this.start({
+      const hydrateNetwork = process.env.SANDBOX_HYDRATE_NETWORK ?? 'bridge';
+      const origGatewayNet = this.gatewayNetworkName;
+      const hydrateProvider = new DockerSandboxProvider({
+        socketPath: this.socketPath,
+        workerId: this.workerId,
+        gatewayNetworkName: hydrateNetwork === 'host' ? origGatewayNet : hydrateNetwork,
+        sharedVolumeName: this.sharedVolumeName,
+        workspaceMountRoot: this.workspaceMountRoot,
+        enableContainerHydrate: false,
+      });
+      const handle = await hydrateProvider.start({
         attempt: input.attempt,
         input: input.source,
         toolchain: input.toolchain,
@@ -187,11 +197,12 @@ export class DockerSandboxProvider implements SandboxProvider {
         command: ['sh', '-c', hydrateCmd],
         env: {
           CI: 'true',
+          HOME: '/tmp',
           ...(npmRegistry ? { NPM_CONFIG_REGISTRY: npmRegistry } : {}),
         },
         deadline: input.deadline,
       });
-      const res = await this.observe(handle);
+      const res = await hydrateProvider.observe(handle);
       if (res.exitCode !== 0 || res.timedOut) {
         throw new Error(
           `Phase-1 hydrate failed (exit=${res.exitCode}, timedOut=${res.timedOut}): ${res.stdout.slice(0, 500)}`,
@@ -233,7 +244,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       network: input.network,
       gatewayNetworkName: this.gatewayNetworkName,
       limits: input.limits,
-      env: input.env,
+      env: { HOME: '/tmp', ...input.env },
       command: input.command,
       workerId: this.workerId,
     });

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { buildHardenedDockerSpec } from './index.js';
+import {
+  buildHardenedDockerSpec,
+  filterSandboxEnv,
+  GATEWAY_MANAGED_API_KEY_SENTINEL,
+} from './index.js';
 
 describe('@aidevos-open/sandbox zero-secret hardening', () => {
   it('enforces non-root, CapDrop ALL, strict env allowlist, and blocks host networking', () => {
@@ -41,5 +45,22 @@ describe('@aidevos-open/sandbox zero-secret hardening', () => {
         workerId: 'worker-1',
       }),
     ).toThrow(/Forbidden sandbox networkMode/);
+
+    // Real upstream LLM API keys MUST still be stripped, while non-secret gateway sentinel is allowed
+    const envWithRealKeys = filterSandboxEnv({
+      OPENAI_API_KEY: 'sk-real-secret-key',
+      ANTHROPIC_API_KEY: 'sk-ant-real-secret',
+      CI: 'true',
+    });
+    expect(envWithRealKeys).toEqual({ CI: 'true' });
+
+    const envWithSentinel = filterSandboxEnv({
+      OPENAI_API_KEY: GATEWAY_MANAGED_API_KEY_SENTINEL,
+      OPENAI_BASE_URL: 'http://demo-gateway:4199/v1',
+    });
+    expect(envWithSentinel).toEqual({
+      OPENAI_API_KEY: GATEWAY_MANAGED_API_KEY_SENTINEL,
+      OPENAI_BASE_URL: 'http://demo-gateway:4199/v1',
+    });
   });
 });

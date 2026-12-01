@@ -14,6 +14,7 @@ import { DEFAULT_HEARTBEAT_SECONDS, DEFAULT_LEASE_SECONDS } from '@aidevos-open/
 import {
   DockerSandboxProvider,
   evaluateDiffPolicy,
+  GATEWAY_MANAGED_API_KEY_SENTINEL,
   K8sHttpApiTransport,
   KubernetesJobSandboxProvider,
   reapOrphanSandboxes,
@@ -348,18 +349,34 @@ export async function runWorkerOnce(options: {
       } else {
         // Phase 2: Execute Coding CLI inside isolated gateway-only container (zero DB/Docker/Forge secrets)
         const backend: CoderBackendName = task.input.backend ?? 'demo';
-        const gatewayEnv = config.llmGatewayEndpoint
+        const resolvedModel =
+          backend === 'claude-code'
+            ? process.env.CLAUDE_MODEL ?? 'claude-sonnet-4-5'
+            : process.env.CODEX_MODEL ?? 'gpt-5-codex';
+        const gatewayEndpoint =
+          config.llmGatewayEndpoint && backend === 'claude-code'
+            ? config.llmGatewayEndpoint.replace(/\/v1\/?$/, '')
+            : config.llmGatewayEndpoint;
+        const gatewayEnv = gatewayEndpoint
           ? buildGatewayRuntimeEnv(
               {
-                endpoint: config.llmGatewayEndpoint,
+                endpoint: gatewayEndpoint,
                 protocol: backend === 'claude-code' ? 'anthropic-compatible' : 'openai-compatible',
-                models: {},
-                auth: { kind: 'api_key', secretRef: 'env://LLM_GATEWAY_API_KEY' },
+                models: { [task.input.modelRoute ?? 'coding-primary']: resolvedModel },
+                auth: { kind: 'api_key', secretRef: 'gateway://managed' },
                 network: 'private',
               },
               task.input.modelRoute ?? 'coding-primary',
             )
           : {};
+
+        // Inject ONLY non-secret gateway sentinel so CLIs talk to the internal LLM gateway (zero real API keys in sandbox)
+        const sentinelEnv: Record<string, string> =
+          backend === 'claude-code'
+            ? { ANTHROPIC_API_KEY: GATEWAY_MANAGED_API_KEY_SENTINEL }
+            : backend === 'codex' || backend === 'opencode'
+              ? { OPENAI_API_KEY: GATEWAY_MANAGED_API_KEY_SENTINEL }
+              : {};
 
         const cliBackend =
           backend === 'claude-code' || backend === 'codex' || backend === 'opencode'
@@ -368,9 +385,9 @@ export async function runWorkerOnce(options: {
         const cliPlan = buildFreshContextCliPlan({
           backend: cliBackend,
           prompt: `Implement OpenSpec openspec/changes/${run.specChangeKey}/ cleanly within declared Target Paths.`,
-          model: task.input.modelRoute ?? 'coding-primary',
+          model: resolvedModel,
           readOnly: false,
-          baseEnv: gatewayEnv,
+          baseEnv: { ...gatewayEnv, ...sentinelEnv },
         });
 
         const sandboxCmd =
@@ -515,6 +532,23 @@ export async function runWorkerOnce(options: {
         });
         return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
       }
+
+      // Phase 1 hydrate on verifyDir (with --ignore-scripts when ENABLE_CONTAINER_HYDRATE=true)
+      // BEFORE mounting read-only into the --network=none verifier container!
+      makeTreeMode(verifyDir, true);
+      await sandboxProvider.hydrate({
+        attempt: {
+          orgId: run.orgId,
+          runId: run.id,
+          taskId: task.id,
+          generation: task.generation,
+          leaseEpoch: task.leaseEpoch,
+        },
+        source: { digest: verifiedDiff.diffSha, uri: `file://${verifyDir}` },
+        toolchain: { imageDigest: config.sandboxImage, language: 'node' },
+        registries: [],
+        deadline: new Date(Date.now() + 300_000).toISOString(),
+      });
 
       // Make verifyDir readable by non-root uid=10001 inside read-only Docker verifier sandbox
       fs.chmodSync(scratchDir, 0o755);

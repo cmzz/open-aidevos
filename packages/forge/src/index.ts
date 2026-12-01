@@ -842,5 +842,6 @@ export class GitForgeRegistry {
 }
 
 export * from './git-push.js';
+export * from './git-mirror-sync.js';
 export * from './secret-resolver.js';
 

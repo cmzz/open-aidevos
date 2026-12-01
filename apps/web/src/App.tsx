@@ -98,9 +98,9 @@ export function App(): React.ReactElement {
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [showRegister, setShowRegister] = useState(false);
   const [newProj, setNewProj] = useState({
-    forgeKind: 'gitea' as Project['forgeKind'],
-    forgeInstance: '127.0.0.1:3000',
-    forgeRepoId: 'demo/sample-service',
+    forgeKind: 'github' as Project['forgeKind'],
+    forgeInstance: 'github.com',
+    forgeRepoId: '',
     defaultBranch: 'main',
     localRepoPath: '',
   });
@@ -460,7 +460,7 @@ export function App(): React.ReactElement {
                 />
                 <input
                   className="input"
-                  placeholder="Local mirror path (optional)"
+                  placeholder="Local mirror path (leave blank to auto-clone)"
                   value={newProj.localRepoPath}
                   onChange={(e) => setNewProj({ ...newProj, localRepoPath: e.target.value })}
                 />

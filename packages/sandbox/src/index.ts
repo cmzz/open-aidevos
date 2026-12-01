@@ -1,5 +1,7 @@
 import type { AttemptRef, ResourceLimits, ToolchainRef } from '@aidevos-open/contracts';
 
+export const GATEWAY_MANAGED_API_KEY_SENTINEL = 'aidevos-gateway-managed';
+
 const ALLOWED_SANDBOX_ENV_EXACT = new Set([
   'HOME',
   'PATH',
@@ -21,11 +23,16 @@ const ALLOWED_SANDBOX_ENV_EXACT = new Set([
   'NO_PROXY',
 ]);
 
+const GATEWAY_SENTINEL_ONLY_KEYS = new Set(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY']);
+
 export function filterSandboxEnv(rawEnv: Record<string, string | undefined>): Record<string, string> {
   const safe: Record<string, string> = {};
   for (const [k, v] of Object.entries(rawEnv)) {
     if (v === undefined) continue;
     if (ALLOWED_SANDBOX_ENV_EXACT.has(k)) {
+      safe[k] = v;
+    } else if (GATEWAY_SENTINEL_ONLY_KEYS.has(k) && v === GATEWAY_MANAGED_API_KEY_SENTINEL) {
+      // Allow ONLY the non-secret sentinel so CLIs talk to the internal LLM gateway without holding real keys
       safe[k] = v;
     }
   }
