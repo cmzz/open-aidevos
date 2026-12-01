@@ -1159,6 +1159,71 @@ export class PgOrchestrationRepository {
     return totalReaped;
   }
 
+  /**
+   * Durable Batch Wave Barrier release (015/PG):
+   * When a run in wave W merges, checks if all runs in (org_id, batchId, wave W) are now merged
+   * or terminal; if so, atomically transitions wave W+1 blocked entry tasks from 'blocked' -> 'ready'.
+   * Survives Control Plane restarts and works across multi-replica deployments without adding tables.
+   */
+  async releaseNextWaveOnRunMerged(orgId: string, mergedRunId: string): Promise<string[]> {
+    return withOrgTransaction(this.pool, orgId, async (client) => {
+      const mergedRes = await client.query<{
+        batch_id: string | null;
+        wave_index: string | null;
+      }>(
+        `SELECT policy_snapshot->>'waveBatchId' AS batch_id,
+                policy_snapshot->>'waveIndex' AS wave_index
+         FROM runs
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, mergedRunId],
+      );
+      const batchId = mergedRes.rows[0]?.batch_id;
+      const waveIndex = Number(mergedRes.rows[0]?.wave_index ?? 0);
+      if (!batchId || !Number.isFinite(waveIndex) || waveIndex < 1) {
+        return [];
+      }
+
+      // Check if any sibling run in the same wave is still unmerged & non-terminal
+      const pendingRes = await client.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt
+         FROM runs r
+         WHERE r.org_id = $1
+           AND r.policy_snapshot->>'waveBatchId' = $2
+           AND (r.policy_snapshot->>'waveIndex')::int = $3
+           AND r.id <> $4
+           AND r.state NOT IN ('cancelled', 'failed')
+           AND NOT EXISTS (
+             SELECT 1 FROM pull_requests pr
+             WHERE pr.org_id = r.org_id AND pr.run_id = r.id AND pr.state = 'merged'
+           )`,
+        [orgId, batchId, waveIndex, mergedRunId],
+      );
+      if (Number(pendingRes.rows[0]?.cnt ?? 0) > 0) {
+        return [];
+      }
+
+      const nextWave = waveIndex + 1;
+      const barrierCode = `wave_barrier:${batchId}:w${nextWave}`;
+      const unlocked = await client.query<{ run_id: string }>(
+        `UPDATE tasks t
+         SET state = 'ready',
+             failure_code = NULL,
+             available_at = now()
+         FROM runs r
+         WHERE t.org_id = $1
+           AND r.org_id = t.org_id
+           AND r.id = t.run_id
+           AND t.state = 'blocked'
+           AND t.failure_code = $2
+           AND r.policy_snapshot->>'waveBatchId' = $3
+           AND (r.policy_snapshot->>'waveIndex')::int = $4
+         RETURNING r.id AS run_id`,
+        [orgId, barrierCode, batchId, nextWave],
+      );
+      return [...new Set(unlocked.rows.map((row) => row.run_id))];
+    });
+  }
+
   async appendAuditEvent(input: {
     orgId: string;
     runId?: string;

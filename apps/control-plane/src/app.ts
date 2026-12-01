@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -278,6 +279,12 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
 
   const app = Fastify({ logger: options.logger ?? false });
   const verifiedIdentities = new WeakMap<object, VerifiedIdentity>();
+  const eventBus = new EventEmitter();
+  eventBus.setMaxListeners(200);
+
+  function emitOrgEvent(orgId: string, type: string, payload: Record<string, unknown>): void {
+    eventBus.emit(`org:${orgId}`, { type, payload, timestamp: new Date().toISOString() });
+  }
 
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
     const raw = typeof body === 'string' ? body : body.toString('utf8');
@@ -602,6 +609,10 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     if (!template) return reply.code(404).send({ error: 'template_not_found' });
 
     try {
+      const specVerificationCommands =
+        template.slug !== 'compose-demo' && spec.verificationCommands?.length
+          ? spec.verificationCommands
+          : undefined;
       const created = await orchestrator.createRun({
         orgId,
         projectId: project.id,
@@ -613,8 +624,16 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
         targetRef: body.targetRef ?? `refs/heads/${project.defaultBranch}`,
         baseSha: body.baseSha ?? spec.sourceSha,
         initiatedBy: actor,
+        specMeta: {
+          title: spec.title,
+          targetPaths: spec.targetPaths,
+          verificationCommands: specVerificationCommands,
+        },
       });
-      if (created.created) metrics.runsDispatched += 1;
+      if (created.created) {
+        metrics.runsDispatched += 1;
+        emitOrgEvent(orgId, 'run_created', { runId: created.run.id, specChangeKey: spec.changeKey });
+      }
       return reply.code(created.created ? 201 : 200).send(created);
     } catch (err) {
       const status = (err as { statusCode?: number }).statusCode ?? 400;
@@ -668,6 +687,10 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
 
     for (const spec of selectedSpecs.filter((s) => s.state === 'frozen')) {
       const waveIdx = waveIndexByChange.get(spec.changeKey) ?? 1;
+      const specVerificationCommands =
+        template.slug !== 'compose-demo' && spec.verificationCommands?.length
+          ? spec.verificationCommands
+          : undefined;
       const created = await orchestrator.createRun({
         orgId,
         projectId: project.id,
@@ -679,7 +702,12 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
         targetRef: `refs/heads/${project.defaultBranch}`,
         baseSha: body.baseSha ?? spec.sourceSha,
         initiatedBy: actor,
-        waveBlocked: enforceBarrier && waveIdx > 1 ? { batchId, waveIndex: waveIdx } : undefined,
+        waveMeta: enforceBarrier ? { batchId, waveIndex: waveIdx, blocked: waveIdx > 1 } : undefined,
+        specMeta: {
+          title: spec.title,
+          targetPaths: spec.targetPaths,
+          verificationCommands: specVerificationCommands,
+        },
       });
       metrics.runsDispatched += 1;
       dispatched.push(created.run);
@@ -691,6 +719,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     if (enforceBarrier) {
       orchestrator.registerBatchWaves(orgId, batchId, waveRunsMap);
     }
+    emitOrgEvent(orgId, 'batch_dispatched', { batchId, count: dispatched.length });
 
     return reply.code(201).send({
       batchId,
@@ -725,6 +754,29 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       ...view,
       auditEvents: await publisher.listAuditEventsDurable(orgId, detail.run.id),
     };
+  });
+
+  // Live org-scoped SSE stream for Fleet Console real-time push
+  app.get('/api/v1/events', async (request, reply) => {
+    const orgId = resolveOrgId(request);
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache',
+      connection: 'keep-alive',
+    });
+    reply.raw.write(`event: connected\ndata: ${JSON.stringify({ orgId, timestamp: new Date().toISOString() })}\n\n`);
+    const onEvent = (evt: { type: string; payload: Record<string, unknown>; timestamp: string }) => {
+      reply.raw.write(`event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
+    };
+    const heartbeat = setInterval(() => {
+      reply.raw.write(`: heartbeat\n\n`);
+    }, 20_000);
+    eventBus.on(`org:${orgId}`, onEvent);
+    request.raw.on('close', () => {
+      clearInterval(heartbeat);
+      eventBus.off(`org:${orgId}`, onEvent);
+    });
   });
 
   // Live SSE stream for Fleet Tower (014)
@@ -1114,11 +1166,49 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       claimed.run.generation,
     );
     const candidateEvidence = evidence.find((e) => e.kind === 'candidate');
+
+    // Rework feedback loop: on generation > 1, attach failed verification/review logs from g-1
+    // so the fresh-context coding agent can fix the exact failing checks deterministically.
+    let previousFailureFeedback: Array<{
+      generation: number;
+      kind: string;
+      slot: string;
+      failureCode?: string;
+      exitCode?: number;
+      commands?: string[];
+      logs?: string;
+    }> = [];
+    if (claimed.run.generation > 1) {
+      const prevGen = claimed.run.generation - 1;
+      const prevEvidence = await publisher.listEvidenceDurable(
+        claimed.run.orgId,
+        claimed.run.id,
+        prevGen,
+      );
+      previousFailureFeedback = prevEvidence
+        .filter((e) => e.kind === 'verification')
+        .filter((e) => {
+          const exitCode = e.payload?.exitCode;
+          const approved = e.payload?.approved;
+          return (typeof exitCode === 'number' && exitCode !== 0) || approved === false || Boolean(e.payload?.failureCode);
+        })
+        .map((e) => ({
+          generation: prevGen,
+          kind: e.slot.startsWith('review-') ? 'review' : e.kind,
+          slot: e.slot,
+          failureCode: typeof e.payload?.failureCode === 'string' ? e.payload.failureCode : undefined,
+          exitCode: typeof e.payload?.exitCode === 'number' ? e.payload.exitCode : undefined,
+          commands: Array.isArray(e.payload?.commands) ? (e.payload.commands as string[]) : undefined,
+          logs: typeof e.payload?.logs === 'string' ? e.payload.logs.slice(0, 8000) : undefined,
+        }));
+    }
+
     return {
       claimed: {
         ...claimed,
         project,
         candidateBundleUri: candidateEvidence?.objectUri ?? null,
+        previousFailureFeedback,
       },
     };
   });
@@ -1180,10 +1270,26 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     const res = await orchestrator.completeTask(body);
     if (!res.ok) return reply.code(409).send(res);
 
+    const detail = await orchestrator.getRun(body.orgId, body.runId);
+    const task = detail?.tasks.find((t) => t.id === body.taskId);
+    const effectiveHeadSha = body.headSha ?? preDetail?.run.headSha ?? null;
+    const effectiveDiffSha = body.diffSha ?? preDetail?.run.diffSha ?? null;
+
     if (body.status === 'succeeded' && body.headSha && body.diffSha) {
-      const detail = await orchestrator.getRun(body.orgId, body.runId);
-      const task = detail?.tasks.find((t) => t.id === body.taskId);
-      if (task?.kind === 'agent' && body.unifiedDiff) {
+      if (task?.kind === 'agent' && (task.nodeKey === 'cross_review' || task.input?.readOnly)) {
+        await publisher.recordEvidenceDurable({
+          orgId: body.orgId,
+          runId: body.runId,
+          taskId: body.taskId,
+          generation: body.generation,
+          leaseEpoch: body.leaseEpoch,
+          kind: 'verification',
+          slot: `review-${task.nodeKey}`,
+          headSha: body.headSha,
+          diffSha: body.diffSha,
+          payload: { ...(body.output ?? {}), approved: true, exitCode: 0 },
+        });
+      } else if (task?.kind === 'agent' && body.unifiedDiff) {
         await publisher.recordEvidenceDurable({
           orgId: body.orgId,
           runId: body.runId,
@@ -1213,7 +1319,39 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           payload: { ...(body.output ?? {}), exitCode: verifiedExitCode },
         });
       }
+    } else if (body.status === 'failed' && task) {
+      // Preserve failed verification / cross-review evidence in append-only artifacts_evidence
+      // so both Screen 4 audit inspection AND generation+1 rework feedback receive exact logs.
+      const isCrossReview = task.nodeKey === 'cross_review' || Boolean(task.input?.readOnly);
+      if (task.kind === 'script' || isCrossReview) {
+        await publisher.recordEvidenceDurable({
+          orgId: body.orgId,
+          runId: body.runId,
+          taskId: body.taskId,
+          generation: body.generation,
+          leaseEpoch: body.leaseEpoch,
+          kind: 'verification',
+          slot: `${isCrossReview ? 'review' : 'verify'}-${task.nodeKey}`,
+          headSha: effectiveHeadSha,
+          diffSha: effectiveDiffSha,
+          payload: {
+            ...(body.output ?? {}),
+            exitCode: typeof body.exitCode === 'number' ? body.exitCode : 1,
+            failureCode: body.failureCode ?? 'task_failed',
+            approved: isCrossReview ? false : undefined,
+          },
+        });
+      }
     }
+
+    emitOrgEvent(body.orgId, 'run_updated', {
+      runId: body.runId,
+      taskId: body.taskId,
+      status: body.status,
+      action: res.action,
+      runState: res.run.state,
+      generation: res.run.generation,
+    });
 
     return res;
   });

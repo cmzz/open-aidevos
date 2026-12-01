@@ -84,10 +84,22 @@ interface OverlapPreview {
   waves: Array<{ waveIndex: number; changeKeys: string[] }>;
 }
 
+interface CompiledIssueDraft {
+  changeKey: string;
+  idempotencyKey: string;
+  files: Record<string, string>;
+  lint: {
+    ready: boolean;
+    sizeClass: string;
+    issues: Array<{ severity: string; code: string; message: string }>;
+  };
+}
+
 export function App(): React.ReactElement {
   const [screen, setScreen] = useState<Screen>('intake');
   const [authToken, setAuthToken] = useState<string>(() => localStorage.getItem('aidevos_bearer') ?? '');
   const [authInfo, setAuthInfo] = useState<{ authMode: string; subject: string; roles: string[] } | null>(null);
+  const [sseConnected, setSseConnected] = useState<boolean>(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [specs, setSpecs] = useState<SpecRevision[]>([]);
@@ -102,6 +114,17 @@ export function App(): React.ReactElement {
   const [evidenceView, setEvidenceView] = useState<EvidenceResponse | null>(null);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [showRegister, setShowRegister] = useState(false);
+  const [showIssueCompiler, setShowIssueCompiler] = useState(false);
+  const [issueDraftInput, setIssueDraftInput] = useState({
+    issueNumber: '42',
+    title: '',
+    body: '',
+    targetPaths: '',
+    verificationCommands: 'pnpm typecheck, pnpm test',
+  });
+  const [compiledDraft, setCompiledDraft] = useState<CompiledIssueDraft | null>(null);
+  const [showRebaseForm, setShowRebaseForm] = useState(false);
+  const [rebaseBaseSha, setRebaseBaseSha] = useState('');
   const [newProj, setNewProj] = useState({
     forgeKind: 'github' as Project['forgeKind'],
     forgeInstance: 'github.com',
@@ -164,7 +187,24 @@ export function App(): React.ReactElement {
   useEffect(() => {
     void refreshAll();
     const timer = setInterval(() => void refreshAll(), 3500);
-    return () => clearInterval(timer);
+
+    // Real-time SSE push when running without custom Bearer header (EventSource limitation)
+    let es: EventSource | null = null;
+    if (!authToken.trim() && typeof EventSource !== 'undefined') {
+      es = new EventSource('/api/v1/events');
+      es.addEventListener('connected', () => setSseConnected(true));
+      es.addEventListener('run_updated', () => void refreshAll());
+      es.addEventListener('run_created', () => void refreshAll());
+      es.addEventListener('batch_dispatched', () => void refreshAll());
+      es.onerror = () => setSseConnected(false);
+    } else {
+      setSseConnected(false);
+    }
+
+    return () => {
+      clearInterval(timer);
+      if (es) es.close();
+    };
   }, [activeProjectId, authToken]);
 
   useEffect(() => {
@@ -295,6 +335,61 @@ export function App(): React.ReactElement {
     await refreshAll();
   }
 
+  async function handleCompileIssue(e: React.FormEvent): Promise<void> {
+    e.preventDefault();
+    const defaultTargetPaths = issueDraftInput.targetPaths
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const defaultVerificationCommands = issueDraftInput.verificationCommands
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const res = await fetch('/api/v1/specs/compile-issue', {
+      method: 'POST',
+      headers: apiHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify({
+        issueNumber: issueDraftInput.issueNumber.trim() || '1',
+        title: issueDraftInput.title.trim(),
+        body: issueDraftInput.body,
+        defaultTargetPaths: defaultTargetPaths.length > 0 ? defaultTargetPaths : undefined,
+        defaultVerificationCommands: defaultVerificationCommands.length > 0 ? defaultVerificationCommands : undefined,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setBanner({ kind: 'err', text: `Issue compile failed: ${data.message ?? data.error}` });
+      return;
+    }
+    setCompiledDraft(data);
+    setBanner({
+      kind: 'ok',
+      text: `Compiled Issue #${issueDraftInput.issueNumber} -> openspec/changes/${data.changeKey}/ (${data.lint.ready ? 'READY' : 'NEEDS DETAILS'})`,
+    });
+  }
+
+  async function handleRebaseRun(e: React.FormEvent): Promise<void> {
+    e.preventDefault();
+    if (!evidenceView) return;
+    const res = await fetch(`/api/v1/runs/${evidenceView.run.id}/rebase`, {
+      method: 'POST',
+      headers: apiHeaders({ 'content-type': 'application/json' }),
+      body: JSON.stringify({ newBaseSha: rebaseBaseSha.trim() }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setBanner({ kind: 'err', text: `Rebase failed (${res.status}): ${data.error ?? data.message}` });
+      return;
+    }
+    setShowRebaseForm(false);
+    setRebaseBaseSha('');
+    setBanner({
+      kind: 'ok',
+      text: `Rebased run to generation g${data.run.generation} @ ${data.run.baseSha.slice(0, 12)} (prior PR marked stale)`,
+    });
+    await refreshAll();
+  }
+
   async function handleDecision(approved: boolean): Promise<void> {
     if (!evidenceView || !evidenceView.run.headSha) return;
     const endpoint = approved ? 'approve' : 'reject';
@@ -364,6 +459,7 @@ export function App(): React.ReactElement {
           <div style={{ color: 'var(--muted)', fontSize: 12 }}>
             Repo-Native OpenSpec → Isolated Sandboxes → Exact-SHA PRs/MRs
             {authInfo ? ` · ${authInfo.authMode.toUpperCase()} (${authInfo.subject})` : ''}
+            {sseConnected ? ' · LIVE SSE' : ''}
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -428,7 +524,10 @@ export function App(): React.ReactElement {
                 ))}
               </select>
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn" onClick={() => setShowIssueCompiler((v) => !v)}>
+                + Compile Issue
+              </button>
               <button className="btn" onClick={() => setShowRegister((v) => !v)}>
                 + Register Repo
               </button>
@@ -437,6 +536,76 @@ export function App(): React.ReactElement {
               </button>
             </div>
           </div>
+
+          {showIssueCompiler && (
+            <form className="card" onSubmit={(e) => void handleCompileIssue(e)}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <h3 style={{ margin: 0, fontSize: 14 }}>Issue → Repo-Native OpenSpec Compiler</h3>
+                <span className="badge">Commit generated files to Git for SSOT sync</span>
+              </div>
+              <div className="grid" style={{ marginBottom: 10 }}>
+                <input
+                  className="input"
+                  placeholder="Issue # (e.g. 42)"
+                  value={issueDraftInput.issueNumber}
+                  onChange={(e) => setIssueDraftInput({ ...issueDraftInput, issueNumber: e.target.value })}
+                  required
+                />
+                <input
+                  className="input"
+                  placeholder="Issue title (e.g. Add rate limiter to webhook handler)"
+                  value={issueDraftInput.title}
+                  onChange={(e) => setIssueDraftInput({ ...issueDraftInput, title: e.target.value })}
+                  required
+                />
+                <input
+                  className="input"
+                  placeholder="Target paths (comma-separated, e.g. src/webhook.ts, tests/webhook.test.ts)"
+                  value={issueDraftInput.targetPaths}
+                  onChange={(e) => setIssueDraftInput({ ...issueDraftInput, targetPaths: e.target.value })}
+                />
+                <input
+                  className="input"
+                  placeholder="Verification commands (comma-separated)"
+                  value={issueDraftInput.verificationCommands}
+                  onChange={(e) => setIssueDraftInput({ ...issueDraftInput, verificationCommands: e.target.value })}
+                />
+              </div>
+              <textarea
+                className="input"
+                rows={4}
+                style={{ width: '100%', fontFamily: 'inherit', marginBottom: 10 }}
+                placeholder="Paste Issue description and acceptance checklist (- [ ] ...)"
+                value={issueDraftInput.body}
+                onChange={(e) => setIssueDraftInput({ ...issueDraftInput, body: e.target.value })}
+                required
+              />
+              <button className="btn btn-primary" type="submit">
+                Compile OpenSpec Draft
+              </button>
+
+              {compiledDraft && (
+                <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                    <strong>openspec/changes/{compiledDraft.changeKey}/</strong>
+                    <span className={`badge ${compiledDraft.lint.ready ? 'ok' : 'warn'}`}>
+                      {compiledDraft.lint.ready ? 'LINT READY' : 'DRAFT'} · {compiledDraft.lint.sizeClass}
+                    </span>
+                  </div>
+                  {Object.entries(compiledDraft.files).map(([filePath, content]) => (
+                    <details key={filePath} open={filePath.endsWith('proposal.md')} style={{ marginBottom: 8, fontSize: 12 }}>
+                      <summary style={{ cursor: 'pointer', marginBottom: 4 }}>
+                        <code>{filePath}</code>
+                      </summary>
+                      <pre className="diff-box" style={{ padding: 10 }}>
+                        {content}
+                      </pre>
+                    </details>
+                  ))}
+                </div>
+              )}
+            </form>
+          )}
 
           {showRegister && (
             <form className="card" onSubmit={(e) => void handleRegisterProject(e)}>
@@ -727,7 +896,16 @@ export function App(): React.ReactElement {
                     </div>
                   )}
                 </div>
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      setRebaseBaseSha(evidenceView.run.baseSha);
+                      setShowRebaseForm((v) => !v);
+                    }}
+                  >
+                    Rebase (g+1)
+                  </button>
                   <button
                     className="btn btn-danger"
                     disabled={evidenceView.run.state !== 'awaiting_review'}
@@ -745,6 +923,36 @@ export function App(): React.ReactElement {
                 </div>
               </div>
 
+              {showRebaseForm && (
+                <form
+                  onSubmit={(e) => void handleRebaseRun(e)}
+                  style={{
+                    display: 'flex',
+                    gap: 8,
+                    alignItems: 'center',
+                    marginBottom: 14,
+                    padding: 12,
+                    background: '#080a0d',
+                    borderRadius: 6,
+                    border: '1px solid var(--border)',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>Target base SHA (40/64 hex):</span>
+                  <input
+                    className="input"
+                    style={{ flex: 1, minWidth: 280, fontFamily: 'ui-monospace, monospace' }}
+                    value={rebaseBaseSha}
+                    onChange={(e) => setRebaseBaseSha(e.target.value)}
+                    placeholder="40-char commit SHA"
+                    required
+                  />
+                  <button className="btn btn-primary" type="submit">
+                    Trigger g{evidenceView.run.generation + 1} Rebase
+                  </button>
+                </form>
+              )}
+
               {/* Verification Gates & Offline Logs */}
               <div style={{ marginBottom: 16 }}>
                 <h3 style={{ fontSize: 14, margin: '8px 0' }}>Deterministic Verification Gates</h3>
@@ -757,7 +965,7 @@ export function App(): React.ReactElement {
                   ))}
                 </div>
                 {evidenceView.evidence
-                  .filter((e) => e.kind === 'verification')
+                  .filter((e) => e.kind === 'verification' && !e.slot.startsWith('review-'))
                   .map((v) => (
                     <details key={v.id} style={{ marginBottom: 8, fontSize: 12 }}>
                       <summary style={{ cursor: 'pointer' }}>
@@ -769,6 +977,28 @@ export function App(): React.ReactElement {
                     </details>
                   ))}
               </div>
+
+              {/* Cross-Model Adversarial Review Findings */}
+              {evidenceView.evidence.some((e) => e.slot.startsWith('review-')) && (
+                <div style={{ marginBottom: 16 }}>
+                  <h3 style={{ fontSize: 14, margin: '8px 0' }}>Cross-Model Adversarial Review</h3>
+                  {evidenceView.evidence
+                    .filter((e) => e.slot.startsWith('review-'))
+                    .map((rev) => (
+                      <details key={rev.id} open style={{ marginBottom: 8, fontSize: 12 }}>
+                        <summary style={{ cursor: 'pointer' }}>
+                          Review <code>{rev.slot}</code> ·{' '}
+                          <span className={`badge ${rev.payload?.approved === false ? 'err' : 'ok'}`}>
+                            {rev.payload?.approved === false ? 'BLOCKED' : 'APPROVED'}
+                          </span>
+                        </summary>
+                        <pre className="diff-box" style={{ padding: 10 }}>
+                          {JSON.stringify(rev.payload ?? {}, null, 2)}
+                        </pre>
+                      </details>
+                    ))}
+                </div>
+              )}
 
               {/* Line-Colored Unified Diff */}
               <h3 style={{ fontSize: 14, margin: '8px 0' }}>Canonical Unified Diff</h3>
@@ -817,6 +1047,40 @@ export function App(): React.ReactElement {
                   </div>
                 ))
               )}
+
+              {/* Immutable Audit Trail */}
+              <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+                <h3 style={{ fontSize: 14, margin: '0 0 8px 0' }}>
+                  Immutable Audit Trail ({evidenceView.auditEvents.length})
+                </h3>
+                {evidenceView.auditEvents.length === 0 ? (
+                  <div style={{ color: 'var(--muted)', fontSize: 12 }}>No audit events recorded yet.</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {evidenceView.auditEvents.map((ev) => (
+                      <div
+                        key={ev.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          fontSize: 12,
+                          padding: '6px 10px',
+                          background: '#080a0d',
+                          borderRadius: 6,
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <div>
+                          <code>{ev.eventType}</code>{' '}
+                          <span style={{ color: 'var(--muted)' }}>by {ev.actorSubject}</span>
+                        </div>
+                        <span style={{ color: 'var(--muted)' }}>{ev.createdAt}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </section>

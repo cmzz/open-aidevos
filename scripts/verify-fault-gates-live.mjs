@@ -267,7 +267,60 @@ async function main() {
     const orphans = await reapOrphanSandboxes(docker, workerId, new Set());
     assert(orphans.length === 0, `Orphan containers found: ${orphans}`);
     console.log('[fault-live] PASS Gate 5: Real Docker --network=none :ro mount blocked write, uid=10001, 0 secrets, 0 orphans');
-    console.log('[fault-live] ALL 5 LIVE MULTI-INSTANCE FAULT-INJECTION GATES PASSED!');
+
+    // Gate 6: Durable PG Batch Wave Barrier survives Control-Plane restart / HA replica failover
+    const spec2Dir = path.join(repoDir, 'openspec', 'changes', 'fault-change-2');
+    fs.mkdirSync(spec2Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(spec2Dir, 'proposal.md'),
+      '# Proposal: Overlapping Wave 2 Change\n\n## Target Paths\n- `src/a.ts`\n\n## Acceptance Criteria\n- Works after Wave 1\n\n## Verification Commands\n- `node -e "process.exit(0)"`\n',
+    );
+    execFileSync('git', ['-C', repoDir, 'add', '-A'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@local', 'commit', '--no-gpg-sign', '-m', 'chore: add overlapping fault-change-2'], { stdio: 'ignore' });
+    const sync2 = await fetch(`${addr1}/api/v1/projects/${proj.id}/sync-specs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    }).then((r) => r.json());
+    const allSpecs = (await fetch(`${addr1}/api/v1/projects/${proj.id}/specs`).then((r) => r.json())).specs;
+    assert(allSpecs.length >= 2, `Expected >=2 specs for Wave Barrier gate, got ${allSpecs.length} (sync2=${JSON.stringify(sync2)})`);
+
+    // Dispatch overlapping specs on cp1 -> Wave 1 ready, Wave 2 blocked in PG
+    const batchRes = await fetch(`${addr1}/api/v1/batches`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        projectId: proj.id,
+        specIds: allSpecs.map((s) => s.id),
+        templateSlug: 'compose-demo',
+        enforceWaveBarrier: true,
+      }),
+    }).then((r) => r.json());
+    assert(batchRes.waveBarrierEnforced === true && batchRes.waves.length === 2, `Expected 2 waves, got ${JSON.stringify(batchRes)}`);
+    const wave1RunId = batchRes.runs.find((r) => r.specChangeKey === batchRes.waves[0].changeKeys[0]).id;
+    const wave2RunId = batchRes.runs.find((r) => r.specChangeKey === batchRes.waves[1].changeKeys[0]).id;
+
+    // Verify via cp2 (separate instance!) that Wave 2 entry task is persisted as 'blocked' in Postgres
+    const w2Before = await fetch(`${addr2}/api/v1/runs/${wave2RunId}`).then((r) => r.json());
+    const w2EntryBefore = w2Before.tasks.find((t) => t.nodeKey === 'implement');
+    assert(
+      w2EntryBefore?.state === 'blocked' && String(w2EntryBefore.failureCode ?? '').startsWith('wave_barrier:'),
+      `Expected Wave 2 entry task blocked in PG, got ${JSON.stringify(w2EntryBefore)}`,
+    );
+
+    // Simulate HA failover / fresh repo instance releasing Wave 2 on Wave 1 merge (zero in-memory Map dependency!)
+    const freshRepo = new PgOrchestrationRepository(appPool);
+    const released = await freshRepo.releaseNextWaveOnRunMerged(w2Before.run.orgId, wave1RunId);
+    assert(released.includes(wave2RunId), `Expected PG durable release to unlock Wave 2 run ${wave2RunId}, got ${JSON.stringify(released)}`);
+
+    const w2After = await fetch(`${addr2}/api/v1/runs/${wave2RunId}`).then((r) => r.json());
+    const w2EntryAfter = w2After.tasks.find((t) => t.nodeKey === 'implement');
+    assert(
+      w2EntryAfter?.state === 'ready' && w2EntryAfter.failureCode === null,
+      `Expected Wave 2 entry task unlocked to ready in PG, got ${JSON.stringify(w2EntryAfter)}`,
+    );
+    console.log('[fault-live] PASS Gate 6: Durable PG Batch Wave Barrier persisted across HA replicas & unlocked atomically on Wave 1 merge');
+    console.log('[fault-live] ALL 6 LIVE MULTI-INSTANCE FAULT-INJECTION GATES PASSED!');
   } finally {
     await cp1?.close().catch(() => undefined);
     await cp2?.close().catch(() => undefined);

@@ -264,7 +264,18 @@ export class ControlPlaneOrchestrator {
     baseSha: string;
     initiatedBy?: string;
     waveBlocked?: { batchId: string; waveIndex: number };
+    waveMeta?: { batchId: string; waveIndex: number; blocked: boolean };
+    specMeta?: {
+      title?: string;
+      targetPaths?: string[];
+      verificationCommands?: string[];
+    };
   }): Promise<{ created: boolean; run: OrchestratorRunView }> {
+    const waveMeta =
+      input.waveMeta ??
+      (input.waveBlocked
+        ? { batchId: input.waveBlocked.batchId, waveIndex: input.waveBlocked.waveIndex, blocked: true }
+        : undefined);
     if (!this.pgRepo) {
       const res = this.mem.createRun({
         orgId: input.orgId,
@@ -277,12 +288,25 @@ export class ControlPlaneOrchestrator {
         targetRef: input.targetRef,
         baseSha: input.baseSha,
       });
-      if (input.waveBlocked && res.created) {
+      if (res.created && input.specMeta) {
+        const memDetail = this.mem.getRun(input.orgId, res.run.id);
+        if (memDetail) {
+          for (const t of memDetail.tasks) {
+            if (t.kind === 'agent') {
+              if (input.specMeta.title) t.input.specTitle = input.specMeta.title;
+              if (input.specMeta.targetPaths?.length) t.input.targetPaths = input.specMeta.targetPaths;
+            } else if (t.kind === 'script' && input.specMeta.verificationCommands?.length) {
+              t.input.commands = input.specMeta.verificationCommands;
+            }
+          }
+        }
+      }
+      if (waveMeta?.blocked && res.created) {
         this.mem.holdRunForWave(
           input.orgId,
           res.run.id,
-          input.waveBlocked.batchId,
-          input.waveBlocked.waveIndex,
+          waveMeta.batchId,
+          waveMeta.waveIndex,
         );
       }
       return { created: res.created, run: { ...mapMemRunToView(res.run), initiatedBy: input.initiatedBy } };
@@ -321,14 +345,21 @@ export class ControlPlaneOrchestrator {
       const tid = crypto.randomUUID();
       taskIdByNodeKey.set(node.key, tid);
       const isEntry = entrySet.has(node.key);
-      const initialState: TaskState =
-        isEntry && input.waveBlocked
-          ? 'blocked'
-          : isEntry
-            ? 'ready'
-            : 'waiting';
+      const isWaveBlocked = Boolean(isEntry && waveMeta?.blocked);
+      const initialState: TaskState = isWaveBlocked
+        ? 'blocked'
+        : isEntry
+          ? 'ready'
+          : 'waiting';
       const enrichedInput: Record<string, unknown> = { ...(node as unknown as Record<string, unknown>) };
+      if (node.kind === 'agent' && input.specMeta) {
+        if (input.specMeta.title) enrichedInput.specTitle = input.specMeta.title;
+        if (input.specMeta.targetPaths?.length) enrichedInput.targetPaths = input.specMeta.targetPaths;
+      }
       if (node.kind === 'script') {
+        if (input.specMeta?.verificationCommands?.length) {
+          enrichedInput.commands = input.specMeta.verificationCommands;
+        }
         if (workflowAllowedWriteGlobs.length > 0 && !node.allowedWriteGlobs?.length) {
           enrichedInput.allowedWriteGlobs = [...new Set(workflowAllowedWriteGlobs)];
         }
@@ -347,8 +378,8 @@ export class ControlPlaneOrchestrator {
         input: enrichedInput,
         output: null,
         failureCode:
-          isEntry && input.waveBlocked
-            ? `wave_barrier:${input.waveBlocked.batchId}:w${input.waveBlocked.waveIndex}`
+          isWaveBlocked && waveMeta
+            ? `wave_barrier:${waveMeta.batchId}:w${waveMeta.waveIndex}`
             : null,
         availableAt: nowIso,
         leaseEpoch: 0,
@@ -389,8 +420,8 @@ export class ControlPlaneOrchestrator {
         policySnapshot: {
           specChangeKey: input.specChangeKey,
           initiatedBy: input.initiatedBy ?? 'system',
-          waveBatchId: input.waveBlocked?.batchId ?? null,
-          waveIndex: input.waveBlocked?.waveIndex ?? 1,
+          waveBatchId: waveMeta?.batchId ?? null,
+          waveIndex: waveMeta?.waveIndex ?? 1,
         },
         reworkLeft: 2,
         deadlineAt,
@@ -407,6 +438,9 @@ export class ControlPlaneOrchestrator {
   }
 
   async onRunMergedReleaseNextWave(orgId: string, mergedRunId: string): Promise<string[]> {
+    if (this.pgRepo) {
+      return this.pgRepo.releaseNextWaveOnRunMerged(orgId, mergedRunId);
+    }
     const released: string[] = [];
     for (const [batchId, batch] of this.waveBatches.entries()) {
       if (batch.orgId !== orgId) continue;
@@ -416,15 +450,7 @@ export class ControlPlaneOrchestrator {
       const nextRuns = batch.waveRuns.get(nextWave);
       if (!nextRuns || nextRuns.length === 0) continue;
       batch.activeWave = nextWave;
-      if (!this.pgRepo) {
-        released.push(...this.mem.releaseWaveBarrier(orgId, batchId, nextWave));
-      } else {
-        // Re-enable blocked tasks in PG for nextWave
-        for (const nextRunId of nextRuns) {
-          const detail = await this.pgRepo.getRunDetail(orgId, nextRunId);
-          if (detail) released.push(nextRunId);
-        }
-      }
+      released.push(...this.mem.releaseWaveBarrier(orgId, batchId, nextWave));
     }
     return released;
   }

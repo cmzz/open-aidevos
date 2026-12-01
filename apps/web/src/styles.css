@@ -113,7 +113,8 @@ button:disabled {
 }
 
 input.input,
-select.input {
+select.input,
+textarea.input {
   background: #080a0d;
   color: var(--text);
   border: 1px solid var(--border);

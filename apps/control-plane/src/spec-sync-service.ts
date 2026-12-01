@@ -35,6 +35,7 @@ export interface StoredSpecRevision {
   bundleUri: string;
   title: string;
   targetPaths: string[];
+  verificationCommands?: string[];
   lint: SpecLintReport;
   createdAt: string;
 }
@@ -301,6 +302,7 @@ export class SpecSyncService {
         bundleUri: storedBundle.bundleUri,
         title: change.spec.title,
         targetPaths: change.spec.targetPaths,
+        verificationCommands: change.spec.verificationCommands,
         lint: change.lint,
         createdAt: new Date().toISOString(),
       };

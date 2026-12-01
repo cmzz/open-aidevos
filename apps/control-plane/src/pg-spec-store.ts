@@ -12,6 +12,7 @@ import type {
 interface SpecMetadata {
   title?: string;
   targetPaths?: string[];
+  verificationCommands?: string[];
   lint?: SpecLintReport;
 }
 
@@ -197,6 +198,7 @@ export class PgSpecStore implements SpecStore {
       bundleUri: r.bundle_uri,
       title: meta.title ?? r.change_key,
       targetPaths: Array.isArray(meta.targetPaths) ? meta.targetPaths : [],
+      verificationCommands: Array.isArray(meta.verificationCommands) ? meta.verificationCommands : undefined,
       lint: meta.lint ?? {
         ready: r.state === 'frozen',
         sizeClass: 'S',
@@ -240,6 +242,7 @@ export class PgSpecStore implements SpecStore {
       const metadata: SpecMetadata = {
         title: spec.title,
         targetPaths: spec.targetPaths,
+        verificationCommands: spec.verificationCommands,
         lint: spec.lint,
       };
       await client.query(

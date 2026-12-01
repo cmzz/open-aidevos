@@ -36,6 +36,16 @@ export interface WorkerRuntimeConfig {
   pollIntervalMs: number;
 }
 
+export interface PreviousFailureFeedback {
+  generation: number;
+  kind: string;
+  slot: string;
+  failureCode?: string;
+  exitCode?: number;
+  commands?: string[];
+  logs?: string;
+}
+
 export interface ClaimedPayload {
   run: {
     id: string;
@@ -60,6 +70,8 @@ export interface ClaimedPayload {
       commands?: string[];
       immutablePaths?: string[];
       allowedWriteGlobs?: string[];
+      targetPaths?: string[];
+      specTitle?: string;
       timeoutSeconds?: number;
       implementerBackend?: CoderBackendName;
     };
@@ -72,15 +84,82 @@ export interface ClaimedPayload {
     localRepoPath?: string;
   } | null;
   candidateBundleUri: string | null;
+  previousFailureFeedback?: PreviousFailureFeedback[];
 }
 
 export type AgentImplementationHook = (ctx: {
   workdir: string;
   specChangeKey: string;
   baseSha: string;
+  generation?: number;
+  missionPrompt?: string;
+  previousFailureFeedback?: PreviousFailureFeedback[];
 }) => Promise<void>;
 
 const TEMP_JUNK_PATHS = ['.aidevos', 'TASK.md', '.aidevos-open'];
+
+function readBoundedFile(filePath: string, maxChars: number): string | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8').trim();
+    if (!raw) return null;
+    return raw.length > maxChars ? `${raw.slice(0, maxChars)}\n... [truncated]` : raw;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Builds a deterministic, fresh-context mission prompt directly from the checked-out repository
+ * at exact `baseSha`: combines in-repo `WORKFLOW.md` policy, OpenSpec proposal/design/tasks,
+ * declared Target Paths, and (on rework generation > 1) exact previous failure logs so the
+ * coding CLI can fix failing checks without repeating past mistakes.
+ */
+export function buildAgentMissionPrompt(input: {
+  workdir: string;
+  specChangeKey: string;
+  generation: number;
+  targetPaths?: string[];
+  previousFailureFeedback?: PreviousFailureFeedback[];
+}): string {
+  const sections: string[] = [
+    `Implement OpenSpec \`openspec/changes/${input.specChangeKey}/\` cleanly (generation g${input.generation}).`,
+    `Strict rules: Stay strictly within declared Target Paths, never modify immutable CI/verification guard paths, never weaken tests, and leave zero temporary junk files.`,
+  ];
+
+  if (input.targetPaths && input.targetPaths.length > 0) {
+    sections.push(`## Declared Target Paths\n${input.targetPaths.map((p) => `- \`${p}\``).join('\n')}`);
+  }
+
+  const workflowPolicy = readBoundedFile(path.join(input.workdir, 'WORKFLOW.md'), 3000);
+  if (workflowPolicy) {
+    sections.push(`## In-Repo WORKFLOW.md Policy\n${workflowPolicy}`);
+  }
+
+  const specDir = path.join(input.workdir, 'openspec', 'changes', input.specChangeKey);
+  const proposal = readBoundedFile(path.join(specDir, 'proposal.md'), 4000);
+  if (proposal) sections.push(`## OpenSpec proposal.md\n${proposal}`);
+  const design = readBoundedFile(path.join(specDir, 'design.md'), 3000);
+  if (design) sections.push(`## OpenSpec design.md\n${design}`);
+  const tasks = readBoundedFile(path.join(specDir, 'tasks.md'), 3000);
+  if (tasks) sections.push(`## OpenSpec tasks.md\n${tasks}`);
+
+  if (input.previousFailureFeedback && input.previousFailureFeedback.length > 0) {
+    const blocks = input.previousFailureFeedback.map((fb) => {
+      const header = `- Generation g${fb.generation} [${fb.kind}/${fb.slot}] failureCode=${fb.failureCode ?? 'unknown'} exitCode=${fb.exitCode ?? '?'}`;
+      const cmdLine = fb.commands?.length ? `  Commands: ${fb.commands.join(' && ')}` : '';
+      const logBlock = fb.logs ? `\`\`\`\n${fb.logs.slice(0, 3500)}\n\`\`\`` : '';
+      return [header, cmdLine, logBlock].filter(Boolean).join('\n');
+    });
+    sections.push(
+      `## Previous Generation Verification Failure (MUST FIX IN g${input.generation})\n` +
+        `The previous attempt failed deterministic verification. Analyze the exact error output below and fix the root cause:\n\n` +
+        blocks.join('\n\n'),
+    );
+  }
+
+  return sections.join('\n\n');
+}
 
 export function loadWorkerConfig(): WorkerRuntimeConfig {
   const providerEnv = process.env.SANDBOX_PROVIDER;
@@ -339,12 +418,23 @@ export async function runWorkerOnce(options: {
         deadline: new Date(Date.now() + 300_000).toISOString(),
       });
 
+      const missionPrompt = buildAgentMissionPrompt({
+        workdir,
+        specChangeKey: run.specChangeKey,
+        generation: run.generation,
+        targetPaths: task.input.targetPaths ?? task.input.allowedWriteGlobs,
+        previousFailureFeedback: claimed.previousFailureFeedback,
+      });
+
       if (options.agentHandler) {
         // Explicit test harness injection only
         await options.agentHandler({
           workdir,
           specChangeKey: run.specChangeKey,
           baseSha: run.baseSha,
+          generation: run.generation,
+          missionPrompt,
+          previousFailureFeedback: claimed.previousFailureFeedback,
         });
       } else {
         // Phase 2: Execute Coding CLI inside isolated gateway-only container (zero DB/Docker/Forge secrets)
@@ -384,7 +474,7 @@ export async function runWorkerOnce(options: {
             : 'codex';
         const cliPlan = buildFreshContextCliPlan({
           backend: cliBackend,
-          prompt: `Implement OpenSpec openspec/changes/${run.specChangeKey}/ cleanly within declared Target Paths.`,
+          prompt: missionPrompt,
           model: resolvedModel,
           readOnly: false,
           baseEnv: { ...gatewayEnv, ...sentinelEnv },

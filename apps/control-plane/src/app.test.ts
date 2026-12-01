@@ -430,4 +430,122 @@ describe('@aidevos-open/control-plane API & repo-native OpenSpec sync', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('overrides verifier commands from OpenSpec and feeds g1 failure logs back to g2 rework claim', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-rework-fb-'));
+    const changeDir = path.join(tmpDir, 'openspec', 'changes', '019-polyglot-rework');
+    fs.mkdirSync(changeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(changeDir, 'proposal.md'),
+      '# Proposal: Polyglot Python Fix\n\n## Target Paths\n- `app/billing.py`\n\n## Acceptance Criteria\n- pytest passes\n\n## Verification Commands\n- `pytest -q tests/test_billing.py`\n',
+    );
+
+    const app = await buildControlPlaneApp({
+      authMode: 'dev',
+      objectStoreRoot: path.join(tmpDir, 'objects'),
+    });
+
+    try {
+      const proj = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/projects',
+          payload: {
+            forgeKind: 'github',
+            forgeInstance: 'github.com',
+            forgeRepoId: 'acme/py-service',
+            defaultBranch: 'main',
+            localRepoPath: tmpDir,
+          },
+        })
+      ).json();
+
+      const synced = (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/projects/${proj.id}/sync-specs`,
+          payload: { sourceSha: 'a'.repeat(40) },
+        })
+      ).json();
+      const specId = synced.created[0].id;
+      expect(synced.created[0].verificationCommands).toEqual(['pytest -q tests/test_billing.py']);
+
+      const runRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/runs',
+        payload: { projectId: proj.id, specId, templateSlug: 'standard-feature' },
+      });
+      expect(runRes.statusCode).toBe(201);
+      const runId = runRes.json().run.id;
+
+      // 1. Worker claims g1 implement
+      const claim1 = (await app.inject({ method: 'POST', url: '/api/v1/worker/claim', payload: { workerId: 'w1' } })).json().claimed;
+      expect(claim1.task.nodeKey).toBe('implement');
+      expect(claim1.previousFailureFeedback).toEqual([]);
+
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/worker/complete',
+        payload: {
+          orgId: claim1.run.orgId,
+          runId,
+          taskId: claim1.task.id,
+          generation: 1,
+          leaseEpoch: claim1.task.leaseEpoch,
+          leaseOwner: 'w1',
+          status: 'succeeded',
+          headSha: 'b'.repeat(40),
+          diffSha: 'c'.repeat(64),
+          unifiedDiff: 'diff --git a/app/billing.py b/app/billing.py\n@@ -1 +1 @@\n-x=1\n+x=2\n',
+        },
+      });
+
+      // 2. Worker claims g1 verify -> MUST receive OpenSpec's pytest command instead of pnpm test!
+      const claimVerify = (await app.inject({ method: 'POST', url: '/api/v1/worker/claim', payload: { workerId: 'w1' } })).json().claimed;
+      expect(claimVerify.task.nodeKey).toBe('verify');
+      expect(claimVerify.task.input.commands).toEqual(['pytest -q tests/test_billing.py']);
+
+      // Verifier fails -> triggers failure_loop to g2 AND persists failed verification log
+      const failRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/worker/complete',
+        payload: {
+          orgId: claimVerify.run.orgId,
+          runId,
+          taskId: claimVerify.task.id,
+          generation: 1,
+          leaseEpoch: claimVerify.task.leaseEpoch,
+          leaseOwner: 'w1',
+          status: 'failed',
+          failureCode: 'verification_failed',
+          exitCode: 1,
+          headSha: 'b'.repeat(40),
+          diffSha: 'c'.repeat(64),
+          output: {
+            commands: ['pytest -q tests/test_billing.py'],
+            logs: 'FAILED tests/test_billing.py::test_tax - AssertionError: assert 10 == 12',
+          },
+        },
+      });
+      expect(failRes.statusCode).toBe(200);
+      expect(failRes.json().action).toBe('rework_loop');
+      expect(failRes.json().run.generation).toBe(2);
+
+      // 3. Worker claims g2 implement -> MUST receive exact g1 failure log in previousFailureFeedback!
+      const claim2 = (await app.inject({ method: 'POST', url: '/api/v1/worker/claim', payload: { workerId: 'w1' } })).json().claimed;
+      expect(claim2.run.generation).toBe(2);
+      expect(claim2.task.nodeKey).toBe('implement');
+      expect(claim2.previousFailureFeedback).toHaveLength(1);
+      expect(claim2.previousFailureFeedback[0]).toMatchObject({
+        generation: 1,
+        kind: 'verification',
+        exitCode: 1,
+        failureCode: 'verification_failed',
+      });
+      expect(claim2.previousFailureFeedback[0].logs).toContain('AssertionError: assert 10 == 12');
+    } finally {
+      await app.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
