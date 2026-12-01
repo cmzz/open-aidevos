@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aidevos-open-control-plane
+  labels:
+    app.kubernetes.io/name: aidevos-open
+    app.kubernetes.io/component: control-plane
+spec:
+  replicas: {{ .Values.controlPlane.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: control-plane
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: control-plane
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: control-plane
+          image: {{ .Values.controlPlane.image }}
+          ports:
+            - containerPort: {{ .Values.controlPlane.port }}
+          env:
+            - name: AUTH_MODE
+              value: {{ .Values.controlPlane.authMode | quote }}
+            - name: OIDC_ISSUER
+              value: {{ .Values.controlPlane.oidcIssuer | quote }}
+            - name: OIDC_AUDIENCE
+              value: {{ .Values.controlPlane.oidcAudience | quote }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.secretName }}
+                  key: database_url
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.controlPlane.port }}

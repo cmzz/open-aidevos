@@ -14,6 +14,7 @@
     "@aidevos-open/contracts": "workspace:*",
     "@aidevos-open/evidence": "workspace:*",
     "@aidevos-open/forge": "workspace:*",
+    "@aidevos-open/llm-gateway": "workspace:*",
     "@aidevos-open/openspec": "workspace:*",
     "@aidevos-open/orchestration": "workspace:*",
     "@aidevos-open/sandbox": "workspace:*",

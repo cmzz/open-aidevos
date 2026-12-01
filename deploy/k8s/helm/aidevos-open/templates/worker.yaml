@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aidevos-open-worker
+  labels:
+    app.kubernetes.io/name: aidevos-open
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: aidevos-open-worker-job-launcher
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: worker
+          image: {{ .Values.worker.image }}
+          env:
+            - name: CONTROL_PLANE_URL
+              value: "http://aidevos-open-control-plane:{{ .Values.controlPlane.port }}"
+            - name: WORKER_CONCURRENCY
+              value: {{ .Values.worker.concurrencyPerWorker | quote }}
+            - name: SANDBOX_PROVIDER
+              value: {{ .Values.worker.sandboxProvider | quote }}
+            - name: K8S_RUNTIME_CLASS
+              value: {{ .Values.worker.runtimeClassName | quote }}
+            - name: LLM_GATEWAY_ENDPOINT
+              value: {{ .Values.llmGateway.endpoint | quote }}

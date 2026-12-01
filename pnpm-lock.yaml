@@ -32,6 +32,9 @@ importers:
       '@aidevos-open/forge':
         specifier: workspace:*
         version: link:../../packages/forge
+      '@aidevos-open/llm-gateway':
+        specifier: workspace:*
+        version: link:../../packages/llm-gateway
       '@aidevos-open/openspec':
         specifier: workspace:*
         version: link:../../packages/openspec

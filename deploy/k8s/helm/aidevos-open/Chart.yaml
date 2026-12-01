@@ -1,0 +1,6 @@
+apiVersion: v2
+name: aidevos-open
+description: Enterprise AI-Native Delivery Engine (Repo-Native OpenSpecs -> Verified, SHA-Bound PRs/MRs)
+type: application
+version: 1.0.0
+appVersion: "1.0.0"

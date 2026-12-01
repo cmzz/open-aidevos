@@ -66,7 +66,7 @@ Every feature on this roadmap is explicitly traceable either to **battle-tested 
 
 | Order | OpenSpec Change ID | Status | Key Outcome & Exit Gate |
 | :---: | :--- | :--- | :--- |
-| 9 | `009-k8s-job-kata-scale-and-fault-injection-gates` | **Planned (Wave 3)** | `KubernetesJobSandboxProvider` (`backoffLimit: 0`, `RuntimeClass: kata`, enforced `NetworkPolicy`); KMS/HSM `Attestor` with key rotation; official Helm Chart; automated 5-scenario fault-injection & 100-concurrency soak suite. |
+| 9 | [`009-k8s-job-kata-scale-and-fault-injection-gates`](openspec/changes/009-k8s-job-kata-scale-and-fault-injection-gates/proposal.md) | **Done (Verified)** | `KubernetesJobSandboxProvider` (`backoffLimit: 0`, `RuntimeClass: kata`, `automountServiceAccountToken: false`), `EcdsaKmsAttestor` (`ECDSA-P256-SHA256` rotation & revocation), multi-language images (`node`/`python`/`go`/`jvm`), Helm Chart, and certified 5-scenario Fault-Injection + 100-concurrency soak suite. |
 
 **Wave 3 Hard Exit Gate**:
 - All 5 Codex Fault-Injection Gates pass (`0` unverified publishes, `0` duplicate active PRs, `0` cross-org RLS leaks, `0` un-reaped orphan sandboxes);

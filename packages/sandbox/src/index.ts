@@ -88,4 +88,6 @@ export function buildHardenedDockerSpec(input: {
 
 export * from './diff-policy.js';
 export * from './docker-provider.js';
+export * from './k8s-provider.js';
+
 
