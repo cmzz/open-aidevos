@@ -38,12 +38,14 @@ export interface K8sJobManifest {
           fsGroup: 10001;
           seccompProfile: { type: 'RuntimeDefault' };
         };
+        volumes?: Array<{ name: string; emptyDir: Record<string, unknown> }>;
         containers: Array<{
           name: 'sandbox';
           image: string;
           command: string[];
           workingDir: '/workspace';
           env: Array<{ name: string; value: string }>;
+          volumeMounts?: Array<{ name: string; mountPath: string; readOnly?: boolean }>;
           securityContext: {
             allowPrivilegeEscalation: false;
             capabilities: { drop: ['ALL'] };
@@ -112,6 +114,10 @@ export function buildKubernetesSandboxJobManifest(input: {
             fsGroup: 10001,
             seccompProfile: { type: 'RuntimeDefault' },
           },
+          volumes: [
+            { name: 'workspace', emptyDir: {} },
+            { name: 'tmp', emptyDir: { sizeLimit: '128Mi' } },
+          ],
           containers: [
             {
               name: 'sandbox',
@@ -119,6 +125,10 @@ export function buildKubernetesSandboxJobManifest(input: {
               command: input.command,
               workingDir: '/workspace',
               env: Object.entries(safeEnv).map(([name, value]) => ({ name, value })),
+              volumeMounts: [
+                { name: 'workspace', mountPath: '/workspace', readOnly: input.network === 'none' },
+                { name: 'tmp', mountPath: '/tmp', readOnly: false },
+              ],
               securityContext: {
                 allowPrivilegeEscalation: false,
                 capabilities: { drop: ['ALL'] },
@@ -240,5 +250,129 @@ export class KubernetesJobSandboxProvider implements SandboxProvider {
 
   async terminate(handle: SandboxHandle): Promise<void> {
     await this.transport.deleteJob(this.namespace, handle.sandboxId);
+  }
+}
+
+export interface K8sHttpApiTransportOptions {
+  apiServerUrl?: string;
+  bearerToken?: string;
+  pollIntervalMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * 017 Production Kubernetes Batch/v1 & Core/v1 REST Transport.
+ * Reads in-cluster ServiceAccount token automatically when running inside a Pod,
+ * or accepts explicit `apiServerUrl` / `bearerToken`.
+ */
+export class K8sHttpApiTransport implements K8sTransport {
+  private readonly apiServerUrl: string;
+  private readonly bearerToken: string;
+  private readonly pollIntervalMs: number;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(options: K8sHttpApiTransportOptions = {}) {
+    const host = process.env.KUBERNETES_SERVICE_HOST;
+    const port = process.env.KUBERNETES_SERVICE_PORT ?? '443';
+    this.apiServerUrl = (
+      options.apiServerUrl ??
+      process.env.K8S_API_SERVER ??
+      (host ? `https://${host}:${port}` : 'https://kubernetes.default.svc')
+    ).replace(/\/+$/, '');
+    this.bearerToken = options.bearerToken ?? process.env.K8S_BEARER_TOKEN ?? '';
+    this.pollIntervalMs = options.pollIntervalMs ?? 1500;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  private headers(): Record<string, string> {
+    return {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      ...(this.bearerToken ? { authorization: `Bearer ${this.bearerToken}` } : {}),
+    };
+  }
+
+  async createJob(namespace: string, manifest: K8sJobManifest): Promise<{ jobName: string }> {
+    const res = await this.fetchImpl(
+      `${this.apiServerUrl}/apis/batch/v1/namespaces/${encodeURIComponent(namespace)}/jobs`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify(manifest),
+      },
+    );
+    if (!res.ok) {
+      throw new Error(`K8s createJob failed (${res.status}): ${await res.text()}`);
+    }
+    const created = (await res.json()) as { metadata?: { name?: string } };
+    return { jobName: created.metadata?.name ?? manifest.metadata.name };
+  }
+
+  async waitJob(namespace: string, jobName: string): Promise<{ exitCode: number; logs: string }> {
+    const ns = encodeURIComponent(namespace);
+    const name = encodeURIComponent(jobName);
+    for (let i = 0; i < 600; i += 1) {
+      const res = await this.fetchImpl(`${this.apiServerUrl}/apis/batch/v1/namespaces/${ns}/jobs/${name}`, {
+        method: 'GET',
+        headers: this.headers(),
+      });
+      if (!res.ok) {
+        throw new Error(`K8s getJob failed (${res.status}) for ${jobName}`);
+      }
+      const job = (await res.json()) as {
+        status?: { succeeded?: number; failed?: number };
+      };
+      const succeeded = job.status?.succeeded ?? 0;
+      const failed = job.status?.failed ?? 0;
+      if (succeeded > 0 || failed > 0) {
+        let logs = '';
+        const podsRes = await this.fetchImpl(
+          `${this.apiServerUrl}/api/v1/namespaces/${ns}/pods?labelSelector=${encodeURIComponent(`job-name=${jobName}`)}`,
+          { method: 'GET', headers: this.headers() },
+        );
+        if (podsRes.ok) {
+          const pods = (await podsRes.json()) as { items?: Array<{ metadata?: { name?: string } }> };
+          const podName = pods.items?.[0]?.metadata?.name;
+          if (podName) {
+            const logRes = await this.fetchImpl(
+              `${this.apiServerUrl}/api/v1/namespaces/${ns}/pods/${encodeURIComponent(podName)}/log`,
+              { method: 'GET', headers: this.headers() },
+            );
+            if (logRes.ok) logs = await logRes.text();
+          }
+        }
+        return { exitCode: succeeded > 0 ? 0 : 1, logs };
+      }
+      await new Promise((r) => setTimeout(r, this.pollIntervalMs));
+    }
+    return { exitCode: 124, logs: 'Kubernetes Job wait timed out.' };
+  }
+
+  async listJobs(
+    namespace: string,
+    labelSelector: string,
+  ): Promise<Array<{ jobName: string; attemptKey: string }>> {
+    const res = await this.fetchImpl(
+      `${this.apiServerUrl}/apis/batch/v1/namespaces/${encodeURIComponent(namespace)}/jobs?labelSelector=${encodeURIComponent(labelSelector)}`,
+      { method: 'GET', headers: this.headers() },
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      items?: Array<{ metadata?: { name?: string; labels?: Record<string, string> } }>;
+    };
+    return (data.items ?? []).map((item) => {
+      const l = item.metadata?.labels ?? {};
+      return {
+        jobName: item.metadata?.name ?? '',
+        attemptKey: `${l['aidevos-open.generation'] ?? '0'}:${l['aidevos-open.lease_epoch'] ?? '0'}`,
+      };
+    });
+  }
+
+  async deleteJob(namespace: string, jobName: string): Promise<void> {
+    await this.fetchImpl(
+      `${this.apiServerUrl}/apis/batch/v1/namespaces/${encodeURIComponent(namespace)}/jobs/${encodeURIComponent(jobName)}?propagationPolicy=Background`,
+      { method: 'DELETE', headers: this.headers() },
+    );
   }
 }

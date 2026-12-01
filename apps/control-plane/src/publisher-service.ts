@@ -8,7 +8,13 @@ import type {
   RepoRef,
   SignatureEnvelope,
 } from '@aidevos-open/contracts';
-import { parseUnifiedDiff, verifyReleaseEligibility, type ParsedDiffFile } from '@aidevos-open/evidence';
+import type { PgOrchestrationRepository } from '@aidevos-open/db';
+import {
+  parseUnifiedDiff,
+  verifyReleaseEligibility,
+  type ObjectStore,
+  type ParsedDiffFile,
+} from '@aidevos-open/evidence';
 import { buildPublishOperationKey } from '@aidevos-open/orchestration';
 
 export interface StoredEvidenceRecord {
@@ -63,15 +69,89 @@ export class TrustedEvidenceAndPublisher {
   private readonly auditEvents: AuditEventRecord[] = [];
   private auditSeq = 0;
 
-  constructor(private readonly attestor: Attestor) {}
+  constructor(
+    private readonly attestor: Attestor,
+    private readonly deps: {
+      objectStore?: ObjectStore;
+      pgRepo?: PgOrchestrationRepository | null;
+    } = {},
+  ) {}
 
-  recordEvidence(record: Omit<StoredEvidenceRecord, 'id' | 'createdAt'>): StoredEvidenceRecord {
+  recordEvidence(
+    record: Omit<StoredEvidenceRecord, 'id' | 'createdAt'>,
+    options: { skipPg?: boolean } = {},
+  ): StoredEvidenceRecord {
     const saved: StoredEvidenceRecord = {
       ...record,
       id: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
     };
     this.evidence.push(saved);
+    if (this.deps.pgRepo && !options.skipPg) {
+      void this.deps.pgRepo
+        .recordEvidence({
+          id: saved.id,
+          orgId: saved.orgId,
+          runId: saved.runId,
+          taskId: saved.taskId,
+          generation: saved.generation,
+          leaseEpoch: saved.leaseEpoch,
+          kind: saved.kind,
+          slot: saved.slot,
+          headSha: saved.headSha,
+          diffSha: saved.diffSha,
+          objectSha: saved.objectSha,
+          objectUri: saved.objectUri,
+          envelope: saved.envelope ?? (saved.payload as unknown as SignatureEnvelope | null) ?? null,
+        })
+        .catch(() => undefined);
+    }
+    return saved;
+  }
+
+  async recordEvidenceDurable(
+    record: Omit<StoredEvidenceRecord, 'id' | 'createdAt' | 'objectSha' | 'objectUri'> & {
+      objectSha?: string;
+      objectUri?: string;
+    },
+  ): Promise<StoredEvidenceRecord> {
+    let objectSha = record.objectSha;
+    let objectUri = record.objectUri;
+    if (this.deps.objectStore && (!objectUri || objectUri.startsWith('memory://'))) {
+      const key = `evidence/${record.orgId}/${record.runId}/g${record.generation}/${record.kind}-${record.slot}-${Date.now()}.json`;
+      const ref = await this.deps.objectStore.putJson(key, record.payload ?? {});
+      objectSha = objectSha ?? ref.sha256;
+      objectUri = ref.uri;
+    }
+    const serialized = JSON.stringify(record.payload ?? {});
+    const finalSha = objectSha ?? crypto.createHash('sha256').update(serialized).digest('hex');
+    const finalUri = objectUri ?? `memory://${record.kind}/${finalSha}`;
+
+    const saved = this.recordEvidence(
+      {
+        ...record,
+        objectSha: finalSha,
+        objectUri: finalUri,
+      },
+      { skipPg: true },
+    );
+    if (this.deps.pgRepo) {
+      await this.deps.pgRepo.recordEvidence({
+        id: saved.id,
+        orgId: saved.orgId,
+        runId: saved.runId,
+        taskId: saved.taskId,
+        generation: saved.generation,
+        leaseEpoch: saved.leaseEpoch,
+        kind: saved.kind,
+        slot: saved.slot,
+        headSha: saved.headSha,
+        diffSha: saved.diffSha,
+        objectSha: saved.objectSha,
+        objectUri: saved.objectUri,
+        envelope: saved.envelope ?? (saved.payload as unknown as SignatureEnvelope | null) ?? null,
+      });
+    }
     return saved;
   }
 
@@ -82,6 +162,41 @@ export class TrustedEvidenceAndPublisher {
         e.runId === runId &&
         (generation === undefined || e.generation === generation),
     );
+  }
+
+  async listEvidenceDurable(orgId: string, runId: string, generation?: number): Promise<StoredEvidenceRecord[]> {
+    if (!this.deps.pgRepo) return this.listEvidence(orgId, runId, generation);
+    const rows = await this.deps.pgRepo.listEvidence(orgId, runId, generation);
+    const hydrated: StoredEvidenceRecord[] = [];
+    for (const r of rows) {
+      let payload: Record<string, unknown> | undefined;
+      if (this.deps.objectStore && !r.objectUri.startsWith('memory://') && r.objectUri.endsWith('.json')) {
+        payload = await this.deps.objectStore
+          .getJson<Record<string, unknown>>(r.objectUri)
+          .catch(() => undefined);
+      }
+      if (!payload && r.kind !== 'attestation' && r.envelope && typeof r.envelope === 'object') {
+        payload = r.envelope as unknown as Record<string, unknown>;
+      }
+      hydrated.push({
+        id: r.id,
+        orgId: r.orgId,
+        runId: r.runId,
+        taskId: r.taskId,
+        generation: r.generation,
+        leaseEpoch: r.leaseEpoch,
+        kind: r.kind,
+        slot: r.slot,
+        headSha: r.headSha,
+        diffSha: r.diffSha,
+        objectSha: r.objectSha,
+        objectUri: r.objectUri,
+        envelope: r.kind === 'attestation' ? (r.envelope ?? undefined) : undefined,
+        payload,
+        createdAt: r.createdAt,
+      });
+    }
+    return hydrated;
   }
 
   appendAudit(input: {
@@ -107,6 +222,18 @@ export class TrustedEvidenceAndPublisher {
       createdAt: new Date().toISOString(),
     };
     this.auditEvents.push(evt);
+    if (this.deps.pgRepo) {
+      void this.deps.pgRepo
+        .appendAuditEvent({
+          orgId: input.orgId,
+          runId: input.runId,
+          eventKey: key,
+          eventType: input.eventType,
+          actorSubject: input.actorSubject,
+          payload: input.payload,
+        })
+        .catch(() => undefined);
+    }
     return evt;
   }
 
@@ -116,12 +243,30 @@ export class TrustedEvidenceAndPublisher {
     );
   }
 
+  async listAuditEventsDurable(orgId: string, runId?: string): Promise<AuditEventRecord[]> {
+    if (!this.deps.pgRepo) return this.listAuditEvents(orgId, runId);
+    return this.deps.pgRepo.listAuditEvents(orgId, runId);
+  }
+
   getPullRequest(orgId: string, runId: string, generation: number): StoredPullRequest | null {
     return this.pullRequests.get(`${orgId}:${runId}:g${generation}`) ?? null;
   }
 
+  async getPullRequestDurable(orgId: string, runId: string, generation: number): Promise<StoredPullRequest | null> {
+    if (!this.deps.pgRepo) return this.getPullRequest(orgId, runId, generation);
+    return this.deps.pgRepo.getPullRequest(orgId, runId, generation);
+  }
+
   listPullRequestsForRun(orgId: string, runId: string): StoredPullRequest[] {
     return [...this.pullRequests.values()].filter((p) => p.orgId === orgId && p.runId === runId);
+  }
+
+  async markPullRequestState(orgId: string, runId: string, generation: number, state: PrState): Promise<void> {
+    const pr = this.pullRequests.get(`${orgId}:${runId}:g${generation}`);
+    if (pr) pr.state = state;
+    if (this.deps.pgRepo) {
+      await this.deps.pgRepo.markPullRequestState(orgId, runId, generation, state).catch(() => undefined);
+    }
   }
 
   async signAndStoreAttestation(input: {
@@ -130,9 +275,7 @@ export class TrustedEvidenceAndPublisher {
     payload: AttestationPayload;
   }): Promise<{ record: StoredEvidenceRecord; envelope: SignatureEnvelope }> {
     const envelope = await this.attestor.sign(input.payload);
-    const serialized = JSON.stringify(input.payload);
-    const objectSha = crypto.createHash('sha256').update(serialized).digest('hex');
-    const record = this.recordEvidence({
+    const record = await this.recordEvidenceDurable({
       orgId: input.payload.orgId,
       runId: input.payload.runId,
       taskId: input.taskId,
@@ -142,8 +285,6 @@ export class TrustedEvidenceAndPublisher {
       slot: `attestation-g${input.payload.generation}`,
       headSha: input.payload.headSha,
       diffSha: input.payload.diffSha,
-      objectSha,
-      objectUri: `memory://attestation/${objectSha}`,
       envelope,
       payload: input.payload as unknown as Record<string, unknown>,
     });
@@ -204,7 +345,7 @@ export class TrustedEvidenceAndPublisher {
     const prKey = `${input.orgId}:${input.runId}:g${input.generation}`;
     const operationKey = buildPublishOperationKey(input.orgId, input.runId, input.generation);
 
-    let pr = this.pullRequests.get(prKey);
+    let pr = (await this.getPullRequestDurable(input.orgId, input.runId, input.generation)) ?? undefined;
     if (!pr) {
       pr = {
         orgId: input.orgId,
@@ -223,6 +364,9 @@ export class TrustedEvidenceAndPublisher {
         createdAt: new Date().toISOString(),
       };
       this.pullRequests.set(prKey, pr);
+      if (this.deps.pgRepo) {
+        await this.deps.pgRepo.upsertPullRequestIntent(pr).catch(() => undefined);
+      }
     }
 
     if (pr.state === 'open' && pr.externalId) {
@@ -231,6 +375,15 @@ export class TrustedEvidenceAndPublisher {
 
     const credential = await input.adapter.grant(input.repo, 'push', 300);
     const currentRemoteSha = await input.adapter.readRef(input.repo, input.sourceRef);
+    // Reject unexpected candidate ref drift (candidate ref is immutable per generation!)
+    if (currentRemoteSha !== null && currentRemoteSha !== input.expectedHeadSha) {
+      throw Object.assign(
+        new Error(
+          `Candidate ref ${input.sourceRef} drifted remotely (${currentRemoteSha} !== ${input.expectedHeadSha}); fail-closed abort.`,
+        ),
+        { statusCode: 409, code: 'CANDIDATE_REF_DRIFT' },
+      );
+    }
     if (currentRemoteSha !== input.expectedHeadSha) {
       await input.adapter.pushExact({
         repo: input.repo,
@@ -246,6 +399,10 @@ export class TrustedEvidenceAndPublisher {
     }
 
     pr.state = 'reconciling';
+    this.pullRequests.set(prKey, pr);
+    if (this.deps.pgRepo) {
+      await this.deps.pgRepo.upsertPullRequestIntent(pr).catch(() => undefined);
+    }
 
     const proofBody = [
       `## Proof of Verifiable Delivery (\`aidevos-open\`)`,
@@ -284,6 +441,10 @@ export class TrustedEvidenceAndPublisher {
     pr.externalId = review.id;
     pr.url = review.url;
     pr.state = 'open';
+    this.pullRequests.set(prKey, pr);
+    if (this.deps.pgRepo) {
+      await this.deps.pgRepo.upsertPullRequestIntent(pr).catch(() => undefined);
+    }
 
     this.appendAudit({
       orgId: input.orgId,
@@ -316,6 +477,22 @@ export class TrustedEvidenceAndPublisher {
       evidence: records,
       parsedDiff: unified ? parseUnifiedDiff(unified) : [],
       pullRequest: this.getPullRequest(orgId, runId, generation),
+    };
+  }
+
+  async buildEvidenceViewDurable(orgId: string, runId: string, generation: number): Promise<{
+    evidence: StoredEvidenceRecord[];
+    parsedDiff: ParsedDiffFile[];
+    pullRequest: StoredPullRequest | null;
+  }> {
+    const records = await this.listEvidenceDurable(orgId, runId, generation);
+    const candidate = records.find((r) => r.kind === 'candidate');
+    const unified =
+      typeof candidate?.payload?.unifiedDiff === 'string' ? candidate.payload.unifiedDiff : '';
+    return {
+      evidence: records,
+      parsedDiff: unified ? parseUnifiedDiff(unified) : [],
+      pullRequest: await this.getPullRequestDurable(orgId, runId, generation),
     };
   }
 }

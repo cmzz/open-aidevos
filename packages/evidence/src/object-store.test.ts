@@ -1,0 +1,52 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { FileSystemObjectStore, S3CompatibleObjectStore } from './object-store.js';
+
+describe('012 ObjectStore (FileSystem + S3/MinIO SigV4)', () => {
+  it('stores and verifies SHA-256 digests on FileSystemObjectStore fail-closed', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-obj-'));
+    try {
+      const store = new FileSystemObjectStore(tmp);
+      const ref = await store.putJson('evidence/r1/g1/approval.json', { approvedBy: 'alice@corp.internal' });
+      expect(ref.uri.startsWith('file://')).toBe(true);
+      const loaded = await store.getJson<{ approvedBy: string }>(ref.uri, ref.sha256);
+      expect(loaded.approvedBy).toBe('alice@corp.internal');
+
+      // Tampering on disk fails closed
+      fs.writeFileSync(ref.uri.slice('file://'.length), '{"approvedBy":"mallory"}');
+      await expect(store.getJson(ref.uri, ref.sha256)).rejects.toThrow(/digest mismatch/i);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('signs SigV4 requests and verifies SHA-256 on S3CompatibleObjectStore', async () => {
+    const blobs = new Map<string, Buffer>();
+    const s3 = new S3CompatibleObjectStore({
+      endpoint: 'http://minio.internal:9000',
+      bucket: 'aidevos-evidence',
+      region: 'us-east-1',
+      accessKeyId: 'minioadmin',
+      secretAccessKey: 'miniosecret',
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        const key = String(url);
+        const headers = new Headers(init?.headers);
+        expect(headers.get('authorization')).toMatch(/^AWS4-HMAC-SHA256 Credential=minioadmin\//);
+        if (init?.method === 'PUT') {
+          blobs.set(key, Buffer.from(init.body as Uint8Array));
+          return new Response(null, { status: 200 });
+        }
+        const data = blobs.get(key);
+        if (!data) return new Response('not found', { status: 404 });
+        return new Response(new Uint8Array(data), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    const ref = await s3.putJson('attestations/r1-g1.json', { headSha: 'a'.repeat(40) });
+    expect(ref.uri).toBe('s3://aidevos-evidence/attestations/r1-g1.json');
+    const out = await s3.getJson<{ headSha: string }>(ref.uri, ref.sha256);
+    expect(out.headSha).toBe('a'.repeat(40));
+  });
+});

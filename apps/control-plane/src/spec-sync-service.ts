@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { ForgeKind, SpecState } from '@aidevos-open/contracts';
 import {
@@ -188,7 +190,54 @@ export class SpecSyncService {
     }
 
     const sourceSha = input.sourceShaOverride ?? resolveGitHeadSha(repoRoot);
-    const scan = scanOpenSpecChangesFromDir(repoRoot);
+
+    // 011: When repoRoot is a real Git repo and sourceSha exists as a commit, scan the exact pinned Git tree
+    // (avoiding dirty worktree drift). For non-git test fixtures, scan directory directly.
+    let scanRoot = repoRoot;
+    let extractedTempDir: string | null = null;
+    const isGitRepo = fs.existsSync(path.join(repoRoot, '.git')) || fs.existsSync(path.join(repoRoot, 'HEAD'));
+    if (isGitRepo) {
+      let commitExists = false;
+      try {
+        execFileSync('git', ['-C', repoRoot, 'cat-file', '-e', `${sourceSha}^{commit}`], {
+          stdio: ['ignore', 'ignore', 'ignore'],
+        });
+        commitExists = true;
+      } catch {
+        commitExists = false;
+      }
+      if (commitExists) {
+        extractedTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-spec-tree-'));
+        try {
+          const tarBuf = execFileSync(
+            'git',
+            ['-C', repoRoot, 'archive', '--format=tar', sourceSha, 'openspec'],
+            { stdio: ['ignore', 'pipe', 'ignore'] },
+          );
+          const tarFile = path.join(extractedTempDir, 'openspec.tar');
+          fs.writeFileSync(tarFile, tarBuf);
+          execFileSync('tar', ['-xf', tarFile, '-C', extractedTempDir], {
+            stdio: ['ignore', 'ignore', 'ignore'],
+          });
+          fs.rmSync(tarFile, { force: true });
+          scanRoot = extractedTempDir;
+        } catch {
+          // If openspec/ not yet in commit tree, fall back to clean scanRoot
+          fs.rmSync(extractedTempDir, { recursive: true, force: true });
+          extractedTempDir = null;
+        }
+      }
+    }
+
+    const scan = (() => {
+      try {
+        return scanOpenSpecChangesFromDir(scanRoot);
+      } finally {
+        if (extractedTempDir) {
+          fs.rmSync(extractedTempDir, { recursive: true, force: true });
+        }
+      }
+    })();
     const created: StoredSpecRevision[] = [];
     const unchanged: StoredSpecRevision[] = [];
 

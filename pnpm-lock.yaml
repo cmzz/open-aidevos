@@ -23,6 +23,9 @@ importers:
 
   apps/control-plane:
     dependencies:
+      '@aidevos-open/coder':
+        specifier: workspace:*
+        version: link:../../packages/coder
       '@aidevos-open/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts

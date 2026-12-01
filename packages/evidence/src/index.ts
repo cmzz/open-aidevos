@@ -118,5 +118,6 @@ export async function verifyReleaseEligibility(
 
 export * from './git-diff.js';
 export * from './kms-attestor.js';
+export * from './object-store.js';
 
 

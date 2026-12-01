@@ -52,12 +52,17 @@ async function main() {
     await waitForPg(ADMIN_URL);
     adminPool = createDbPool(ADMIN_URL);
 
-    // 1. Apply 0001_initial.sql & verify idempotency
+    // 1. Apply 0001_initial.sql + 0002_runtime_hardening.sql & verify idempotency
     const applied1 = await runMigrations(adminPool);
-    assert(applied1.length === 1 && applied1[0] === '0001_initial', `Expected 0001_initial applied, got ${applied1}`);
+    assert(
+      applied1.length === 2 &&
+        applied1[0] === '0001_initial' &&
+        applied1[1] === '0002_runtime_hardening',
+      `Expected [0001_initial, 0002_runtime_hardening] applied, got ${applied1}`,
+    );
     const applied2 = await runMigrations(adminPool);
     assert(applied2.length === 0, 'Second migration pass must be idempotent no-op');
-    console.log('[live-verify] PASS: 0001_initial.sql applied cleanly & idempotently on Postgres 16');
+    console.log('[live-verify] PASS: 0001_initial + 0002_runtime_hardening applied cleanly & idempotently on Postgres 16');
 
     // 2. Create non-superuser role without BYPASSRLS to prove true RLS isolation
     await adminPool.query(`

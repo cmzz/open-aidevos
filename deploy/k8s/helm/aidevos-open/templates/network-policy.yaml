@@ -1,0 +1,51 @@
+# Dual Zero-Trust NetworkPolicies for aidevos-open sandboxes:
+# 1. sandbox-agent: egress strictly restricted to internal LLM gateway + DNS
+# 2. sandbox-verifier: default-deny ALL egress (network=none equivalent)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidevos-sandbox-agent-gateway-only
+  labels:
+    app.kubernetes.io/name: aidevos-open
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: sandbox-agent
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: llm-gateway
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 4199
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidevos-sandbox-verifier-deny-all
+  labels:
+    app.kubernetes.io/name: aidevos-open
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: sandbox-verifier
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress: []

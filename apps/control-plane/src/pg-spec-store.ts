@@ -2,15 +2,22 @@ import crypto from 'node:crypto';
 import type { Pool } from 'pg';
 import type { ForgeKind, SpecState } from '@aidevos-open/contracts';
 import { withOrgTransaction } from '@aidevos-open/db';
+import type { SpecLintReport } from '@aidevos-open/openspec';
 import type {
   ProjectRecord,
   SpecStore,
   StoredSpecRevision,
 } from './spec-sync-service.js';
 
+interface SpecMetadata {
+  title?: string;
+  targetPaths?: string[];
+  lint?: SpecLintReport;
+}
+
 /**
  * Production PostgreSQL implementation of SpecStore backed by `projects` and `specs` tables
- * with strict org-level RLS via `withOrgTransaction`.
+ * with strict org-level RLS via `withOrgTransaction` and lossless spec metadata persistence.
  */
 export class PgSpecStore implements SpecStore {
   constructor(private readonly pool: Pool) {}
@@ -25,7 +32,16 @@ export class PgSpecStore implements SpecStore {
   async createProject(project: ProjectRecord): Promise<ProjectRecord> {
     await this.ensureOrg(project.orgId, `org-${project.orgId.slice(0, 8)}`);
     return withOrgTransaction(this.pool, project.orgId, async (client) => {
-      await client.query(
+      const res = await client.query<{
+        org_id: string;
+        id: string;
+        forge_kind: ForgeKind;
+        forge_instance: string;
+        forge_repo_id: string;
+        default_branch: string;
+        forge_secret_ref: string;
+        settings: { localRepoPath?: string | null };
+      }>(
         `INSERT INTO projects (
           org_id, id, forge_kind, forge_instance, forge_repo_id,
           default_branch, forge_secret_ref, settings
@@ -33,7 +49,9 @@ export class PgSpecStore implements SpecStore {
         ON CONFLICT (forge_instance, forge_repo_id) DO UPDATE
           SET default_branch = EXCLUDED.default_branch,
               forge_secret_ref = EXCLUDED.forge_secret_ref,
-              settings = EXCLUDED.settings`,
+              settings = EXCLUDED.settings
+          WHERE projects.org_id = EXCLUDED.org_id
+        RETURNING *`,
         [
           project.orgId,
           project.id,
@@ -45,7 +63,23 @@ export class PgSpecStore implements SpecStore {
           JSON.stringify({ localRepoPath: project.localRepoPath ?? null }),
         ],
       );
-      return project;
+      const r = res.rows[0];
+      if (!r) {
+        throw Object.assign(new Error('Repository already registered to another organization'), {
+          statusCode: 409,
+          code: 'PROJECT_ORG_CONFLICT',
+        });
+      }
+      return {
+        orgId: r.org_id,
+        id: r.id,
+        forgeKind: r.forge_kind,
+        forgeInstance: r.forge_instance,
+        forgeRepoId: r.forge_repo_id,
+        defaultBranch: r.default_branch,
+        forgeSecretRef: r.forge_secret_ref,
+        localRepoPath: r.settings?.localRepoPath ?? undefined,
+      };
     });
   }
 
@@ -106,7 +140,7 @@ export class PgSpecStore implements SpecStore {
     forgeInstance: string,
     forgeRepoId: string,
   ): Promise<ProjectRecord | null> {
-    // Webhook ingress resolves project by canonical (forge_instance, forge_repo_id)
+    // Uses narrow SECURITY DEFINER lookup so signed webhooks resolve safely under NOBYPASSRLS roles.
     const res = await this.pool.query<{
       org_id: string;
       id: string;
@@ -116,10 +150,11 @@ export class PgSpecStore implements SpecStore {
       default_branch: string;
       forge_secret_ref: string;
       settings: { localRepoPath?: string | null };
-    }>(
-      `SELECT * FROM projects WHERE forge_kind = $1 AND forge_instance = $2 AND forge_repo_id = $3 LIMIT 1`,
-      [forgeKind, forgeInstance, forgeRepoId],
-    );
+    }>(`SELECT * FROM resolve_project_by_forge_repo($1, $2, $3)`, [
+      forgeKind,
+      forgeInstance,
+      forgeRepoId,
+    ]);
     const r = res.rows[0];
     if (!r) return null;
     return {
@@ -131,6 +166,44 @@ export class PgSpecStore implements SpecStore {
       defaultBranch: r.default_branch,
       forgeSecretRef: r.forge_secret_ref,
       localRepoPath: r.settings?.localRepoPath ?? undefined,
+    };
+  }
+
+  private mapSpecRow(
+    orgId: string,
+    projectId: string,
+    r: {
+      id: string;
+      change_key: string;
+      revision: number;
+      state: SpecState;
+      source_sha: string | null;
+      bundle_sha: string;
+      bundle_uri: string;
+      metadata?: SpecMetadata | null;
+      created_at: Date;
+    },
+  ): StoredSpecRevision {
+    const meta = r.metadata ?? {};
+    return {
+      orgId,
+      projectId,
+      id: r.id,
+      changeKey: r.change_key,
+      revision: r.revision,
+      state: r.state,
+      sourceSha: r.source_sha ?? '0'.repeat(40),
+      bundleSha: r.bundle_sha,
+      bundleUri: r.bundle_uri,
+      title: meta.title ?? r.change_key,
+      targetPaths: Array.isArray(meta.targetPaths) ? meta.targetPaths : [],
+      lint: meta.lint ?? {
+        ready: r.state === 'frozen',
+        sizeClass: 'S',
+        bundleSha: r.bundle_sha,
+        issues: [],
+      },
+      createdAt: r.created_at.toISOString(),
     };
   }
 
@@ -148,6 +221,7 @@ export class PgSpecStore implements SpecStore {
         source_sha: string | null;
         bundle_sha: string;
         bundle_uri: string;
+        metadata: SpecMetadata | null;
         created_at: Date;
       }>(
         `SELECT * FROM specs
@@ -156,32 +230,22 @@ export class PgSpecStore implements SpecStore {
         [orgId, projectId, changeKey],
       );
       const r = res.rows[0];
-      if (!r) return null;
-      return {
-        orgId,
-        projectId,
-        id: r.id,
-        changeKey: r.change_key,
-        revision: r.revision,
-        state: r.state,
-        sourceSha: r.source_sha ?? '0'.repeat(40),
-        bundleSha: r.bundle_sha,
-        bundleUri: r.bundle_uri,
-        title: r.change_key,
-        targetPaths: [],
-        lint: { ready: r.state === 'frozen', sizeClass: 'S', bundleSha: r.bundle_sha, issues: [] },
-        createdAt: r.created_at.toISOString(),
-      };
+      return r ? this.mapSpecRow(orgId, projectId, r) : null;
     });
   }
 
   async insertSpecRevision(spec: StoredSpecRevision): Promise<StoredSpecRevision> {
     return withOrgTransaction(this.pool, spec.orgId, async (client) => {
       const id = spec.id || crypto.randomUUID();
+      const metadata: SpecMetadata = {
+        title: spec.title,
+        targetPaths: spec.targetPaths,
+        lint: spec.lint,
+      };
       await client.query(
         `INSERT INTO specs (
-          org_id, project_id, id, change_key, revision, state, source_sha, bundle_sha, bundle_uri
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          org_id, project_id, id, change_key, revision, state, source_sha, bundle_sha, bundle_uri, metadata
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
         [
           spec.orgId,
           spec.projectId,
@@ -192,6 +256,7 @@ export class PgSpecStore implements SpecStore {
           spec.sourceSha,
           spec.bundleSha,
           spec.bundleUri,
+          JSON.stringify(metadata),
         ],
       );
       return { ...spec, id };
@@ -219,23 +284,10 @@ export class PgSpecStore implements SpecStore {
         source_sha: string | null;
         bundle_sha: string;
         bundle_uri: string;
+        metadata: SpecMetadata | null;
         created_at: Date;
       }>(query, [orgId, projectId]);
-      return res.rows.map((r) => ({
-        orgId,
-        projectId,
-        id: r.id,
-        changeKey: r.change_key,
-        revision: r.revision,
-        state: r.state,
-        sourceSha: r.source_sha ?? '0'.repeat(40),
-        bundleSha: r.bundle_sha,
-        bundleUri: r.bundle_uri,
-        title: r.change_key,
-        targetPaths: [],
-        lint: { ready: r.state === 'frozen', sizeClass: 'S', bundleSha: r.bundle_sha, issues: [] },
-        createdAt: r.created_at.toISOString(),
-      }));
+      return res.rows.map((r) => this.mapSpecRow(orgId, projectId, r));
     });
   }
 }

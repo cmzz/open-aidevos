@@ -1,27 +1,32 @@
-# Delivery Engine Baseline Specification
+# Living Specification: `aidevos-open` Core Delivery Engine
 
-## Purpose
-Define the foundational, non-negotiable invariants of `aidevos-open` as an open-source enterprise internal AI-Native R&D delivery platform.
+> Consolidated living baseline updated through OpenSpecs `001`–`018`.
 
-## Requirements
+## 1. Repo-Native OpenSpec Truth & Git-Pinned Discovery
+- Canonical specs live in `openspec/changes/<change-id>/` inside the source repository.
+- When syncing a real Git repository at `source_sha`, `SpecSyncService` extracts and scans the exact pinned Git tree (`git archive <source_sha> openspec`) to prevent dirty worktree drift.
+- Webhook ingress deduplicates by `(forgeKind, deliveryId)` and resolves projects via `resolve_project_by_forge_repo` safely under `NOBYPASSRLS`.
 
-### Requirement: Repo-Native OpenSpec Truth
-OpenSpec change artifacts SHALL reside inside the source Git repository under `openspec/changes/<change-id>/` and SHALL be discovered and frozen by exact `source_sha`.
+## 2. Durable PostgreSQL 16 State Machine & Lease Fencing
+- All 11 org-scoped tables enforce `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` under a `NOBYPASSRLS` application role.
+- `ControlPlaneOrchestrator` persists templates, runs, tasks, edges, evidence, pull requests, and audit events in PostgreSQL so control-plane restarts preserve active runs seamlessly.
+- `claimNextTask` locks `quota_policies FOR UPDATE` and strictly excludes `human_gate` and `system` tasks.
+- Every heartbeat and terminal completion (`completeTaskFenced`) validates `(org_id, run_id, task_id, generation, lease_epoch, lease_owner)` against PostgreSQL `now()`.
+- `prs_one_active` restricts uniqueness to `('intent', 'reconciling', 'open')`, permitting bounded `generation + 1` auto-rebase (`stale` prior PR).
 
-#### Scenario: Discovering a spec committed to a source repository
-- **WHEN** an engineer commits a valid OpenSpec directory under `openspec/changes/<change-id>/` in a registered GitHub, GHE, GitLab, or Gitea repository
-- **THEN** `aidevos-open` discovers the change at its exact `source_sha`, runs pre-flight linting and sizing checks, and exposes it for batch dispatch without requiring manual file upload.
+## 3. Two-Phase Zero-Secret Sandboxes & Anti-Reward-Hacking
+- `agent` tasks execute inside isolated `gateway-only` containers (`uid=10001`, `CapDrop: ALL`, `no-new-privileges`, strict env allowlist); zero DB/Docker/Forge/Attestation secrets ever enter task containers.
+- `script` verifiers mount candidate checkouts read-only (`:ro` + bounded `/tmp` tmpfs) under `--network=none`, independently recompute canonical `diff_sha`, evaluate aggregated workflow `immutablePaths` and `allowedWriteGlobs`, and enforce hard deadlines + immediate termination on heartbeat `409`.
+- Kubernetes/Kata execution uses `KubernetesJobSandboxProvider` + `K8sHttpApiTransport` with `backoffLimit: 0`, `automountServiceAccountToken: false`, and dual `NetworkPolicy` isolation (`sandbox-agent` gateway-only + `sandbox-verifier` deny-all egress).
 
-### Requirement: Zero-Secret Two-Phase Isolation
-Task sandboxes SHALL execute in two isolated phases (`hydrate` and `start`) and SHALL NEVER receive PostgreSQL credentials, Docker socket mounts, attestation signing keys, or raw Git write tokens.
+## 4. Fail-Closed Attestation, ObjectStore & Idempotent Multi-Forge Publish
+- `script` completions require explicit `exitCode === 0` and exact `headSha`/`diffSha` matching the candidate.
+- Human approval requires exact `(expectedGeneration, expectedHeadSha, expectedDiffSha)` and supports optional `CODEOWNERS` and segregation of duties (`initiator !== approver`).
+- Evidence and attestations persist in content-addressed `ObjectStore` (shared filesystem volume or S3/MinIO SigV4) with SHA-256 read verification; `ATTESTATION_MODE=kms` supports `EcdsaKmsAttestor` + HashiCorp Vault Transit.
+- Publication refuses candidate ref drift, enforces fail-closed `file://` bundle verification, performs idempotent PR/MR upserts across GitHub/GHE/GitLab/Gitea, and exposes `/api/v1/runs/:id/reconcile-publish` for crash recovery.
 
-#### Scenario: Offline deterministic verification
-- **WHEN** the independent verifier executes deterministic script gates against a candidate bundle
-- **THEN** the container runs as non-root `10001:10001` with `CapDrop: ALL`, `no-new-privileges`, and `network=none`, and any non-zero exit code fails the gate closed.
-
-### Requirement: Exact-SHA Immutable Publication
-Pull Requests and Merge Requests SHALL only be published when signed attestation, verification reports, and required human approvals bind to the exact same `(org_id, run_id, generation, head_sha, diff_sha)`.
-
-#### Scenario: Rejecting stale or tampered candidates
-- **WHEN** a candidate bundle is mutated, an approval belongs to an earlier `generation`, or the remote Forge head drifts from `expectedHeadSha`
-- **THEN** publication is aborted fail-closed and zero PRs/MRs are created or updated.
+## 5. Fleet Operations, Batch Waves, Cross-Model Review & Issue Compiler
+- `POST /api/v1/batches` enforces Wave Barriers for overlapping `targetPaths`; `review_merged` webhooks mark PRs `merged`, compute `openspec/changes/archive/` paths, and release Wave `N+1`.
+- Cross-model review (`POST /api/v1/review/evaluate` & read-only `cross_review` tasks) enforces implementer model family ≠ reviewer model family and zero blockers.
+- `POST /api/v1/specs/compile-issue` and `pnpm cli` compile issues into lint-passing repo-native OpenSpec draft PR bundles.
+- Production Auth (`AUTH_MODE=oidc`) supports static keys and dynamic `OIDC_JWKS_URI` (`kid` rotation), requires `WORKER_AUTH_TOKEN` on `/api/v1/worker/*`, and exposes Prometheus `/metrics`.

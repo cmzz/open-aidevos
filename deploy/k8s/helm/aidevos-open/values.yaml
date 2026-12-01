@@ -5,6 +5,8 @@ controlPlane:
   authMode: oidc
   oidcIssuer: "https://sso.corp.internal"
   oidcAudience: "aidevos-open"
+  oidcJwksUri: "https://sso.corp.internal/.well-known/jwks.json"
+  attestationMode: kms
 
 worker:
   replicas: 4
@@ -19,5 +21,7 @@ llmGateway:
   network: air_gapped
   caBundleConfigMap: "corp-root-ca"
 
-postgres:
-  secretName: "aidevos-open-pg-app"
+secrets:
+  postgresSecretName: "aidevos-open-pg-app"
+  workerAuthSecretName: "aidevos-open-worker-auth"
+  attestationSecretName: "aidevos-open-attestation"

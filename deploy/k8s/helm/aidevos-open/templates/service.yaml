@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: aidevos-open-control-plane
+  labels:
+    app.kubernetes.io/name: aidevos-open
+    app.kubernetes.io/component: control-plane
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: control-plane
+  ports:
+    - name: http
+      port: {{ .Values.controlPlane.port }}
+      targetPort: http
+      protocol: TCP

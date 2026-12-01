@@ -90,3 +90,45 @@ export function createLocalEcdsaSigner(privateKeys: Record<string, string>): Kms
     },
   };
 }
+
+/**
+ * HashiCorp Vault Transit KMS signer delegate (017):
+ * Signs attestation bytes remotely via `/v1/transit/sign/<keyId>/sha2-256` without ever
+ * exposing private key material to control-plane memory or task sandboxes.
+ */
+export function createVaultTransitSigner(options: {
+  vaultAddr: string;
+  vaultToken: string;
+  mountPath?: string;
+  fetchImpl?: typeof fetch;
+}): KmsSignerDelegate {
+  const base = options.vaultAddr.replace(/\/+$/, '');
+  const mount = (options.mountPath ?? 'transit').replace(/^\/+|\/+$/g, '');
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  return {
+    async signDigest(keyId: string, data: Buffer): Promise<Buffer> {
+      const res = await fetchImpl(`${base}/v1/${mount}/sign/${encodeURIComponent(keyId)}/sha2-256`, {
+        method: 'POST',
+        headers: {
+          'x-vault-token': options.vaultToken,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          input: data.toString('base64'),
+          marshaling_algorithm: 'asn1',
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`Vault Transit sign failed (${res.status}) for key "${keyId}"`);
+      }
+      const json = (await res.json()) as { data?: { signature?: string } };
+      const rawSig = json.data?.signature;
+      if (!rawSig || !rawSig.includes(':')) {
+        throw new Error(`Vault Transit returned invalid signature envelope for "${keyId}"`);
+      }
+      const b64 = rawSig.split(':').pop()!;
+      return Buffer.from(b64, 'base64');
+    },
+  };
+}

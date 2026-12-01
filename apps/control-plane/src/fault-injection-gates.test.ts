@@ -71,12 +71,14 @@ describe('009 Five-Scenario Codex Fault-Injection Release Certification & 100-Co
       );
       if (allDone) break;
 
-      // Claim up to 20 parallel tasks across worker pool
+      // Claim up to 20 parallel tasks across worker pool (and trusted publisher for system tasks)
       const claimedBatch = [];
       for (let w = 0; w < 20; w += 1) {
-        const claimed = engine.claimNextTask({ workerId: `worker-${w}`, leaseSeconds: 60 });
+        const claimed =
+          engine.claimNextTask({ workerId: `worker-${w}`, leaseSeconds: 60 }) ??
+          engine.claimNextTask({ workerId: 'control-plane-publisher', leaseSeconds: 60, allowSystem: true });
         if (!claimed) break;
-        claimedBatch.push({ workerId: `worker-${w}`, ...claimed });
+        claimedBatch.push({ workerId: claimed.task.leaseOwner ?? `worker-${w}`, ...claimed });
       }
 
       for (const item of claimedBatch) {

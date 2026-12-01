@@ -248,8 +248,54 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
     }
   }
 
-  async enqueueMerge(_input: MergeIntent): Promise<void> {
-    // Delegates to GitHub Merge Queue via GraphQL in full runtime wiring
+  async enqueueMerge(input: MergeIntent): Promise<void> {
+    const token = await this.tokenResolver(input.repo);
+    const apiBase = resolveGitHubApiBase(input.repo);
+    // Fetch PR node_id first, then invoke GitHub GraphQL enqueuePullRequest mutation
+    const prRes = await this.http.request({
+      url: `${apiBase}/repos/${input.repo.id}/pulls/${input.reviewId}`,
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28',
+      },
+    });
+    if (prRes.status >= 400) {
+      throw new Error(`GitHub PR lookup for merge queue failed (${prRes.status})`);
+    }
+    const prData = prRes.json as { node_id?: string; head?: { sha?: string } };
+    if (prData.head?.sha && prData.head.sha !== input.expectedHeadSha) {
+      throw new Error(
+        `GitHub merge queue SHA mismatch: remote=${prData.head.sha} !== expected=${input.expectedHeadSha}`,
+      );
+    }
+    if (!prData.node_id) {
+      throw new Error('GitHub PR missing GraphQL node_id for enqueuePullRequest');
+    }
+    const graphqlUrl =
+      input.repo.forgeKind === 'github'
+        ? 'https://api.github.com/graphql'
+        : `${apiBase.replace(/\/api\/v3$/, '')}/api/graphql`;
+    const gqlRes = await this.http.request({
+      url: graphqlUrl,
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        query:
+          'mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectID!) { enqueuePullRequest(input: { pullRequestId: $pullRequestId, expectedHeadOid: $expectedHeadOid }) { mergeQueueEntry { id } } }',
+        variables: {
+          pullRequestId: prData.node_id,
+          expectedHeadOid: input.expectedHeadSha,
+        },
+      }),
+    });
+    if (gqlRes.status >= 400) {
+      throw new Error(`GitHub enqueuePullRequest GraphQL failed (${gqlRes.status})`);
+    }
   }
 
   async verifyAndNormalizeWebhook(raw: RawWebhook): Promise<ForgeEvent> {
@@ -626,7 +672,7 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
       remoteRef: input.ref,
       expectedRemoteSha: current,
       expectedHeadSha: input.head,
-      username: 'gitea',
+      username: process.env.GITEA_USERNAME ?? input.repo.id.split('/')[0] ?? 'demo',
       token: input.credential.token,
     });
   }
@@ -635,8 +681,40 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
     const token = await this.tokenResolver(intent.repo);
     const branch = intent.sourceRef.replace(/^refs\/heads\//, '');
     const base = intent.targetRef.replace(/^refs\/heads\//, '');
+    const apiBase = resolveGiteaApiBase(intent.repo);
+
+    // Idempotent check: look up existing open PR for (branch -> base) before creating
+    const listRes = await this.http.request({
+      url: `${apiBase}/repos/${intent.repo.id}/pulls?state=open&limit=50`,
+      method: 'GET',
+      headers: { authorization: `token ${token}` },
+    });
+    if (listRes.status === 200 && Array.isArray(listRes.json)) {
+      const existing = (
+        listRes.json as Array<{
+          number: number;
+          html_url: string;
+          head?: { ref?: string; sha?: string };
+          base?: { ref?: string };
+        }>
+      ).find((pr) => pr.head?.ref === branch && pr.base?.ref === base);
+      if (existing) {
+        if (!existing.head?.sha) {
+          throw new Error(`Gitea existing PR #${existing.number} missing head.sha (fail-closed)`);
+        }
+        return {
+          id: String(existing.number),
+          url: existing.html_url,
+          sourceRef: intent.sourceRef,
+          targetRef: intent.targetRef,
+          headSha: existing.head.sha,
+          state: 'open',
+        };
+      }
+    }
+
     const res = await this.http.request({
-      url: `${resolveGiteaApiBase(intent.repo)}/repos/${intent.repo.id}/pulls`,
+      url: `${apiBase}/repos/${intent.repo.id}/pulls`,
       method: 'POST',
       headers: {
         authorization: `token ${token}`,
@@ -651,12 +729,15 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
     });
     if (res.status >= 400) throw new Error(`Gitea create PR failed (${res.status})`);
     const data = res.json as { number: number; html_url: string; head?: { sha?: string } };
+    if (!data.head?.sha) {
+      throw new Error(`Gitea create PR #${data.number} response missing head.sha (fail-closed)`);
+    }
     return {
       id: String(data.number),
       url: data.html_url,
       sourceRef: intent.sourceRef,
       targetRef: intent.targetRef,
-      headSha: data.head?.sha ?? intent.expectedHeadSha,
+      headSha: data.head.sha,
       state: 'open',
     };
   }
@@ -701,7 +782,7 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
       ref?: string;
       after?: string;
       commits?: Array<{ added?: string[]; modified?: string[]; removed?: string[] }>;
-      repository?: { full_name?: string };
+      repository?: { full_name?: string; html_url?: string };
       pull_request?: { number?: number; merged?: boolean; head?: { sha?: string }; base?: { ref?: string } };
     };
     const pr = payload.pull_request;
@@ -717,10 +798,18 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
           ),
         ].sort()
       : undefined;
+    let instance = '127.0.0.1:3000';
+    if (payload.repository?.html_url) {
+      try {
+        instance = new URL(payload.repository.html_url).host;
+      } catch {
+        // Keep fallback only if malformed
+      }
+    }
     return {
       deliveryId: raw.headers['x-gitea-delivery'] ?? crypto.randomUUID(),
       forgeKind: 'gitea',
-      instance: '127.0.0.1:3000',
+      instance,
       repoId: payload.repository?.full_name ?? '',
       type: pr?.merged ? 'review_merged' : pr ? 'review_updated' : isPush ? 'push' : 'unknown',
       reviewId: pr?.number ? String(pr.number) : undefined,
@@ -753,4 +842,5 @@ export class GitForgeRegistry {
 }
 
 export * from './git-push.js';
+export * from './secret-resolver.js';
 

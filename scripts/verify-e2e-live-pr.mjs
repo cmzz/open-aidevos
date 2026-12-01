@@ -276,25 +276,38 @@ test('health returns ok and version 1.0.0', () => {
     assert(step1.processed && step1.nodeKey === 'implement' && step1.status === 'succeeded', 'Implement step failed');
     console.log('[e2e-live] 5. Worker implemented OpenSpec and exported clean git bundle.');
 
-    // 6. Worker executes 'verify' -> unpacks bundle, checks diff policy, runs REAL Docker --network=none node --test!
+    // 5.5 Prove full PostgreSQL Control-Plane restart durability (010):
+    // Close control-plane #1 mid-run and boot a brand-new control-plane #2 against the same PG16 DB!
+    await app.close();
+    app = buildControlPlaneApp({
+      authMode: 'dev',
+      pool,
+      objectStoreRoot,
+      forgeAdapters: [bareForgeAdapter],
+    });
+    const address2 = await app.listen({ host: '127.0.0.1', port: 0 });
+    workerConfig.controlPlaneUrl = address2;
+    console.log(`[e2e-live] 5.5 Control Plane RESTARTED at ${address2}; verifying state recovery from PostgreSQL 16...`);
+
+    // 6. Worker executes 'verify' against restarted Control Plane #2 -> unpacks bundle, checks diff policy, runs REAL Docker --network=none (:ro) node --test!
     const step2 = await runWorkerOnce({
       config: workerConfig,
       sandboxProvider: dockerProvider,
     });
     if (!(step2.processed && step2.nodeKey === 'verify' && step2.status === 'succeeded')) {
-      const diag = await fetch(`${address}/api/v1/runs/${runId}`).then((r) => r.json());
+      const diag = await fetch(`${address2}/api/v1/runs/${runId}`).then((r) => r.json());
       throw new Error(`Offline Docker verify step failed: ${JSON.stringify({ step2, tasks: diag.tasks })}`);
     }
-    console.log('[e2e-live] 6. Worker ran REAL Docker --network=none verification (node --test PASSED offline, uid=10001).');
+    console.log('[e2e-live] 6. Worker ran REAL Docker --network=none (:ro) verification after Control Plane restart!');
 
-    // 7. Inspect Evidence Cockpit API & Approve + Publish PR #1
-    const evidence = await fetch(`${address}/api/v1/runs/${runId}/evidence`).then((r) => r.json());
+    // 7. Inspect Evidence Cockpit API & Approve + Publish PR #1 on restarted Control Plane #2
+    const evidence = await fetch(`${address2}/api/v1/runs/${runId}/evidence`).then((r) => r.json());
     assert(evidence.run.state === 'awaiting_review', `Expected awaiting_review, got ${evidence.run.state}`);
     assert(evidence.parsedDiff.length === 2, `Expected 2 diff files, got ${evidence.parsedDiff.length}`);
     const attestedHeadSha = evidence.run.headSha;
     const attestedDiffSha = evidence.run.diffSha;
 
-    const approved = await fetch(`${address}/api/v1/runs/${runId}/approve`, {
+    const approved = await fetch(`${address2}/api/v1/runs/${runId}/approve`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-actor-subject': 'lead@corp.internal' },
       body: JSON.stringify({
@@ -318,7 +331,7 @@ test('health returns ok and version 1.0.0', () => {
     ).trim();
     assert(remoteRefSha === attestedHeadSha, `Bare remote SHA ${remoteRefSha} !== ${attestedHeadSha}`);
 
-    const finalRun = await fetch(`${address}/api/v1/runs/${runId}`).then((r) => r.json());
+    const finalRun = await fetch(`${address2}/api/v1/runs/${runId}`).then((r) => r.json());
     assert(finalRun.run.state === 'published', `Expected run state published, got ${finalRun.run.state}`);
 
     const leaked = await reapOrphanSandboxes(dockerProvider, workerId, new Set());

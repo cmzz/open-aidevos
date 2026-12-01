@@ -5,6 +5,7 @@ import {
   GiteaForgeAdapter,
   GitHubForgeAdapter,
   GitLabForgeAdapter,
+  pushCandidateBundleExact,
   resolveGitHubApiBase,
   resolveGitLabApiBase,
 } from './index.js';
@@ -129,5 +130,83 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
       headSha: 'd'.repeat(40),
       changedPaths: ['openspec/changes/002-task/tasks.md'],
     });
+  });
+
+  it('012: fails closed on unsupported bundleUri and reconciles Gitea PR upserts idempotently', async () => {
+    expect(() =>
+      pushCandidateBundleExact({
+        bundleUri: 'memory://candidate/deadbeef',
+        remoteUrl: 'https://git.corp.internal/org/repo.git',
+        remoteRef: 'refs/heads/ai-delivery/org/r1/g1',
+        expectedRemoteSha: null,
+        expectedHeadSha: 'a'.repeat(40),
+      }),
+    ).toThrow(/Unsupported candidate bundle URI scheme/i);
+
+    let postCount = 0;
+    const gitea = new GiteaForgeAdapter(async () => 'tok', {
+      async request(req) {
+        if (req.method === 'GET' && req.url.includes('/pulls?state=open')) {
+          return {
+            status: 200,
+            json:
+              postCount > 0
+                ? [
+                    {
+                      number: 7,
+                      html_url: 'http://gitea.corp.internal/demo/app/pulls/7',
+                      head: { ref: 'ai-delivery/o1/r1/g1', sha: 'a'.repeat(40) },
+                      base: { ref: 'main' },
+                    },
+                  ]
+                : [],
+          };
+        }
+        if (req.method === 'POST' && req.url.endsWith('/pulls')) {
+          postCount += 1;
+          return {
+            status: 201,
+            json: {
+              number: 7,
+              html_url: 'http://gitea.corp.internal/demo/app/pulls/7',
+              head: { sha: 'a'.repeat(40) },
+            },
+          };
+        }
+        throw new Error(`Unexpected request: ${req.method} ${req.url}`);
+      },
+    });
+
+    const intent = {
+      operationKey: 'op-1',
+      repo: { forgeKind: 'gitea' as const, instance: 'gitea.corp.internal', id: 'demo/app' },
+      sourceRef: 'refs/heads/ai-delivery/o1/r1/g1',
+      targetRef: 'refs/heads/main',
+      expectedHeadSha: 'a'.repeat(40),
+      title: 'feat: idempotent pr',
+      body: 'proof',
+    };
+    const pr1 = await gitea.upsertReview(intent);
+    const pr2 = await gitea.upsertReview(intent);
+    expect(pr1.id).toBe('7');
+    expect(pr2.id).toBe('7');
+    expect(postCount).toBe(1);
+
+    const giteaPush = JSON.stringify({
+      ref: 'refs/heads/main',
+      after: 'e'.repeat(40),
+      repository: {
+        full_name: 'demo/app',
+        html_url: 'http://gitea.corp.internal:3000/demo/app',
+      },
+      commits: [{ added: ['openspec/changes/010-demo/proposal.md'] }],
+    });
+    const sig = crypto.createHmac('sha256', 'gitea-sec').update(giteaPush).digest('hex');
+    const giteaEvt = await gitea.verifyAndNormalizeWebhook({
+      headers: { 'x-gitea-signature': sig },
+      rawBody: giteaPush,
+      secret: 'gitea-sec',
+    });
+    expect(giteaEvt.instance).toBe('gitea.corp.internal:3000');
   });
 });

@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: aidevos
       POSTGRES_DB: aidevos_open
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aidevos -d aidevos_open"]
       interval: 3s
@@ -17,6 +17,15 @@ services:
 
   gitea:
     image: gitea/gitea:1.22-rootless
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        /usr/local/bin/docker-entrypoint.sh &
+        PID=$$!
+        until wget -qO- http://127.0.0.1:3000/api/v1/version >/dev/null 2>&1; do sleep 1; done
+        gitea admin user create -c /etc/gitea/app.ini --username demo --password 'DemoPass123!' --email demo@aidevos-open.local --admin --must-change-password=false || true
+        wait $$PID
     environment:
       USER_UID: 1000
       USER_GID: 1000
@@ -24,7 +33,9 @@ services:
       GITEA__service__DISABLE_REGISTRATION: "true"
       GITEA__server__ROOT_URL: "http://127.0.0.1:3000/"
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${GITEA_HOST_PORT:-3000}:3000"
+    volumes:
+      - gitea_data:/var/lib/gitea
     networks:
       - internal
 
@@ -41,8 +52,10 @@ services:
       - gateway_only
 
   bootstrap:
-    image: node:22-alpine
-    working_dir: /app
+    build:
+      context: .
+      dockerfile: deploy/images/control-plane.Dockerfile
+    user: "0:0"
     command: ["node", "deploy/compose/bootstrap.mjs"]
     depends_on:
       postgres:
@@ -50,59 +63,72 @@ services:
       gitea:
         condition: service_started
     volumes:
-      - ./:/app:ro
+      - ./deploy/compose:/app/deploy/compose:ro
+      - repo_mirrors:/var/lib/aidevos/mirrors
+      - object_store:/var/lib/aidevos/objects
+      - sandbox_workspaces:/var/lib/aidevos/workspaces
     environment:
       DATABASE_URL: postgres://aidevos:aidevos@postgres:5432/aidevos_open
       GITEA_URL: http://gitea:3000
+      MIRROR_ROOT: /var/lib/aidevos/mirrors
+      OBJECT_STORE_ROOT: /var/lib/aidevos/objects
+      SANDBOX_WORKSPACE_ROOT: /var/lib/aidevos/workspaces
     networks:
       - internal
 
   control-plane:
-    image: node:22-alpine
-    working_dir: /app
-    command: ["sh", "-c", "corepack enable && pnpm --filter @aidevos-open/control-plane start"]
+    build:
+      context: .
+      dockerfile: deploy/images/control-plane.Dockerfile
     depends_on:
       postgres:
         condition: service_healthy
       bootstrap:
         condition: service_completed_successfully
     ports:
-      - "127.0.0.1:4100:4100"
+      - "127.0.0.1:${CONTROL_PLANE_HOST_PORT:-4100}:4100"
     volumes:
-      - ./:/app
       - object_store:/var/lib/aidevos/objects
+      - repo_mirrors:/var/lib/aidevos/mirrors
     environment:
       NODE_ENV: development
       HOST: 0.0.0.0
       PORT: "4100"
       AUTH_MODE: dev
-      DATABASE_URL: postgres://aidevos:aidevos@postgres:5432/aidevos_open
+      DATABASE_URL: postgres://aidevos_app:aidevos_app@postgres:5432/aidevos_open
+      WORKER_AUTH_TOKEN: compose-demo-worker-token
       ATTESTATION_KEY_ID: compose-demo-v1
       ATTESTATION_HMAC_SECRET: demo-only-replace-in-enterprise-kms
       OBJECT_STORE_ROOT: /var/lib/aidevos/objects
       LLM_GATEWAY_ENDPOINT: http://demo-gateway:4199/v1
       DEFAULT_FORGE_KIND: gitea
+      GITEA_TOKEN: ${GITEA_TOKEN:-}
     networks:
       - internal
 
   worker:
-    image: node:22-alpine
-    working_dir: /app
-    command: ["sh", "-c", "corepack enable && pnpm --filter @aidevos-open/worker start"]
+    build:
+      context: .
+      dockerfile: deploy/images/worker.Dockerfile
     depends_on:
       control-plane:
         condition: service_started
     volumes:
-      - ./:/app
       # Only the trusted worker touches Docker socket to provision isolated sandboxes.
       # Task sandboxes NEVER receive /var/run/docker.sock, DB credentials, or Forge write keys.
       - /var/run/docker.sock:/var/run/docker.sock
       - object_store:/var/lib/aidevos/objects
+      - repo_mirrors:/var/lib/aidevos/mirrors:ro
+      - sandbox_workspaces:/var/lib/aidevos/workspaces
     environment:
       CONTROL_PLANE_URL: http://control-plane:4100
       WORKER_ID: compose-worker-1
+      WORKER_AUTH_TOKEN: compose-demo-worker-token
       WORKER_CONCURRENCY: "2"
+      SANDBOX_IMAGE: node:22-alpine
       SANDBOX_GATEWAY_NETWORK: aidevos_gateway_only
+      SANDBOX_SHARED_VOLUME: aidevos_sandbox_workspaces
+      SANDBOX_WORKSPACE_ROOT: /var/lib/aidevos/workspaces
       LLM_GATEWAY_ENDPOINT: http://demo-gateway:4199/v1
       OBJECT_STORE_ROOT: /var/lib/aidevos/objects
     networks:
@@ -117,4 +143,8 @@ networks:
     internal: true
 
 volumes:
+  gitea_data:
   object_store:
+  repo_mirrors:
+  sandbox_workspaces:
+    name: aidevos_sandbox_workspaces

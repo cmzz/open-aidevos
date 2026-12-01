@@ -317,9 +317,11 @@ export class DagSchedulerEngine {
     orgId?: string;
     workerId: string;
     leaseSeconds?: number;
+    allowSystem?: boolean;
   }): ClaimedTaskEnvelope | null {
     const now = this.nowFn();
     const leaseSec = input.leaseSeconds ?? DEFAULT_LEASE_SECONDS;
+    const allowSystem = input.allowSystem === true;
 
     const allTasks = [...this.tasksByRun.values()]
       .flat()
@@ -328,6 +330,7 @@ export class DagSchedulerEngine {
           (!input.orgId || t.orgId === input.orgId) &&
           t.state === 'ready' &&
           t.kind !== 'human_gate' &&
+          (allowSystem || t.kind !== 'system') &&
           t.availableAtMs <= now,
       )
       .sort((a, b) => a.availableAtMs - b.availableAtMs || a.runId.localeCompare(b.runId));
@@ -347,33 +350,55 @@ export class DagSchedulerEngine {
       });
       if (contended) continue;
 
-      const leaseUntilMs = now + leaseSec * 1000;
-      task.state = 'leased';
-      task.leaseEpoch += 1;
-      task.leaseOwner = input.workerId;
-      task.leaseUntilMs = leaseUntilMs;
-      task.attemptNo += 1;
-
-      for (const lockKey of task.resourceLocks) {
-        this.locks.set(`${task.orgId}:${lockKey}`, {
-          orgId: task.orgId,
-          lockKey,
-          runId: task.runId,
-          taskId: task.id,
-          leaseEpoch: task.leaseEpoch,
-          leaseUntilMs,
-        });
-      }
-
-      const run = this.runs.get(task.runId)!;
-      if (run.state === 'queued') {
-        run.state = 'running';
-      }
-
-      return { run, task };
+      return this.leaseTaskInternal(task, input.workerId, leaseSec, now);
     }
 
     return null;
+  }
+
+  claimSpecificTask(input: {
+    orgId: string;
+    runId: string;
+    taskId: string;
+    workerId: string;
+    leaseSeconds?: number;
+  }): ClaimedTaskEnvelope | null {
+    const now = this.nowFn();
+    const task = this.findTask(input.orgId, input.runId, input.taskId);
+    if (!task || task.state !== 'ready' || task.availableAtMs > now) return null;
+    return this.leaseTaskInternal(task, input.workerId, input.leaseSeconds ?? DEFAULT_LEASE_SECONDS, now);
+  }
+
+  private leaseTaskInternal(
+    task: ScheduledTask,
+    workerId: string,
+    leaseSec: number,
+    now: number,
+  ): ClaimedTaskEnvelope {
+    const leaseUntilMs = now + leaseSec * 1000;
+    task.state = 'leased';
+    task.leaseEpoch += 1;
+    task.leaseOwner = workerId;
+    task.leaseUntilMs = leaseUntilMs;
+    task.attemptNo += 1;
+
+    for (const lockKey of task.resourceLocks) {
+      this.locks.set(`${task.orgId}:${lockKey}`, {
+        orgId: task.orgId,
+        lockKey,
+        runId: task.runId,
+        taskId: task.id,
+        leaseEpoch: task.leaseEpoch,
+        leaseUntilMs,
+      });
+    }
+
+    const run = this.runs.get(task.runId)!;
+    if (run.state === 'queued') {
+      run.state = 'running';
+    }
+
+    return { run, task };
   }
 
   heartbeatLease(input: {
@@ -426,10 +451,23 @@ export class DagSchedulerEngine {
     if (!fence.ok) return fence;
 
     const run = this.runs.get(input.runId)!;
+
+    // Fail-closed SHA immutability: verification scripts cannot mutate candidate headSha/diffSha
+    if (task.kind === 'script' && input.status === 'succeeded') {
+      if (input.headSha && run.headSha && input.headSha !== run.headSha) {
+        return { ok: false, reason: 'verifier_head_sha_mismatch' };
+      }
+      if (input.diffSha && run.diffSha && input.diffSha !== run.diffSha) {
+        return { ok: false, reason: 'verifier_diff_sha_mismatch' };
+      }
+    }
+
     this.releaseTaskLocks(task);
 
-    if (input.headSha) run.headSha = input.headSha;
-    if (input.diffSha) run.diffSha = input.diffSha;
+    if (task.kind === 'agent' && input.status === 'succeeded') {
+      if (input.headSha) run.headSha = input.headSha;
+      if (input.diffSha) run.diffSha = input.diffSha;
+    }
     if (input.output) task.output = input.output;
 
     task.leaseOwner = null;
@@ -569,6 +607,132 @@ export class DagSchedulerEngine {
     }
 
     return { reapedTaskIds };
+  }
+
+  cancelRun(orgId: string, runId: string, reason = 'cancelled_by_operator'): { ok: true; run: ScheduledRun } | { ok: false; reason: string } {
+    const run = this.runs.get(runId);
+    if (!run || run.orgId !== orgId) return { ok: false, reason: 'run_not_found' };
+    if (run.state === 'published' || run.state === 'cancelled') {
+      return { ok: false, reason: `cannot_cancel_${run.state}` };
+    }
+    run.state = 'cancelled';
+    const tasks = this.tasksByRun.get(runId) ?? [];
+    for (const t of tasks) {
+      this.releaseTaskLocks(t);
+      if (t.state !== 'succeeded') {
+        t.state = 'cancelled';
+        t.leaseOwner = null;
+        t.leaseUntilMs = null;
+        t.failureCode = reason;
+      }
+    }
+    return { ok: true, run };
+  }
+
+  retryRun(orgId: string, runId: string): { ok: true; run: ScheduledRun } | { ok: false; reason: string } {
+    const run = this.runs.get(runId);
+    if (!run || run.orgId !== orgId) return { ok: false, reason: 'run_not_found' };
+    if (run.state !== 'failed' && run.state !== 'cancelled') {
+      return { ok: false, reason: `cannot_retry_${run.state}` };
+    }
+    const now = this.nowFn();
+    run.generation += 1;
+    run.sourceRef = buildCandidateBranchRef('org', run.id, run.generation);
+    run.headSha = null;
+    run.diffSha = null;
+    run.state = 'queued';
+    run.reworkLeft = Math.max(run.reworkLeft, 1);
+    run.lastFailureFingerprint = null;
+
+    const tasks = this.tasksByRun.get(runId) ?? [];
+    const edges = this.edgesByRun.get(runId) ?? [];
+    const incomingSuccess = new Set(edges.filter((e) => e.kind === 'success').map((e) => e.toTaskId));
+    for (const t of tasks) {
+      this.releaseTaskLocks(t);
+      t.generation = run.generation;
+      t.state = incomingSuccess.has(t.id) ? 'waiting' : 'ready';
+      t.attemptNo = 0;
+      t.failureCode = null;
+      t.leaseOwner = null;
+      t.leaseUntilMs = null;
+      t.availableAtMs = now;
+      t.output = undefined;
+    }
+    for (const e of edges) {
+      e.loopsUsed = 0;
+    }
+    return { ok: true, run };
+  }
+
+  rebaseRunGeneration(
+    orgId: string,
+    runId: string,
+    newBaseSha: string,
+  ): { ok: true; run: ScheduledRun; previousGeneration: number } | { ok: false; reason: string } {
+    const run = this.runs.get(runId);
+    if (!run || run.orgId !== orgId) return { ok: false, reason: 'run_not_found' };
+    if (run.reworkLeft <= 0) {
+      return { ok: false, reason: 'rebase_budget_exhausted' };
+    }
+    const previousGeneration = run.generation;
+    run.baseSha = newBaseSha;
+    run.reworkLeft -= 1;
+    const retried = this.retryRun(orgId, runId);
+    if (!retried.ok) {
+      // Allow rebasing awaiting_review / publishing / published runs too
+      const now = this.nowFn();
+      run.generation = previousGeneration + 1;
+      run.sourceRef = buildCandidateBranchRef('org', run.id, run.generation);
+      run.headSha = null;
+      run.diffSha = null;
+      run.state = 'queued';
+      run.lastFailureFingerprint = null;
+      const tasks = this.tasksByRun.get(runId) ?? [];
+      const edges = this.edgesByRun.get(runId) ?? [];
+      const incomingSuccess = new Set(edges.filter((e) => e.kind === 'success').map((e) => e.toTaskId));
+      for (const t of tasks) {
+        this.releaseTaskLocks(t);
+        t.generation = run.generation;
+        t.state = incomingSuccess.has(t.id) ? 'waiting' : 'ready';
+        t.attemptNo = 0;
+        t.failureCode = null;
+        t.leaseOwner = null;
+        t.leaseUntilMs = null;
+        t.availableAtMs = now;
+        t.output = undefined;
+      }
+      return { ok: true, run, previousGeneration };
+    }
+    return { ok: true, run: retried.run, previousGeneration };
+  }
+
+  holdRunForWave(orgId: string, runId: string, waveBatchId: string, waveIndex: number): void {
+    const tasks = this.tasksByRun.get(runId) ?? [];
+    for (const t of tasks) {
+      if (t.orgId === orgId && t.state === 'ready') {
+        t.state = 'blocked';
+        t.failureCode = `wave_barrier:${waveBatchId}:w${waveIndex}`;
+      }
+    }
+  }
+
+  releaseWaveBarrier(orgId: string, waveBatchId: string, waveIndex: number): string[] {
+    const marker = `wave_barrier:${waveBatchId}:w${waveIndex}`;
+    const releasedRunIds: string[] = [];
+    const now = this.nowFn();
+    for (const [runId, tasks] of this.tasksByRun.entries()) {
+      let released = false;
+      for (const t of tasks) {
+        if (t.orgId === orgId && t.state === 'blocked' && t.failureCode === marker) {
+          t.state = 'ready';
+          t.failureCode = null;
+          t.availableAtMs = now;
+          released = true;
+        }
+      }
+      if (released) releasedRunIds.push(runId);
+    }
+    return releasedRunIds;
   }
 
   private findTask(orgId: string, runId: string, taskId: string): ScheduledTask | null {

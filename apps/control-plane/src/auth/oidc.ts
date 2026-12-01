@@ -13,9 +13,59 @@ export interface OidcVerifierConfig {
   issuer: string;
   audience: string;
   algorithm: 'RS256' | 'HS256';
-  verificationKey: string; // PEM public key for RS256, shared secret for HS256
+  verificationKey?: string; // PEM public key for RS256, shared secret for HS256
+  jwksUri?: string; // Enterprise OIDC JWKS URI for dynamic kid key rotation (014)
   groupRoleMap?: Record<string, EnterpriseRole[]>;
   nowSeconds?: () => number;
+  fetchImpl?: typeof fetch;
+}
+
+const jwksCache = new Map<string, { expiresAtMs: number; keysByKid: Map<string, string> }>();
+
+async function resolvePublicKeyFromJwks(
+  jwksUri: string,
+  kid: string | undefined,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+  const nowMs = Date.now();
+  let cached = jwksCache.get(jwksUri);
+  if (!cached || nowMs >= cached.expiresAtMs || (kid && !cached.keysByKid.has(kid))) {
+    const res = await fetchImpl(jwksUri, { headers: { accept: 'application/json' } });
+    if (!res.ok) {
+      throw new Error(`OIDC_JWKS_FETCH_FAILED: HTTP ${res.status} from ${jwksUri}`);
+    }
+    const body = (await res.json()) as { keys?: Array<Record<string, unknown>> };
+    const keysByKid = new Map<string, string>();
+    for (const jwk of body.keys ?? []) {
+      const keyKid = typeof jwk.kid === 'string' ? jwk.kid : 'default';
+      const pubObj = crypto.createPublicKey({ key: jwk as unknown as crypto.JsonWebKey, format: 'jwk' });
+      keysByKid.set(keyKid, pubObj.export({ type: 'spki', format: 'pem' }).toString());
+    }
+    cached = { expiresAtMs: nowMs + 5 * 60_000, keysByKid };
+    jwksCache.set(jwksUri, cached);
+  }
+  const pem = (kid ? cached.keysByKid.get(kid) : undefined) ?? cached.keysByKid.values().next().value;
+  if (!pem) {
+    throw new Error(`OIDC_JWKS_KEY_NOT_FOUND: kid="${kid ?? 'none'}"`);
+  }
+  return pem;
+}
+
+export async function verifyOidcBearerTokenAsync(
+  token: string,
+  config: OidcVerifierConfig,
+): Promise<VerifiedIdentity> {
+  if (config.verificationKey) {
+    return verifyOidcBearerToken(token, config);
+  }
+  if (!config.jwksUri) {
+    throw new Error('OIDC_TOKEN_INVALID: neither verificationKey nor jwksUri configured');
+  }
+  const [headerB64] = token.split('.');
+  if (!headerB64) throw new Error('OIDC_TOKEN_INVALID: malformed JWT structure');
+  const header = JSON.parse(base64UrlDecode(headerB64).toString('utf8')) as { kid?: string };
+  const pem = await resolvePublicKeyFromJwks(config.jwksUri, header.kid, config.fetchImpl);
+  return verifyOidcBearerToken(token, { ...config, verificationKey: pem });
 }
 
 function base64UrlDecode(segment: string): Buffer {
@@ -41,6 +91,9 @@ export function verifyOidcBearerToken(
   const signingInput = `${headerB64}.${payloadB64}`;
   const providedSig = base64UrlDecode(sigB64);
 
+  if (!config.verificationKey) {
+    throw new Error('OIDC_TOKEN_INVALID: missing verificationKey');
+  }
   if (config.algorithm === 'RS256') {
     const ok = crypto.verify(
       'RSA-SHA256',

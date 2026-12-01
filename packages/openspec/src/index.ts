@@ -205,5 +205,6 @@ export function validateAndCompileWorkflow(raw: unknown): CompiledWorkflowGraph 
 
 export * from './repo-scanner.js';
 export * from './codeowners.js';
+export * from './issue-compiler.js';
 
 

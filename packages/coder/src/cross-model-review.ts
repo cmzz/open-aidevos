@@ -36,18 +36,41 @@ export function parseCrossModelReview(rawOutput: string): CrossModelReviewReport
   };
 }
 
+export function inferModelFamily(backend: CoderBackendName, modelRoute?: string): string {
+  const hint = `${backend}:${modelRoute ?? ''}`.toLowerCase();
+  if (hint.includes('claude') || hint.includes('anthropic')) return 'anthropic';
+  if (hint.includes('codex') || hint.includes('openai') || hint.includes('gpt')) return 'openai';
+  if (hint.includes('gemini') || hint.includes('google')) return 'google';
+  if (hint.includes('deepseek')) return 'deepseek';
+  if (hint.includes('qwen')) return 'qwen';
+  return backend;
+}
+
 export function evaluateCrossModelGate(input: {
   implementerBackend: CoderBackendName;
   reviewerBackend: CoderBackendName;
+  implementerModelRoute?: string;
+  reviewerModelRoute?: string;
   requireDifferentBackend: boolean;
   report: CrossModelReviewReport;
 }): { passed: true } | { passed: false; reason: string; blockerCount: number } {
-  if (input.requireDifferentBackend && input.implementerBackend === input.reviewerBackend) {
-    return {
-      passed: false,
-      reason: `self_review_forbidden:${input.reviewerBackend}`,
-      blockerCount: 0,
-    };
+  if (input.requireDifferentBackend) {
+    if (input.implementerBackend === input.reviewerBackend) {
+      return {
+        passed: false,
+        reason: `self_review_forbidden:${input.reviewerBackend}`,
+        blockerCount: 0,
+      };
+    }
+    const implFamily = inferModelFamily(input.implementerBackend, input.implementerModelRoute);
+    const revFamily = inferModelFamily(input.reviewerBackend, input.reviewerModelRoute);
+    if (implFamily === revFamily) {
+      return {
+        passed: false,
+        reason: `same_model_family_forbidden:${revFamily}`,
+        blockerCount: 0,
+      };
+    }
   }
   const blockers = input.report.findings.filter((f) => f.severity === 'blocker');
   if (blockers.length > 0 || input.report.verdict === 'request_changes') {

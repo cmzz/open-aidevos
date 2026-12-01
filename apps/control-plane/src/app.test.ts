@@ -14,7 +14,320 @@ describe('@aidevos-open/control-plane API & repo-native OpenSpec sync', () => {
 
     const unauth = await app.inject({ method: 'GET', url: '/api/v1/forges' });
     expect(unauth.statusCode).toBe(401);
+
+    // 010: Worker endpoints MUST fail closed in AUTH_MODE=oidc without valid WORKER_AUTH_TOKEN
+    const unauthWorker = await app.inject({
+      method: 'POST',
+      url: '/api/v1/worker/claim',
+      payload: { workerId: 'rogue-worker' },
+    });
+    expect(unauthWorker.statusCode).toBe(401);
     await app.close();
+  });
+
+  it('010: enforces worker Bearer auth, blocks worker system-task claims, and fails closed on missing exitCode / expectedDiffSha', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-cp-sec-'));
+    const repoDir = path.join(tmpDir, 'repo');
+    const changeDir = path.join(repoDir, 'openspec', 'changes', '010-sec');
+    fs.mkdirSync(changeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(changeDir, 'proposal.md'),
+      '# Proposal: Sec Check\n\n## Target Paths\n- `src/sec.ts`\n\n## Acceptance Criteria\n- Passes\n\n## Verification Commands\n- `pnpm test`\n',
+    );
+
+    const app = buildControlPlaneApp({
+      authMode: 'dev',
+      workerAuthToken: 'super-secret-worker-token',
+      objectStoreRoot: path.join(tmpDir, 'objects'),
+    });
+
+    try {
+      // Missing or wrong worker token -> 401
+      const badWorker = await app.inject({
+        method: 'POST',
+        url: '/api/v1/worker/claim',
+        headers: { authorization: 'Bearer wrong-token' },
+        payload: { workerId: 'w1' },
+      });
+      expect(badWorker.statusCode).toBe(401);
+
+      const proj = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/projects',
+          payload: {
+            forgeKind: 'github',
+            forgeInstance: 'github.com',
+            forgeRepoId: 'acme/sec',
+            localRepoPath: repoDir,
+          },
+        })
+      ).json();
+      const sync = (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/projects/${proj.id}/sync-specs`,
+          payload: { sourceSha: '1'.repeat(40) },
+        })
+      ).json();
+      const runRes = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/runs',
+          payload: { projectId: proj.id, specId: sync.created[0].id },
+        })
+      ).json();
+      const runId = runRes.run.id;
+
+      const workerHeaders = { authorization: 'Bearer super-secret-worker-token' };
+      const claim1 = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/worker/claim',
+          headers: workerHeaders,
+          payload: { workerId: 'w1' },
+        })
+      ).json().claimed;
+      expect(claim1.task.nodeKey).toBe('implement');
+
+      const headSha = 'a'.repeat(40);
+      const diffSha = 'b'.repeat(64);
+      const c1 = await app.inject({
+        method: 'POST',
+        url: '/api/v1/worker/complete',
+        headers: workerHeaders,
+        payload: {
+          orgId: claim1.run.orgId,
+          runId,
+          taskId: claim1.task.id,
+          generation: 1,
+          leaseEpoch: claim1.task.leaseEpoch,
+          leaseOwner: 'w1',
+          status: 'succeeded',
+          headSha,
+          diffSha,
+          unifiedDiff: 'diff --git a/src/sec.ts b/src/sec.ts\n+1\n',
+        },
+      });
+      expect(c1.statusCode).toBe(200);
+
+      // Claim verify script
+      const claim2 = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/worker/claim',
+          headers: workerHeaders,
+          payload: { workerId: 'w1' },
+        })
+      ).json().claimed;
+      expect(claim2.task.nodeKey).toBe('verify');
+
+      // Missing exitCode -> MUST fail closed (400)
+      const missingExit = await app.inject({
+        method: 'POST',
+        url: '/api/v1/worker/complete',
+        headers: workerHeaders,
+        payload: {
+          orgId: claim2.run.orgId,
+          runId,
+          taskId: claim2.task.id,
+          generation: 1,
+          leaseEpoch: claim2.task.leaseEpoch,
+          leaseOwner: 'w1',
+          status: 'succeeded',
+          headSha,
+          diffSha,
+        },
+      });
+      expect(missingExit.statusCode).toBe(400);
+
+      // Mismatched verifier diffSha -> MUST fail closed (409)
+      const badDiff = await app.inject({
+        method: 'POST',
+        url: '/api/v1/worker/complete',
+        headers: workerHeaders,
+        payload: {
+          orgId: claim2.run.orgId,
+          runId,
+          taskId: claim2.task.id,
+          generation: 1,
+          leaseEpoch: claim2.task.leaseEpoch,
+          leaseOwner: 'w1',
+          status: 'succeeded',
+          headSha,
+          diffSha: 'c'.repeat(64),
+          exitCode: 0,
+        },
+      });
+      expect(badDiff.statusCode).toBe(409);
+
+      // Valid verify completion -> awaiting_review
+      const goodVerify = await app.inject({
+        method: 'POST',
+        url: '/api/v1/worker/complete',
+        headers: workerHeaders,
+        payload: {
+          orgId: claim2.run.orgId,
+          runId,
+          taskId: claim2.task.id,
+          generation: 1,
+          leaseEpoch: claim2.task.leaseEpoch,
+          leaseOwner: 'w1',
+          status: 'succeeded',
+          headSha,
+          diffSha,
+          exitCode: 0,
+        },
+      });
+      expect(goodVerify.statusCode).toBe(200);
+
+      // Approve WITHOUT expectedDiffSha -> MUST fail closed (412)
+      const noDiffApprove = await app.inject({
+        method: 'POST',
+        url: `/api/v1/runs/${runId}/approve`,
+        payload: { expectedGeneration: 1, expectedHeadSha: headSha },
+      });
+      expect(noDiffApprove.statusCode).toBe(412);
+
+      // Approve WITH exact expectedDiffSha -> advances to publishing (publish system task ready)
+      const okApprove = await app.inject({
+        method: 'POST',
+        url: `/api/v1/runs/${runId}/approve`,
+        payload: { expectedGeneration: 1, expectedHeadSha: headSha, expectedDiffSha: diffSha },
+      });
+      expect(okApprove.statusCode).toBe(200);
+      expect(okApprove.json().run.state).toBe('publishing');
+
+      // Worker MUST NOT be able to claim the ready 'system' publish task
+      const claimSystem = await app.inject({
+        method: 'POST',
+        url: '/api/v1/worker/claim',
+        headers: workerHeaders,
+        payload: { workerId: 'w1' },
+      });
+      expect(claimSystem.statusCode).toBe(200);
+      expect(claimSystem.json().claimed).toBeNull();
+    } finally {
+      await app.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('014-016: exposes metrics, run controls (cancel/retry/rebase), issue compiler, cross-model review gate, and enforced batch waves', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-cp-w5-'));
+    const repoDir = path.join(tmpDir, 'repo');
+    for (const key of ['001-overlap-a', '002-overlap-b']) {
+      const dir = path.join(repoDir, 'openspec', 'changes', key);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'proposal.md'),
+        `# Proposal: ${key}\n\n## Target Paths\n- \`src/shared.ts\`\n\n## Acceptance Criteria\n- Passes\n\n## Verification Commands\n- \`pnpm test\`\n`,
+      );
+    }
+
+    const app = buildControlPlaneApp({
+      authMode: 'dev',
+      objectStoreRoot: path.join(tmpDir, 'objects'),
+    });
+
+    try {
+      const proj = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/projects',
+          payload: {
+            forgeKind: 'github',
+            forgeInstance: 'github.com',
+            forgeRepoId: 'acme/waves',
+            localRepoPath: repoDir,
+          },
+        })
+      ).json();
+      const sync = (
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/projects/${proj.id}/sync-specs`,
+          payload: { sourceSha: '1'.repeat(40) },
+        })
+      ).json();
+      expect(sync.created).toHaveLength(2);
+
+      // Enforced Wave Barrier: overlapping specs split into Wave 1 & Wave 2, only Wave 1 claimable initially
+      const batch = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/batches',
+          payload: {
+            projectId: proj.id,
+            specIds: sync.created.map((s: { id: string }) => s.id),
+            enforceWaveBarrier: true,
+          },
+        })
+      ).json();
+      expect(batch.waveBarrierEnforced).toBe(true);
+      expect(batch.waves).toHaveLength(2);
+
+      const claimA = (
+        await app.inject({ method: 'POST', url: '/api/v1/worker/claim', payload: { workerId: 'w1' } })
+      ).json().claimed;
+      const claimB = (
+        await app.inject({ method: 'POST', url: '/api/v1/worker/claim', payload: { workerId: 'w2' } })
+      ).json().claimed;
+      expect(claimA).not.toBeNull();
+      expect(claimB).toBeNull(); // Wave 2 held behind barrier!
+
+      // Cancel & Retry run controls
+      const cancelRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/runs/${claimA.run.id}/cancel`,
+        payload: { reason: 'operator_abort' },
+      });
+      expect(cancelRes.statusCode).toBe(200);
+      expect(cancelRes.json().run.state).toBe('cancelled');
+
+      const retryRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/runs/${claimA.run.id}/retry`,
+        payload: {},
+      });
+      expect(retryRes.statusCode).toBe(200);
+      expect(retryRes.json().run.generation).toBe(2);
+
+      // Cross-model review endpoint blocks self/same-family review
+      const revFail = await app.inject({
+        method: 'POST',
+        url: '/api/v1/review/evaluate',
+        payload: {
+          implementerBackend: 'codex',
+          reviewerBackend: 'opencode',
+          reviewerModelRoute: 'openai/gpt-5',
+          rawOutput: '{"verdict":"approve","summary":"ok","findings":[]}',
+        },
+      });
+      expect(revFail.statusCode).toBe(200);
+      expect(revFail.json().gate.passed).toBe(false);
+
+      // Issue -> OpenSpec compiler endpoint
+      const compiled = await app.inject({
+        method: 'POST',
+        url: '/api/v1/specs/compile-issue',
+        payload: {
+          issueNumber: 99,
+          title: 'Fix auth timeout',
+          body: 'Fix timeout in `src/auth.ts`',
+        },
+      });
+      expect(compiled.statusCode).toBe(200);
+      expect(compiled.json().lint.ready).toBe(true);
+
+      // Prometheus /metrics endpoint
+      const metricsRes = await app.inject({ method: 'GET', url: '/metrics' });
+      expect(metricsRes.statusCode).toBe(200);
+      expect(metricsRes.body).toContain('aidevos_runs_dispatched_total 2');
+    } finally {
+      await app.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('syncs repo-native OpenSpecs idempotently, increments revision on edit, and triggers via GitHub push webhook', async () => {

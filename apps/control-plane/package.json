@@ -11,6 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@aidevos-open/coder": "workspace:*",
     "@aidevos-open/contracts": "workspace:*",
     "@aidevos-open/db": "workspace:*",
     "@aidevos-open/evidence": "workspace:*",

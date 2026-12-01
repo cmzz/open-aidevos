@@ -2,17 +2,33 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { SandboxProvider } from '@aidevos-open/contracts';
+import type { CoderBackendName, SandboxProvider } from '@aidevos-open/contracts';
+import {
+  buildFreshContextCliPlan,
+  evaluateCrossModelGate,
+  parseCrossModelReview,
+} from '@aidevos-open/coder';
 import { extractCanonicalGitDiff } from '@aidevos-open/evidence';
+import { buildGatewayRuntimeEnv } from '@aidevos-open/llm-gateway';
 import { DEFAULT_HEARTBEAT_SECONDS, DEFAULT_LEASE_SECONDS } from '@aidevos-open/orchestration';
-import { DockerSandboxProvider, evaluateDiffPolicy, reapOrphanSandboxes } from '@aidevos-open/sandbox';
+import {
+  DockerSandboxProvider,
+  evaluateDiffPolicy,
+  K8sHttpApiTransport,
+  KubernetesJobSandboxProvider,
+  reapOrphanSandboxes,
+} from '@aidevos-open/sandbox';
 import { exportCleanCandidateBundle } from './git-mirror.js';
 
 export interface WorkerRuntimeConfig {
   workerId: string;
   controlPlaneUrl: string;
+  workerAuthToken?: string;
   objectStoreRoot: string;
+  workspaceRoot?: string;
+  sandboxProviderKind?: 'docker' | 'kubernetes' | 'kata';
   sandboxImage: string;
+  llmGatewayEndpoint?: string;
   concurrency: number;
   leaseSeconds: number;
   heartbeatSeconds: number;
@@ -37,14 +53,21 @@ export interface ClaimedPayload {
     generation: number;
     leaseEpoch: number;
     input: {
+      backend?: CoderBackendName;
+      modelRoute?: string;
+      readOnly?: boolean;
       commands?: string[];
       immutablePaths?: string[];
       allowedWriteGlobs?: string[];
       timeoutSeconds?: number;
+      implementerBackend?: CoderBackendName;
     };
   };
   project: {
     id: string;
+    forgeKind?: string;
+    forgeInstance?: string;
+    forgeRepoId?: string;
     localRepoPath?: string;
   } | null;
   candidateBundleUri: string | null;
@@ -56,12 +79,23 @@ export type AgentImplementationHook = (ctx: {
   baseSha: string;
 }) => Promise<void>;
 
+const TEMP_JUNK_PATHS = ['.aidevos', 'TASK.md', '.aidevos-open'];
+
 export function loadWorkerConfig(): WorkerRuntimeConfig {
+  const providerEnv = process.env.SANDBOX_PROVIDER;
+  const sandboxProviderKind =
+    providerEnv === 'kubernetes' || providerEnv === 'kata' ? providerEnv : 'docker';
   return {
     workerId: process.env.WORKER_ID ?? `worker-${process.pid}`,
     controlPlaneUrl: process.env.CONTROL_PLANE_URL ?? 'http://127.0.0.1:4100',
+    workerAuthToken: process.env.WORKER_AUTH_TOKEN,
     objectStoreRoot: path.resolve(process.env.OBJECT_STORE_ROOT ?? './.local-objects'),
+    workspaceRoot: process.env.SANDBOX_WORKSPACE_ROOT
+      ? path.resolve(process.env.SANDBOX_WORKSPACE_ROOT)
+      : undefined,
+    sandboxProviderKind,
     sandboxImage: process.env.SANDBOX_IMAGE ?? 'node:24-alpine',
+    llmGatewayEndpoint: process.env.LLM_GATEWAY_ENDPOINT,
     concurrency: Number(process.env.WORKER_CONCURRENCY ?? 2),
     leaseSeconds: DEFAULT_LEASE_SECONDS,
     heartbeatSeconds: DEFAULT_HEARTBEAT_SECONDS,
@@ -69,12 +103,57 @@ export function loadWorkerConfig(): WorkerRuntimeConfig {
   };
 }
 
+function workerHeaders(config: WorkerRuntimeConfig): Record<string, string> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (config.workerAuthToken) {
+    headers.authorization = `Bearer ${config.workerAuthToken}`;
+  }
+  return headers;
+}
+
 function runGit(cwd: string, args: string[]): string {
   return execFileSync(
     'git',
-    ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=aidevos-open', '-c', 'user.email=bot@aidevos-open.local', ...args],
+    [
+      '-c',
+      'safe.directory=*',
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'user.name=aidevos-open',
+      '-c',
+      'user.email=bot@aidevos-open.local',
+      ...args,
+    ],
     { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
   ).trim();
+}
+
+function makeScratchDir(config: WorkerRuntimeConfig): string {
+  const base = config.workspaceRoot ?? os.tmpdir();
+  fs.mkdirSync(base, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(base, 'aidevos-worker-'));
+  fs.chmodSync(dir, 0o777);
+  return dir;
+}
+
+function makeTreeMode(rootDir: string, writable: boolean): void {
+  try {
+    execFileSync('chmod', ['-R', writable ? 'a+rwX' : 'a+rX', rootDir], {
+      stdio: ['ignore', 'ignore', 'ignore'],
+    });
+  } catch {
+    // fallback if chmod unavailable
+  }
+}
+
+function stripJunkFiles(workdir: string): void {
+  for (const junk of TEMP_JUNK_PATHS) {
+    const full = path.join(workdir, junk);
+    if (fs.existsSync(full)) {
+      fs.rmSync(full, { recursive: true, force: true });
+    }
+  }
 }
 
 export async function runWorkerOnce(options: {
@@ -84,9 +163,10 @@ export async function runWorkerOnce(options: {
 }): Promise<{ processed: boolean; nodeKey?: string; status?: 'succeeded' | 'failed' }> {
   const { config, sandboxProvider } = options;
 
+  const headers = workerHeaders(config);
   const claimRes = await fetch(`${config.controlPlaneUrl}/api/v1/worker/claim`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({
       workerId: config.workerId,
       leaseSeconds: config.leaseSeconds,
@@ -98,47 +178,244 @@ export async function runWorkerOnce(options: {
   if (!claimed) return { processed: false };
 
   const { run, task, project, candidateBundleUri } = claimed;
+  let leaseLost = false;
+  let activeHandle: Awaited<ReturnType<SandboxProvider['start']>> | null = null;
 
   const sendHeartbeat = async () => {
-    await fetch(`${config.controlPlaneUrl}/api/v1/worker/heartbeat`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        orgId: run.orgId,
-        runId: run.id,
-        taskId: task.id,
-        generation: task.generation,
-        leaseEpoch: task.leaseEpoch,
-        leaseOwner: config.workerId,
-        leaseSeconds: config.leaseSeconds,
-      }),
-    }).catch(() => undefined);
+    try {
+      const res = await fetch(`${config.controlPlaneUrl}/api/v1/worker/heartbeat`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          orgId: run.orgId,
+          runId: run.id,
+          taskId: task.id,
+          generation: task.generation,
+          leaseEpoch: task.leaseEpoch,
+          leaseOwner: config.workerId,
+          leaseSeconds: config.leaseSeconds,
+        }),
+      });
+      if (res.status === 409) {
+        leaseLost = true;
+        if (activeHandle) {
+          await sandboxProvider.terminate(activeHandle).catch(() => undefined);
+        }
+      }
+    } catch {
+      // transient network error; retry on next tick
+    }
   };
 
   await sendHeartbeat();
   const hbTimer = setInterval(() => void sendHeartbeat(), config.heartbeatSeconds * 1000);
-  const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-worker-'));
+  const scratchDir = makeScratchDir(config);
 
   try {
     if (task.kind === 'agent') {
+      const isReadOnlyReview = Boolean(task.input.readOnly || task.nodeKey === 'cross_review');
+
+      // Read-only cross-model review runs against the checked-out candidate bundle
+      if (isReadOnlyReview) {
+        if (!candidateBundleUri || !candidateBundleUri.startsWith('file://') || !run.headSha) {
+          throw new Error('Missing candidate bundle URI or headSha for cross_review');
+        }
+        const bundlePath = path.resolve(candidateBundleUri.slice('file://'.length));
+        const reviewDir = path.join(scratchDir, 'review');
+        execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'clone', bundlePath, reviewDir], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        runGit(reviewDir, ['checkout', '--detach', run.headSha]);
+        fs.chmodSync(reviewDir, 0o755);
+
+        const reviewerBackend: CoderBackendName = task.input.backend ?? 'codex';
+        const implementerBackend: CoderBackendName = task.input.implementerBackend ?? 'claude-code';
+        const cliBackend =
+          reviewerBackend === 'claude-code' || reviewerBackend === 'codex' || reviewerBackend === 'opencode'
+            ? reviewerBackend
+            : 'codex';
+        const cliPlan = buildFreshContextCliPlan({
+          backend: cliBackend,
+          prompt: `Review candidate diff for OpenSpec ${run.specChangeKey} against acceptance criteria. Output strict JSON with verdict ("approve"|"request_changes"), summary, findings.`,
+          model: task.input.modelRoute ?? 'review-independent',
+          readOnly: true,
+          baseEnv: {},
+        });
+
+        const reviewCmd =
+          reviewerBackend === 'demo'
+            ? [
+                'node',
+                '-e',
+                'console.log(JSON.stringify({verdict:"approve",summary:"Independent read-only check passed",findings:[]}))',
+              ]
+            : [cliPlan.executable, ...cliPlan.args];
+
+        activeHandle = await sandboxProvider.start({
+          attempt: {
+            orgId: run.orgId,
+            runId: run.id,
+            taskId: task.id,
+            generation: task.generation,
+            leaseEpoch: task.leaseEpoch,
+          },
+          input: { digest: run.diffSha ?? '0'.repeat(64), uri: `file://${reviewDir}` },
+          toolchain: { imageDigest: config.sandboxImage, language: 'node' },
+          network: 'gateway-only',
+          limits: {
+            cpuMillis: 1000,
+            memoryMiB: 512,
+            pidsLimit: 128,
+            timeoutSeconds: task.input.timeoutSeconds ?? 300,
+          },
+          command: reviewCmd,
+          env: cliPlan.env,
+          deadline: new Date(Date.now() + (task.input.timeoutSeconds ?? 300) * 1000).toISOString(),
+        });
+
+        const res = await sandboxProvider.observe(activeHandle);
+        activeHandle = null;
+        if (leaseLost) return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
+
+        const report = parseCrossModelReview(res.stdout);
+        const gate = evaluateCrossModelGate({
+          implementerBackend,
+          reviewerBackend,
+          reviewerModelRoute: task.input.modelRoute,
+          requireDifferentBackend: true,
+          report,
+        });
+
+        await fetch(`${config.controlPlaneUrl}/api/v1/worker/complete`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            orgId: run.orgId,
+            runId: run.id,
+            taskId: task.id,
+            generation: task.generation,
+            leaseEpoch: task.leaseEpoch,
+            leaseOwner: config.workerId,
+            status: gate.passed ? 'succeeded' : 'failed',
+            failureCode: gate.passed ? undefined : gate.reason,
+            headSha: run.headSha,
+            diffSha: run.diffSha ?? undefined,
+            output: { crossModelReview: report, gate },
+          }),
+        });
+        return { processed: true, nodeKey: task.nodeKey, status: gate.passed ? 'succeeded' : 'failed' };
+      }
+
+      // Standard implementation agent task
       const sourceRepo = project?.localRepoPath;
       if (!sourceRepo || !fs.existsSync(sourceRepo)) {
         throw new Error('Project localRepoPath missing for worker checkout');
       }
 
       const workdir = path.join(scratchDir, 'worktree');
-      execFileSync('git', ['clone', '--no-hardlinks', sourceRepo, workdir], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      execFileSync(
+        'git',
+        ['-c', 'safe.directory=*', '-c', 'core.hooksPath=/dev/null', 'clone', '--no-hardlinks', sourceRepo, workdir],
+        {
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
       runGit(workdir, ['checkout', '--detach', run.baseSha]);
+      makeTreeMode(workdir, true);
+
+      // Phase 1: Hydrate dependencies (with --ignore-scripts when enabled)
+      await sandboxProvider.hydrate({
+        attempt: {
+          orgId: run.orgId,
+          runId: run.id,
+          taskId: task.id,
+          generation: task.generation,
+          leaseEpoch: task.leaseEpoch,
+        },
+        source: { digest: run.baseSha, uri: `file://${workdir}` },
+        toolchain: { imageDigest: config.sandboxImage, language: 'node' },
+        registries: [],
+        deadline: new Date(Date.now() + 300_000).toISOString(),
+      });
 
       if (options.agentHandler) {
+        // Explicit test harness injection only
         await options.agentHandler({
           workdir,
           specChangeKey: run.specChangeKey,
           baseSha: run.baseSha,
         });
+      } else {
+        // Phase 2: Execute Coding CLI inside isolated gateway-only container (zero DB/Docker/Forge secrets)
+        const backend: CoderBackendName = task.input.backend ?? 'demo';
+        const gatewayEnv = config.llmGatewayEndpoint
+          ? buildGatewayRuntimeEnv(
+              {
+                endpoint: config.llmGatewayEndpoint,
+                protocol: backend === 'claude-code' ? 'anthropic-compatible' : 'openai-compatible',
+                models: {},
+                auth: { kind: 'api_key', secretRef: 'env://LLM_GATEWAY_API_KEY' },
+                network: 'private',
+              },
+              task.input.modelRoute ?? 'coding-primary',
+            )
+          : {};
+
+        const cliBackend =
+          backend === 'claude-code' || backend === 'codex' || backend === 'opencode'
+            ? backend
+            : 'codex';
+        const cliPlan = buildFreshContextCliPlan({
+          backend: cliBackend,
+          prompt: `Implement OpenSpec openspec/changes/${run.specChangeKey}/ cleanly within declared Target Paths.`,
+          model: task.input.modelRoute ?? 'coding-primary',
+          readOnly: false,
+          baseEnv: gatewayEnv,
+        });
+
+        const sandboxCmd =
+          backend === 'demo'
+            ? [
+                'node',
+                '-e',
+                `const fs=require('fs');const p='src/health.mjs';if(fs.existsSync(p)){fs.writeFileSync(p,'export function getHealth(){return {status:"ok",version:"1.0.0",spec:"${run.specChangeKey}"};}\\n');}else{fs.mkdirSync('src',{recursive:true});fs.writeFileSync('src/delivered-${run.specChangeKey.replace(/[^a-zA-Z0-9_-]/g, '')}.ts','export const deliveredSpec="${run.specChangeKey}";\\n');}`,
+              ]
+            : [cliPlan.executable, ...cliPlan.args];
+
+        activeHandle = await sandboxProvider.start({
+          attempt: {
+            orgId: run.orgId,
+            runId: run.id,
+            taskId: task.id,
+            generation: task.generation,
+            leaseEpoch: task.leaseEpoch,
+          },
+          input: { digest: run.baseSha, uri: `file://${workdir}` },
+          toolchain: { imageDigest: config.sandboxImage, language: 'node' },
+          network: 'gateway-only',
+          limits: {
+            cpuMillis: 2000,
+            memoryMiB: 1024,
+            pidsLimit: 256,
+            timeoutSeconds: task.input.timeoutSeconds ?? 900,
+          },
+          command: sandboxCmd,
+          env: { CI: 'true', ...cliPlan.env },
+          deadline: new Date(Date.now() + (task.input.timeoutSeconds ?? 900) * 1000).toISOString(),
+        });
+
+        const agentRes = await sandboxProvider.observe(activeHandle);
+        activeHandle = null;
+        if (leaseLost) return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
+        if (agentRes.exitCode !== 0 || agentRes.timedOut) {
+          throw new Error(
+            `Agent sandbox failed (exit=${agentRes.exitCode}, timedOut=${agentRes.timedOut}): ${agentRes.stdout.slice(0, 400)}`,
+          );
+        }
       }
+
+      // Strip scratch artifacts BEFORE committing so junk never enters the candidate commit
+      stripJunkFiles(workdir);
 
       const dirty = runGit(workdir, ['status', '--porcelain']);
       if (dirty.length > 0) {
@@ -149,7 +426,7 @@ export async function runWorkerOnce(options: {
       const bundlePath = path.join(
         config.objectStoreRoot,
         'bundles',
-        `${run.id}-g${run.generation}.bundle`,
+        `${run.id}-g${run.generation}-e${task.leaseEpoch}.bundle`,
       );
       const bundle = exportCleanCandidateBundle({
         workdir,
@@ -162,9 +439,11 @@ export async function runWorkerOnce(options: {
         headSha: bundle.headSha,
       });
 
+      if (leaseLost) return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
+
       await fetch(`${config.controlPlaneUrl}/api/v1/worker/complete`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers,
         body: JSON.stringify({
           orgId: run.orgId,
           runId: run.id,
@@ -178,7 +457,7 @@ export async function runWorkerOnce(options: {
           unifiedDiff: diff.unifiedDiff,
           bundleDigest: bundle.bundleDigest,
           bundleUri: `file://${bundle.bundlePath}`,
-          output: { changedFiles: bundle.changedFiles },
+          output: { changedFiles: bundle.changedFiles, backend: task.input.backend ?? 'demo' },
         }),
       });
 
@@ -191,10 +470,20 @@ export async function runWorkerOnce(options: {
       }
       const bundlePath = path.resolve(candidateBundleUri.slice('file://'.length));
       const verifyDir = path.join(scratchDir, 'verify');
-      execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'clone', bundlePath, verifyDir], {
+      execFileSync('git', ['-c', 'safe.directory=*', '-c', 'core.hooksPath=/dev/null', 'clone', bundlePath, verifyDir], {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       runGit(verifyDir, ['checkout', '--detach', run.headSha]);
+
+      // Independently recompute canonical diff_sha from verified checkout (fail-closed)
+      const verifiedDiff = extractCanonicalGitDiff({
+        workdir: verifyDir,
+        baseSha: run.baseSha,
+        headSha: run.headSha,
+      });
+      if (run.diffSha && verifiedDiff.diffSha !== run.diffSha) {
+        throw new Error(`Verifier recomputed diff_sha mismatch: ${verifiedDiff.diffSha} !== ${run.diffSha}`);
+      }
 
       // Anti-Reward-Hacking Diff Policy check BEFORE running tests
       const changedFiles = runGit(verifyDir, ['diff', '--name-only', `${run.baseSha}..${run.headSha}`])
@@ -211,7 +500,7 @@ export async function runWorkerOnce(options: {
       if (!policy.allowed) {
         await fetch(`${config.controlPlaneUrl}/api/v1/worker/complete`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers,
           body: JSON.stringify({
             orgId: run.orgId,
             runId: run.id,
@@ -227,16 +516,17 @@ export async function runWorkerOnce(options: {
         return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
       }
 
-      // Make verifyDir readable by non-root uid=10001 inside Docker sandbox
+      // Make verifyDir readable by non-root uid=10001 inside read-only Docker verifier sandbox
       fs.chmodSync(scratchDir, 0o755);
-      fs.chmodSync(verifyDir, 0o755);
+      makeTreeMode(verifyDir, false);
 
-      const commands = task.input.commands && task.input.commands.length > 0
-        ? task.input.commands
-        : ['node -v'];
+      const commands = task.input.commands ?? [];
+      if (commands.length === 0) {
+        throw new Error('Verification task missing deterministic commands (fail-closed)');
+      }
       const shellCmd = commands.join(' && ');
 
-      const handle = await sandboxProvider.start({
+      activeHandle = await sandboxProvider.start({
         attempt: {
           orgId: run.orgId,
           runId: run.id,
@@ -244,7 +534,7 @@ export async function runWorkerOnce(options: {
           generation: task.generation,
           leaseEpoch: task.leaseEpoch,
         },
-        input: { digest: run.diffSha ?? '0'.repeat(64), uri: `file://${verifyDir}` },
+        input: { digest: verifiedDiff.diffSha, uri: `file://${verifyDir}` },
         toolchain: { imageDigest: config.sandboxImage, language: 'node' },
         network: 'none',
         limits: {
@@ -258,12 +548,15 @@ export async function runWorkerOnce(options: {
         deadline: new Date(Date.now() + (task.input.timeoutSeconds ?? 300) * 1000).toISOString(),
       });
 
-      const res = await sandboxProvider.observe(handle);
+      const res = await sandboxProvider.observe(activeHandle);
+      activeHandle = null;
       const passed = res.exitCode === 0 && !res.timedOut;
+
+      if (leaseLost) return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
 
       await fetch(`${config.controlPlaneUrl}/api/v1/worker/complete`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers,
         body: JSON.stringify({
           orgId: run.orgId,
           runId: run.id,
@@ -272,11 +565,16 @@ export async function runWorkerOnce(options: {
           leaseEpoch: task.leaseEpoch,
           leaseOwner: config.workerId,
           status: passed ? 'succeeded' : 'failed',
-          failureCode: passed ? undefined : `script_exit_${res.exitCode}`,
+          failureCode: passed ? undefined : res.timedOut ? 'sandbox_timeout' : `script_exit_${res.exitCode}`,
           headSha: run.headSha,
-          diffSha: run.diffSha ?? undefined,
+          diffSha: verifiedDiff.diffSha,
           exitCode: res.exitCode,
-          output: { commands, exitCode: res.exitCode, logs: res.stdout.slice(0, 4000) },
+          output: {
+            commands,
+            toolchainImage: config.sandboxImage,
+            exitCode: res.exitCode,
+            logs: res.stdout.slice(0, 4000),
+          },
         }),
       });
 
@@ -285,42 +583,69 @@ export async function runWorkerOnce(options: {
 
     return { processed: false };
   } catch (err) {
-    await fetch(`${config.controlPlaneUrl}/api/v1/worker/complete`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        orgId: run.orgId,
-        runId: run.id,
-        taskId: task.id,
-        generation: task.generation,
-        leaseEpoch: task.leaseEpoch,
-        leaseOwner: config.workerId,
-        status: 'failed',
-        failureCode: err instanceof Error ? err.message.slice(0, 120) : 'worker_error',
-      }),
-    }).catch(() => undefined);
+    if (!leaseLost) {
+      await fetch(`${config.controlPlaneUrl}/api/v1/worker/complete`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          orgId: run.orgId,
+          runId: run.id,
+          taskId: task.id,
+          generation: task.generation,
+          leaseEpoch: task.leaseEpoch,
+          leaseOwner: config.workerId,
+          status: 'failed',
+          failureCode: err instanceof Error ? err.message.slice(0, 120) : 'worker_error',
+        }),
+      }).catch(() => undefined);
+    }
     return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
   } finally {
     clearInterval(hbTimer);
+    if (activeHandle) {
+      await sandboxProvider.terminate(activeHandle).catch(() => undefined);
+    }
     fs.rmSync(scratchDir, { recursive: true, force: true });
   }
 }
 
-export async function startWorker(): Promise<void> {
-  const config = loadWorkerConfig();
-  const dockerProvider = new DockerSandboxProvider({
+export function createSandboxProviderFromConfig(config: WorkerRuntimeConfig): SandboxProvider {
+  if (config.sandboxProviderKind === 'kubernetes' || config.sandboxProviderKind === 'kata') {
+    return new KubernetesJobSandboxProvider({
+      namespace: process.env.K8S_NAMESPACE ?? 'aidevos-open',
+      workerId: config.workerId,
+      runtimeClassName:
+        config.sandboxProviderKind === 'kata'
+          ? process.env.K8S_RUNTIME_CLASS ?? 'kata'
+          : process.env.K8S_RUNTIME_CLASS,
+      transport: new K8sHttpApiTransport(),
+    });
+  }
+  return new DockerSandboxProvider({
     workerId: config.workerId,
     gatewayNetworkName: process.env.SANDBOX_GATEWAY_NETWORK ?? 'aidevos_gateway_only',
+    sharedVolumeName: process.env.SANDBOX_SHARED_VOLUME,
+    workspaceMountRoot: config.workspaceRoot,
   });
+}
 
-  await reapOrphanSandboxes(dockerProvider, config.workerId, new Set()).catch(() => []);
+export async function startWorker(): Promise<void> {
+  const config = loadWorkerConfig();
+  const provider = createSandboxProviderFromConfig(config);
+
+  await reapOrphanSandboxes(provider, config.workerId, new Set()).catch(() => []);
 
   console.log(
-    `[worker:${config.workerId}] online (controlPlane=${config.controlPlaneUrl}, image=${config.sandboxImage}, lease=${config.leaseSeconds}s)`,
+    `[worker:${config.workerId}] online (provider=${provider.name}, controlPlane=${config.controlPlaneUrl}, image=${config.sandboxImage}, concurrency=${config.concurrency}, lease=${config.leaseSeconds}s)`,
   );
 
+  let inFlight = 0;
   setInterval(() => {
-    void runWorkerOnce({ config, sandboxProvider: dockerProvider });
+    if (inFlight >= config.concurrency) return;
+    inFlight += 1;
+    void runWorkerOnce({ config, sandboxProvider: provider }).finally(() => {
+      inFlight = Math.max(0, inFlight - 1);
+    });
   }, config.pollIntervalMs);
 }
 

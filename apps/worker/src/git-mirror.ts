@@ -14,7 +14,7 @@ export interface CandidateBundleArtifact {
 const TEMP_JUNK_PATHS = ['.aidevos', 'TASK.md', '.aidevos-open'];
 
 function runGit(cwd: string, args: string[]): string {
-  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+  return execFileSync('git', ['-c', 'safe.directory=*', '-c', 'core.hooksPath=/dev/null', ...args], {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],

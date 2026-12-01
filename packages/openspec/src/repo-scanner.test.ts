@@ -9,7 +9,7 @@ import {
 } from './repo-scanner.js';
 
 describe('@aidevos-open/openspec repo-native scanner', () => {
-  it('dogfoods aidevos-open repository itself and discovers all 9 Wave 1+2+3 OpenSpecs ready', () => {
+  it('dogfoods aidevos-open repository itself and discovers all Wave 1-4 OpenSpecs (001-013) ready', () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const repoRoot = path.resolve(here, '../../..');
     const result = scanOpenSpecChangesFromDir(repoRoot);
@@ -26,6 +26,10 @@ describe('@aidevos-open/openspec repo-native scanner', () => {
       '007-enterprise-oidc-rls-and-llm-gateway',
       '008-multi-pr-merge-train-and-auto-rebase',
       '009-k8s-job-kata-scale-and-fault-injection-gates',
+      '010-durable-pg-control-plane-and-worker-auth',
+      '011-git-pinned-sync-and-sandboxed-coder-verifier',
+      '012-fail-closed-evidence-and-idempotent-publish',
+      '013-compose-quickstart-ci-and-self-dogfood',
     ]);
 
     for (const change of result.discovered) {

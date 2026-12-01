@@ -91,7 +91,11 @@ export function pushCandidateBundleExact(input: {
   username?: string;
   token?: string;
 }): void {
-  if (!input.bundleUri.startsWith('file://')) return;
+  if (!input.bundleUri.startsWith('file://')) {
+    throw new Error(
+      `Unsupported candidate bundle URI scheme (fail-closed): ${input.bundleUri}. Only file:// bundles are supported by local git push.`,
+    );
+  }
   const bundlePath = path.resolve(input.bundleUri.slice('file://'.length));
   if (!fs.existsSync(bundlePath)) {
     throw new Error(`Candidate git bundle not found at ${bundlePath}`);
@@ -99,10 +103,14 @@ export function pushCandidateBundleExact(input: {
 
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-push-bundle-'));
   try {
-    execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'clone', '--bare', bundlePath, scratch], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    execFileSync(
+      'git',
+      ['-c', 'safe.directory=*', '-c', 'core.hooksPath=/dev/null', 'clone', '--bare', bundlePath, scratch],
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
     const unpackedHead = execFileSync('git', ['-C', scratch, 'rev-parse', 'HEAD'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],

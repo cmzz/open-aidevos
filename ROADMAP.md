@@ -61,13 +61,33 @@ Every feature on this roadmap is explicitly traceable either to **battle-tested 
 
 ---
 
-### 2.5 Honest Remaining Production Hardening Backlog (Next Real-World Step)
+### 2.5 Next-Iteration Plan (Phases A–C / OpenSpecs `010`–`018`)
 
-Before deploying to large enterprise production clusters, complete these concrete runtime wiring items:
-1. **Full PostgreSQL State Convergence**: Migrate `DagSchedulerEngine` and `TrustedEvidenceAndPublisher` runtime state in `apps/control-plane` from in-memory maps onto `PgOrchestrationRepository` so Control Plane restarts preserve active runs/tasks/evidence across replicas.
-2. **Live Containerized Coding CLI + Hydration**: Execute real `hydrate()` (`npm ci --ignore-scripts` against corporate mirrors) and real `claude-code`/`codex`/`opencode` CLI processes inside `gateway-only` Docker/K8s sandboxes.
-3. **Live External Forge Proof**: Run an end-to-end PR/MR against a real remote GitHub Enterprise and Self-Managed GitLab repository (plus full automated Gitea token seeding in `deploy/compose/bootstrap.mjs`).
-4. **Enterprise Ecosystem Connectors**: Add built-in Kubernetes REST `K8sTransport` (in-cluster ServiceAccount), AWS KMS / Vault Transit `KmsSignerDelegate`, Jira/Issue→OpenSpec PR compiler, OpenTelemetry metrics exporter, and Slack/Feishu/WeCom approval webhooks.
+> **Verification Calibration Policy**: Starting with Phase A (`010`+), a change is ONLY marked **Done (Verified)** after passing live runtime E2E gates (real PostgreSQL 16 under `NOBYPASSRLS`, real containers/sandboxes, and real Git/Forge verification).
+
+#### Phase A (Wave 4) — Trust-Chain Hardening, 10-Min Compose & Self-Dogfood PR
+
+| Order | OpenSpec Change ID | Status | Key Outcome & Verification |
+| :---: | :--- | :--- | :--- |
+| 10 | [`010-durable-pg-control-plane-and-worker-auth`](openspec/changes/010-durable-pg-control-plane-and-worker-auth/proposal.md) | **Live E2E Proven** | `ControlPlaneOrchestrator` full PostgreSQL 16 state cutover (mid-run Control-Plane restart recovery proven live in `pnpm verify:e2e-live`), `0002_runtime_hardening.sql` (`FORCE RLS`, `prs_one_active` fix excluding `stale`, spec metadata, `resolve_project_by_forge_repo`), fail-closed `WORKER_AUTH_TOKEN`, system-task isolation, background lease reaper. |
+| 11 | [`011-git-pinned-sync-and-sandboxed-coder-verifier`](openspec/changes/011-git-pinned-sync-and-sandboxed-coder-verifier/proposal.md) | **Implemented + Live Docker Proven** | `git archive <source_sha>` pinned spec scanning, `DefaultSecretResolver` + `ALLOWED_FORGE_INSTANCES`, webhook delivery dedupe, real Phase-1 `hydrate()` (`--ignore-scripts`), sandboxed `gateway-only` agent CLI execution, shared Docker volume, `:ro` offline verifier recomputing canonical `diff_sha` with enforced deadline timeouts & `409` lease-loss kill. |
+| 12 | [`012-fail-closed-evidence-and-idempotent-publish`](openspec/changes/012-fail-closed-evidence-and-idempotent-publish/proposal.md) | **Implemented + Live E2E Proven** | Strict `(org_id, run_id, generation, head_sha, diff_sha)` verification & real template/policy/toolchain digests, `FileSystemObjectStore` + `S3CompatibleObjectStore` (SigV4), durable PG `pull_requests` + `/reconcile-publish`, fail-closed `pushCandidateBundleExact`, idempotent Gitea/GitHub/GitLab upserts. |
+| 13 | [`013-compose-quickstart-ci-and-self-dogfood`](openspec/changes/013-compose-quickstart-ci-and-self-dogfood/proposal.md) | **Live Compose Gitea PR Proven (52.4s)** | Multi-stage `control-plane.Dockerfile` / `worker.Dockerfile`, upgraded `node.Dockerfile` (`pnpm` + optional CLI), zero-touch `deploy/compose/bootstrap.mjs` (DB migrate + `NOBYPASSRLS` role + Gitea admin/PAT token/repo + `first-change` push), `.github/workflows/ci.yml`, structured JSON logging & `/metrics`. **Proven live via `pnpm verify:compose-e2e`: cold-start Time-to-First-PR = 52.4s (< 600s) with real Gitea PR #1 + exact-SHA `success` Check!** |
+
+#### Phase B (Wave 5) — Enterprise Pilot (≥ 30 PRs), Fleet Console v2 & 15-Concurrency Wave 2 Gate
+
+| Order | OpenSpec Change ID | Status | Key Outcome & Verification |
+| :---: | :--- | :--- | :--- |
+| 14 | `014-enterprise-oidc-gateway-and-fleet-console-v2` | **Implemented (Ready for Enterprise Pilot)** | Dynamic `OIDC_JWKS_URI` (`kid` rotation) + `GET /api/v1/auth/me`, `CODEOWNERS` + segregation of duties, Run controls (`cancel`/`retry`/`rebase`/SSE `/events`), Fleet Console v2 (project switcher, register modal, lint diagnostics, pre-dispatch wave preview, exception-first triage lanes, line-colored diff, verifier logs, attestation badge, OIDC token input). |
+| 15 | `015-enforced-batch-waves-merge-train-and-lifecycle` | **Implemented (Verified via API Tests)** | Enforced Wave Barrier in `POST /api/v1/batches`, GitHub GraphQL `enqueuePullRequest`, `review_merged` webhook marking PR `merged` + archive path + releasing Wave `N+1`, bounded `generation + 1` rebase marking prior PR `stale`. |
+| 16 | `016-issue-to-openspec-cross-model-review-and-wave2-pilot` | **Implemented (Ready for Wave 2 Pilot)** | Read-only `cross_review` execution + `POST /api/v1/review/evaluate` (model-family independence + blocker gate), `compileIssueToOpenSpecDraft` (`POST /api/v1/specs/compile-issue`), and `pnpm cli` (`lint`/`sync`/`dispatch`/`watch`/`compile-issue`). *(Next: live 15+ concurrent team pilot metrics)* |
+
+#### Phase C (Wave 6) — Kubernetes/Kata Scale-Out, KMS & 100-Concurrency Certification (v1.0)
+
+| Order | OpenSpec Change ID | Status | Key Outcome & Verification |
+| :---: | :--- | :--- | :--- |
+| 17 | `017-live-k8s-kata-kms-and-production-helm` | **Implemented (Ready for Cluster Soak)** | `K8sHttpApiTransport` + `emptyDir` `:ro` verifier mounts wired into worker `SANDBOX_PROVIDER=kubernetes|kata`, `createVaultTransitSigner` wired into `ATTESTATION_MODE=kms`, complete Helm chart (`Service`, `ServiceAccount`/`Role`/`RoleBinding`, dual `NetworkPolicy`, `PDB`, `HOST=0.0.0.0`, CA ConfigMap mounts). |
+| 18 | `018-distributed-fault-certification-and-v1-release` | **Live 5-Gate Multi-Instance Proven (Team Rollout Next)** | **All 5 live multi-instance fault-injection gates proven via `pnpm verify:fault-gates-live`** (2 Control Planes + PG16 `NOBYPASSRLS` `FORCE RLS` + DB-clock lease expiry & reaper + post-PR disconnect `/reconcile-publish` + `stale`/g2 rebase + real Docker `--network=none` `:ro` write-block probe). Remaining external gate for `v1.0.0`: 100-concurrency K8s/Kata cluster soak & ≥ 300 merged PRs across ≥ 3 teams. |
 
 ---
 
