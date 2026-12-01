@@ -197,6 +197,7 @@ export interface ForgeEvent {
   reviewId?: string;
   headSha?: string;
   targetRef?: string;
+  changedPaths?: string[];
 }
 
 export interface GitForgeAdapter {

@@ -90,4 +90,44 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
 
     expect(registry.listKinds()).toEqual(['github', 'ghe', 'gitlab', 'gitea']);
   });
+
+  it('normalizes push webhooks with changedPaths across GitHub and GitLab for repo-native spec sync', async () => {
+    const gh = new GitHubForgeAdapter('github', async () => 'tok');
+    const ghPush = JSON.stringify({
+      ref: 'refs/heads/main',
+      after: 'c'.repeat(40),
+      repository: { full_name: 'cmzz/open-aidevos', html_url: 'https://github.com/cmzz/open-aidevos' },
+      commits: [{ added: ['openspec/changes/001-repo-native-openspec-sync/proposal.md'] }],
+    });
+    const ghSig = `sha256=${crypto.createHmac('sha256', 's1').update(ghPush).digest('hex')}`;
+    const ghEvent = await gh.verifyAndNormalizeWebhook({
+      headers: { 'x-hub-signature-256': ghSig },
+      rawBody: ghPush,
+      secret: 's1',
+    });
+    expect(ghEvent).toMatchObject({
+      type: 'push',
+      headSha: 'c'.repeat(40),
+      changedPaths: ['openspec/changes/001-repo-native-openspec-sync/proposal.md'],
+    });
+
+    const gl = new GitLabForgeAdapter(async () => 'tok');
+    const glPush = JSON.stringify({
+      object_kind: 'push',
+      ref: 'refs/heads/main',
+      after: 'd'.repeat(40),
+      project: { path_with_namespace: 'team/repo', web_url: 'https://gitlab.corp.internal/team/repo' },
+      commits: [{ modified: ['openspec/changes/002-task/tasks.md'] }],
+    });
+    const glEvent = await gl.verifyAndNormalizeWebhook({
+      headers: { 'x-gitlab-token': 's2' },
+      rawBody: glPush,
+      secret: 's2',
+    });
+    expect(glEvent).toMatchObject({
+      type: 'push',
+      headSha: 'd'.repeat(40),
+      changedPaths: ['openspec/changes/002-task/tasks.md'],
+    });
+  });
 });

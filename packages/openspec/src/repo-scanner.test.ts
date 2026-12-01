@@ -1,0 +1,73 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import {
+  scanOpenSpecChangesFromDir,
+  writeContentAddressedSpecBundle,
+} from './repo-scanner.js';
+
+describe('@aidevos-open/openspec repo-native scanner', () => {
+  it('dogfoods aidevos-open repository itself and discovers all 5 Wave 1 OpenSpecs ready', () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const repoRoot = path.resolve(here, '../../..');
+    const result = scanOpenSpecChangesFromDir(repoRoot);
+
+    expect(result.hasInRepoWorkflowPolicy).toBe(true);
+    expect(result.rejected).toEqual([]);
+    expect(result.discovered.map((d) => d.changeKey)).toEqual([
+      '001-repo-native-openspec-sync',
+      '002-pg-dag-scheduler-and-lease-fencing',
+      '003-two-phase-docker-sandbox-and-worker',
+      '004-sha-bound-attestation-and-multi-forge-publish',
+      '005-fleet-console-live-wiring-and-compose-e2e',
+    ]);
+
+    for (const change of result.discovered) {
+      expect(change.lint.ready).toBe(true);
+      expect(change.bundleSha).toMatch(/^[0-9a-f]{64}$/);
+      expect(change.spec.targetPaths.length).toBeGreaterThan(0);
+      expect(change.spec.acceptanceCriteria.length).toBeGreaterThan(0);
+      expect(change.spec.verificationCommands.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('ignores archive/, rejects symlinks fail-closed, and writes content-addressed bundles', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-openspec-scan-'));
+    try {
+      const validDir = path.join(tmpRoot, 'openspec', 'changes', 'valid-change');
+      const archivedDir = path.join(tmpRoot, 'openspec', 'changes', 'archive', 'old-change');
+      const evilDir = path.join(tmpRoot, 'openspec', 'changes', 'symlink-change');
+      const outsideSecret = path.join(tmpRoot, 'outside-secret.txt');
+
+      fs.mkdirSync(validDir, { recursive: true });
+      fs.mkdirSync(archivedDir, { recursive: true });
+      fs.mkdirSync(evilDir, { recursive: true });
+
+      fs.writeFileSync(outsideSecret, 'SECRET_DATA', 'utf8');
+      fs.writeFileSync(
+        path.join(validDir, 'proposal.md'),
+        '# Proposal: Valid\n\n## Target Paths\n- `src/a.ts`\n\n## Acceptance Criteria\n- Returns 200\n\n## Verification Commands\n- `pnpm test`\n',
+      );
+      fs.writeFileSync(path.join(archivedDir, 'proposal.md'), '# Archived\n');
+      fs.writeFileSync(path.join(evilDir, 'proposal.md'), '# Evil\n');
+      fs.symlinkSync(outsideSecret, path.join(evilDir, 'leak.md'));
+
+      const scan = scanOpenSpecChangesFromDir(tmpRoot);
+      expect(scan.discovered.map((d) => d.changeKey)).toEqual(['valid-change']);
+      expect(scan.rejected).toHaveLength(1);
+      expect(scan.rejected[0]).toMatchObject({
+        changeKey: 'symlink-change',
+        code: 'SYMLINK_ESCAPE_FORBIDDEN',
+      });
+
+      const storeDir = path.join(tmpRoot, 'objects');
+      const stored = writeContentAddressedSpecBundle(storeDir, scan.discovered[0]!, 'a'.repeat(40));
+      expect(stored.bundleSha).toBe(scan.discovered[0]!.bundleSha);
+      expect(fs.existsSync(stored.bundleUri.replace(/^file:\/\//, ''))).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

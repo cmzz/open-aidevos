@@ -246,6 +246,9 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
     }
     const payload = JSON.parse(raw.rawBody) as {
       action?: string;
+      ref?: string;
+      after?: string;
+      commits?: Array<{ added?: string[]; modified?: string[]; removed?: string[] }>;
       repository?: { full_name?: string; html_url?: string };
       pull_request?: {
         number?: number;
@@ -255,11 +258,25 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
       };
     };
     const pr = payload.pull_request;
+    const isPush = !pr && typeof payload.ref === 'string' && typeof payload.after === 'string';
     let type: ForgeEvent['type'] = 'unknown';
+    let changedPaths: string[] | undefined;
+
     if (pr) {
       if (payload.action === 'closed' && pr.merged) type = 'review_merged';
       else if (payload.action === 'closed') type = 'review_closed';
       else type = 'review_updated';
+    } else if (isPush) {
+      type = 'push';
+      changedPaths = [
+        ...new Set(
+          (payload.commits ?? []).flatMap((c) => [
+            ...(c.added ?? []),
+            ...(c.modified ?? []),
+            ...(c.removed ?? []),
+          ]),
+        ),
+      ].sort();
     }
     return {
       deliveryId: raw.headers['x-github-delivery'] ?? crypto.randomUUID(),
@@ -268,8 +285,9 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
       repoId: payload.repository?.full_name ?? '',
       type,
       reviewId: pr?.number ? String(pr.number) : undefined,
-      headSha: pr?.head?.sha,
-      targetRef: pr?.base?.ref ? `refs/heads/${pr.base.ref}` : undefined,
+      headSha: pr?.head?.sha ?? (isPush ? payload.after : undefined),
+      targetRef: pr?.base?.ref ? `refs/heads/${pr.base.ref}` : isPush ? payload.ref : undefined,
+      changedPaths,
     };
   }
 }
@@ -460,6 +478,9 @@ export class GitLabForgeAdapter implements GitForgeAdapter {
     }
     const payload = JSON.parse(raw.rawBody) as {
       object_kind?: string;
+      ref?: string;
+      after?: string;
+      commits?: Array<{ added?: string[]; modified?: string[]; removed?: string[] }>;
       project?: { path_with_namespace?: string; web_url?: string };
       object_attributes?: {
         iid?: number;
@@ -471,10 +492,23 @@ export class GitLabForgeAdapter implements GitForgeAdapter {
     };
     const attrs = payload.object_attributes;
     let type: ForgeEvent['type'] = 'unknown';
+    let changedPaths: string[] | undefined;
+
     if (payload.object_kind === 'merge_request' && attrs) {
       if (attrs.action === 'merge' || attrs.state === 'merged') type = 'review_merged';
       else if (attrs.action === 'close' || attrs.state === 'closed') type = 'review_closed';
       else type = 'review_updated';
+    } else if (payload.object_kind === 'push') {
+      type = 'push';
+      changedPaths = [
+        ...new Set(
+          (payload.commits ?? []).flatMap((c) => [
+            ...(c.added ?? []),
+            ...(c.modified ?? []),
+            ...(c.removed ?? []),
+          ]),
+        ),
+      ].sort();
     }
     return {
       deliveryId: raw.headers['x-gitlab-event-uuid'] ?? crypto.randomUUID(),
@@ -483,8 +517,13 @@ export class GitLabForgeAdapter implements GitForgeAdapter {
       repoId: payload.project?.path_with_namespace ?? '',
       type,
       reviewId: attrs?.iid ? String(attrs.iid) : undefined,
-      headSha: attrs?.last_commit?.id,
-      targetRef: attrs?.target_branch ? `refs/heads/${attrs.target_branch}` : undefined,
+      headSha: attrs?.last_commit?.id ?? (type === 'push' ? payload.after : undefined),
+      targetRef: attrs?.target_branch
+        ? `refs/heads/${attrs.target_branch}`
+        : type === 'push'
+          ? payload.ref
+          : undefined,
+      changedPaths,
     };
   }
 }
@@ -619,19 +658,35 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
     }
     const payload = JSON.parse(raw.rawBody) as {
       action?: string;
+      ref?: string;
+      after?: string;
+      commits?: Array<{ added?: string[]; modified?: string[]; removed?: string[] }>;
       repository?: { full_name?: string };
       pull_request?: { number?: number; merged?: boolean; head?: { sha?: string }; base?: { ref?: string } };
     };
     const pr = payload.pull_request;
+    const isPush = !pr && typeof payload.ref === 'string' && typeof payload.after === 'string';
+    const changedPaths = isPush
+      ? [
+          ...new Set(
+            (payload.commits ?? []).flatMap((c) => [
+              ...(c.added ?? []),
+              ...(c.modified ?? []),
+              ...(c.removed ?? []),
+            ]),
+          ),
+        ].sort()
+      : undefined;
     return {
       deliveryId: raw.headers['x-gitea-delivery'] ?? crypto.randomUUID(),
       forgeKind: 'gitea',
       instance: '127.0.0.1:3000',
       repoId: payload.repository?.full_name ?? '',
-      type: pr?.merged ? 'review_merged' : pr ? 'review_updated' : 'unknown',
+      type: pr?.merged ? 'review_merged' : pr ? 'review_updated' : isPush ? 'push' : 'unknown',
       reviewId: pr?.number ? String(pr.number) : undefined,
-      headSha: pr?.head?.sha,
-      targetRef: pr?.base?.ref ? `refs/heads/${pr.base.ref}` : undefined,
+      headSha: pr?.head?.sha ?? (isPush ? payload.after : undefined),
+      targetRef: pr?.base?.ref ? `refs/heads/${pr.base.ref}` : isPush ? payload.ref : undefined,
+      changedPaths,
     };
   }
 }

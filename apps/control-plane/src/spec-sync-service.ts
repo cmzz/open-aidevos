@@ -1,0 +1,242 @@
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import type { ForgeKind, SpecState } from '@aidevos-open/contracts';
+import {
+  scanOpenSpecChangesFromDir,
+  writeContentAddressedSpecBundle,
+  type RejectedOpenSpecChange,
+  type SpecLintReport,
+} from '@aidevos-open/openspec';
+
+export interface ProjectRecord {
+  orgId: string;
+  id: string;
+  forgeKind: ForgeKind;
+  forgeInstance: string;
+  forgeRepoId: string;
+  defaultBranch: string;
+  forgeSecretRef: string;
+  localRepoPath?: string;
+}
+
+export interface StoredSpecRevision {
+  orgId: string;
+  projectId: string;
+  id: string;
+  changeKey: string;
+  revision: number;
+  state: SpecState;
+  sourceSha: string;
+  bundleSha: string;
+  bundleUri: string;
+  title: string;
+  targetPaths: string[];
+  lint: SpecLintReport;
+  createdAt: string;
+}
+
+export interface SpecSyncSummary {
+  projectId: string;
+  sourceSha: string;
+  created: StoredSpecRevision[];
+  unchanged: StoredSpecRevision[];
+  rejected: RejectedOpenSpecChange[];
+  hasInRepoWorkflowPolicy: boolean;
+}
+
+export interface SpecStore {
+  createProject(project: ProjectRecord): Promise<ProjectRecord>;
+  listProjects(orgId: string): Promise<ProjectRecord[]>;
+  getProject(orgId: string, projectId: string): Promise<ProjectRecord | null>;
+  findProjectByForgeRepo(
+    forgeKind: ForgeKind,
+    forgeInstance: string,
+    forgeRepoId: string,
+  ): Promise<ProjectRecord | null>;
+  getLatestSpecRevision(
+    orgId: string,
+    projectId: string,
+    changeKey: string,
+  ): Promise<StoredSpecRevision | null>;
+  insertSpecRevision(spec: StoredSpecRevision): Promise<StoredSpecRevision>;
+  listSpecRevisions(
+    orgId: string,
+    projectId: string,
+    options?: { latestOnly?: boolean },
+  ): Promise<StoredSpecRevision[]>;
+}
+
+export class InMemorySpecStore implements SpecStore {
+  private readonly projects = new Map<string, ProjectRecord>();
+  private readonly specs: StoredSpecRevision[] = [];
+
+  async createProject(project: ProjectRecord): Promise<ProjectRecord> {
+    this.projects.set(`${project.orgId}:${project.id}`, project);
+    return project;
+  }
+
+  async listProjects(orgId: string): Promise<ProjectRecord[]> {
+    return [...this.projects.values()].filter((p) => p.orgId === orgId);
+  }
+
+  async getProject(orgId: string, projectId: string): Promise<ProjectRecord | null> {
+    return this.projects.get(`${orgId}:${projectId}`) ?? null;
+  }
+
+  async findProjectByForgeRepo(
+    forgeKind: ForgeKind,
+    forgeInstance: string,
+    forgeRepoId: string,
+  ): Promise<ProjectRecord | null> {
+    for (const p of this.projects.values()) {
+      if (
+        p.forgeKind === forgeKind &&
+        p.forgeInstance === forgeInstance &&
+        p.forgeRepoId === forgeRepoId
+      ) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  async getLatestSpecRevision(
+    orgId: string,
+    projectId: string,
+    changeKey: string,
+  ): Promise<StoredSpecRevision | null> {
+    const matches = this.specs
+      .filter((s) => s.orgId === orgId && s.projectId === projectId && s.changeKey === changeKey)
+      .sort((a, b) => b.revision - a.revision);
+    return matches[0] ?? null;
+  }
+
+  async insertSpecRevision(spec: StoredSpecRevision): Promise<StoredSpecRevision> {
+    this.specs.push(spec);
+    return spec;
+  }
+
+  async listSpecRevisions(
+    orgId: string,
+    projectId: string,
+    options: { latestOnly?: boolean } = {},
+  ): Promise<StoredSpecRevision[]> {
+    const filtered = this.specs.filter((s) => s.orgId === orgId && s.projectId === projectId);
+    if (!options.latestOnly) {
+      return [...filtered].sort((a, b) =>
+        a.changeKey === b.changeKey
+          ? b.revision - a.revision
+          : a.changeKey.localeCompare(b.changeKey),
+      );
+    }
+    const latestMap = new Map<string, StoredSpecRevision>();
+    for (const rev of filtered) {
+      const prev = latestMap.get(rev.changeKey);
+      if (!prev || rev.revision > prev.revision) {
+        latestMap.set(rev.changeKey, rev);
+      }
+    }
+    return [...latestMap.values()].sort((a, b) => a.changeKey.localeCompare(b.changeKey));
+  }
+}
+
+export function resolveGitHeadSha(repoRoot: string): string {
+  try {
+    const out = execFileSync('git', ['-C', repoRoot, 'rev-parse', 'HEAD'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(out)) {
+      return out;
+    }
+  } catch {
+    // Non-git fixture dir falls back to caller-provided sourceSha or deterministic digest
+  }
+  return crypto.createHash('sha1').update(path.resolve(repoRoot)).digest('hex');
+}
+
+export class SpecSyncService {
+  private readonly store: SpecStore;
+  private readonly objectStoreRoot: string;
+
+  constructor(store: SpecStore, objectStoreRoot: string) {
+    this.store = store;
+    this.objectStoreRoot = objectStoreRoot;
+  }
+
+  getStore(): SpecStore {
+    return this.store;
+  }
+
+  async syncProjectSpecs(input: {
+    orgId: string;
+    projectId: string;
+    repoRootOverride?: string;
+    sourceShaOverride?: string;
+  }): Promise<SpecSyncSummary> {
+    const project = await this.store.getProject(input.orgId, input.projectId);
+    if (!project) {
+      throw new Error(`Project "${input.projectId}" not found in org "${input.orgId}"`);
+    }
+
+    const repoRoot = input.repoRootOverride ?? project.localRepoPath;
+    if (!repoRoot) {
+      throw new Error(
+        `Project "${project.id}" has no localRepoPath configured; provide mirror checkout path to sync OpenSpecs.`,
+      );
+    }
+
+    const sourceSha = input.sourceShaOverride ?? resolveGitHeadSha(repoRoot);
+    const scan = scanOpenSpecChangesFromDir(repoRoot);
+    const created: StoredSpecRevision[] = [];
+    const unchanged: StoredSpecRevision[] = [];
+
+    for (const change of scan.discovered) {
+      const latest = await this.store.getLatestSpecRevision(
+        input.orgId,
+        project.id,
+        change.changeKey,
+      );
+
+      if (latest && latest.bundleSha === change.bundleSha) {
+        unchanged.push(latest);
+        continue;
+      }
+
+      const storedBundle = writeContentAddressedSpecBundle(
+        this.objectStoreRoot,
+        change,
+        sourceSha,
+      );
+
+      const nextRevision: StoredSpecRevision = {
+        orgId: input.orgId,
+        projectId: project.id,
+        id: crypto.randomUUID(),
+        changeKey: change.changeKey,
+        revision: (latest?.revision ?? 0) + 1,
+        state: change.lint.ready ? 'frozen' : 'draft',
+        sourceSha,
+        bundleSha: storedBundle.bundleSha,
+        bundleUri: storedBundle.bundleUri,
+        title: change.spec.title,
+        targetPaths: change.spec.targetPaths,
+        lint: change.lint,
+        createdAt: new Date().toISOString(),
+      };
+
+      await this.store.insertSpecRevision(nextRevision);
+      created.push(nextRevision);
+    }
+
+    return {
+      projectId: project.id,
+      sourceSha,
+      created,
+      unchanged,
+      rejected: scan.rejected,
+      hasInRepoWorkflowPolicy: scan.hasInRepoWorkflowPolicy,
+    };
+  }
+}

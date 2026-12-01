@@ -202,3 +202,6 @@ export function validateAndCompileWorkflow(raw: unknown): CompiledWorkflowGraph 
     edges: definition.edges,
   };
 }
+
+export * from './repo-scanner.js';
+

@@ -31,7 +31,7 @@ Every feature on this roadmap is explicitly traceable either to **battle-tested 
 
 | Order | OpenSpec Change ID | Status | Key Outcome & Exit Gate |
 | :---: | :--- | :--- | :--- |
-| 1 | [`001-repo-native-openspec-sync`](openspec/changes/001-repo-native-openspec-sync/proposal.md) | **Ready (Authored)** | Scan & sync `openspec/changes/*` from source Git repos at exact `source_sha`; zero manual upload forms; webhook + manual refresh. |
+| 1 | [`001-repo-native-openspec-sync`](openspec/changes/001-repo-native-openspec-sync/proposal.md) | **Done (Verified)** | Scan & sync `openspec/changes/*` from source Git repos at exact `source_sha`; zero manual upload forms; webhook + manual refresh. |
 | 2 | [`002-pg-dag-scheduler-and-lease-fencing`](openspec/changes/002-pg-dag-scheduler-and-lease-fencing/proposal.md) | **Ready (Authored)** | Real 12-table Postgres state machine, `FOR UPDATE SKIP LOCKED` fair org scheduling, 60s/15s lease fencing (`generation + lease_epoch + owner`), bounded `failure_loop`. |
 | 3 | [`003-two-phase-docker-sandbox-and-worker`](openspec/changes/003-two-phase-docker-sandbox-and-worker/proposal.md) | **Ready (Authored)** | Real Docker Engine `hydrate` (`--ignore-scripts`) → `agent` (`gateway-only`, zero secrets) → `verifier` (`--network=none`, immutable test-dir guard) + orphan reaper. |
 | 4 | [`004-sha-bound-attestation-and-multi-forge-publish`](openspec/changes/004-sha-bound-attestation-and-multi-forge-publish/proposal.md) | **Ready (Authored)** | Canonical binary `diff_sha`, HMAC keyring attestation, fail-closed release gate, real `pushExact` + `upsertReview` + exact-SHA checks on GitHub, GHE, GitLab, Gitea. |
