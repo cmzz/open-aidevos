@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   badgeClassForIntakePhase,
+  extractDecomposedChangeKeys,
   extractInvestigationSummary,
+  extractSpecRevisionGeneration,
   formatIntakePhaseLabel,
+  formatIssueSourceBadge,
   formatRunKindBadge,
 } from './issue-pipeline';
 import {
@@ -69,7 +72,10 @@ interface IssueIntake {
   reservedChangeKey: string;
   profile: string;
   phase: string;
+  sourceKind?: string;
+  clarificationsLeft: number;
   autoImplRequested: boolean;
+  metadata: Record<string, unknown>;
 }
 
 interface EvidenceRecord {
@@ -621,6 +627,15 @@ export function App(): React.ReactElement {
 
   const activeSpecs = specs.filter((spec) => spec.state !== 'archived');
   const archivedSpecs = specs.filter((spec) => spec.state === 'archived');
+  const frozenSpecIdsByChangeKey = useMemo(
+    () =>
+      new Map(
+        specs
+          .filter((spec) => spec.state === 'frozen')
+          .map((spec) => [spec.changeKey, `spec-${spec.changeKey}`]),
+      ),
+    [specs],
+  );
   const investigationSummary = useMemo(
     () => evidenceView ? extractInvestigationSummary(evidenceView.evidence) : null,
     [evidenceView],
@@ -868,7 +883,7 @@ export function App(): React.ReactElement {
           {intakeTab === 'openspecs' && (
             <div className="grid">
               {(showArchived ? specs : activeSpecs).map((spec) => (
-                <div className="card" key={spec.id}>
+                <div className="card openspec-card" id={`spec-${spec.changeKey}`} key={spec.id}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
                     <strong>{spec.changeKey}</strong>
                     <span className={`badge ${spec.state === 'frozen' ? 'ok' : 'warn'}`}>
@@ -939,6 +954,9 @@ export function App(): React.ReactElement {
                 ) : (
                   issueIntakes.map((intake) => {
                     const issueActionPrefix = `${activeProjectId}:${intake.issueNumber}`;
+                    const decomposedChangeKeys = extractDecomposedChangeKeys(intake.metadata);
+                    const specRevisionGeneration = extractSpecRevisionGeneration(intake.metadata);
+                    const sourceBadge = formatIssueSourceBadge(intake.sourceKind);
                     return (
                       <article
                         className="issue-intake-row"
@@ -951,10 +969,21 @@ export function App(): React.ReactElement {
                           </div>
                           <div className="issue-intake-meta">
                             <code>{intake.reservedChangeKey}</code>
+                            <span className={`badge issue-source ${sourceBadge.toLowerCase()}`}>
+                              {sourceBadge}
+                            </span>
                             <span className="badge intake-profile">{intake.profile.toUpperCase()}</span>
                             <span className={badgeClassForIntakePhase(intake.phase)}>
                               {formatIntakePhaseLabel(intake.phase)}
                             </span>
+                            {intake.phase === 'awaiting_clarification' && (
+                              <span className="badge clarification-left">
+                                Clarifications left: {intake.clarificationsLeft}
+                              </span>
+                            )}
+                            {specRevisionGeneration !== null && (
+                              <span className="badge spec-revision">Spec PR g{specRevisionGeneration}</span>
+                            )}
                             {intake.autoImplRequested && <span className="badge auto-impl">AUTO_IMPL</span>}
                             {intake.issueUrl && (
                               <a href={intake.issueUrl} target="_blank" rel="noreferrer">
@@ -962,6 +991,47 @@ export function App(): React.ReactElement {
                               </a>
                             )}
                           </div>
+                          {decomposedChangeKeys.length > 0 && (
+                            <div className="issue-lineage" aria-label="Decomposed child OpenSpecs">
+                              <span className="issue-lineage-label">1 -&gt; N</span>
+                              <div className="issue-lineage-chips">
+                                {decomposedChangeKeys.map((changeKey) => {
+                                  const frozenSpecId = frozenSpecIdsByChangeKey.get(changeKey);
+                                  if (!frozenSpecId) {
+                                    return (
+                                      <span
+                                        className="issue-lineage-chip"
+                                        key={changeKey}
+                                        title={`No frozen OpenSpec matches ${changeKey}`}
+                                      >
+                                        {changeKey}
+                                      </span>
+                                    );
+                                  }
+
+                                  return (
+                                    <button
+                                      className="issue-lineage-chip linked"
+                                      key={changeKey}
+                                      type="button"
+                                      title={`View frozen OpenSpec ${changeKey}`}
+                                      onClick={() => {
+                                        setIntakeTab('openspecs');
+                                        setShowArchived(false);
+                                        window.requestAnimationFrame(() => {
+                                          document
+                                            .getElementById(frozenSpecId)
+                                            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                        });
+                                      }}
+                                    >
+                                      {changeKey}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                         </div>
                         <div className="issue-intake-actions">
                           <button

@@ -309,6 +309,88 @@ textarea.input {
   color: #93c5fd;
 }
 
+.badge.issue-source.forge {
+  color: #93c5fd;
+  border-color: rgba(59, 130, 246, 0.55);
+}
+
+.badge.issue-source.jira {
+  color: #c4b5fd;
+  border-color: rgba(167, 139, 250, 0.55);
+}
+
+.badge.issue-source.linear {
+  color: #67e8f9;
+  border-color: rgba(34, 211, 238, 0.55);
+}
+
+.badge.clarification-left {
+  color: var(--warn);
+  border-color: rgba(245, 158, 11, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+
+.badge.spec-revision {
+  color: var(--ok);
+  border-color: rgba(34, 197, 94, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+
+.issue-lineage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.issue-lineage-label {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 600;
+}
+
+.issue-lineage-chips {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.issue-lineage-chip {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #080a0d;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+button.issue-lineage-chip {
+  cursor: pointer;
+}
+
+.issue-lineage-chip.linked {
+  border-color: rgba(34, 197, 94, 0.55);
+  color: var(--ok);
+}
+
+.issue-lineage-chip.linked:hover,
+.issue-lineage-chip.linked:focus-visible {
+  border-color: var(--ok);
+  background: rgba(34, 197, 94, 0.08);
+}
+
+.openspec-card {
+  scroll-margin-top: 88px;
+}
+
 .badge.intake-profile {
   color: #93c5fd;
   border-color: rgba(59, 130, 246, 0.55);
