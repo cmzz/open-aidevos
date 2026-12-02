@@ -223,18 +223,20 @@ function installFetch(
   claimed: ClaimedPayload,
 ): {
   completions: Array<Record<string, unknown>>;
+  completionBodies: string[];
   logStages: string[];
 } {
   const completions: Array<Record<string, unknown>> = [];
+  const completionBodies: string[] = [];
   const logStages: string[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const url = String(input);
-      const body =
-        typeof init?.body === 'string'
-          ? (JSON.parse(init.body) as Record<string, unknown>)
-          : {};
+      const serializedBody = typeof init?.body === 'string' ? init.body : '';
+      const body = serializedBody
+        ? (JSON.parse(serializedBody) as Record<string, unknown>)
+        : {};
       if (url.endsWith('/worker/claim')) {
         return {
           ok: true,
@@ -244,6 +246,7 @@ function installFetch(
       }
       if (url.endsWith('/worker/complete')) {
         completions.push(body);
+        completionBodies.push(serializedBody);
       }
       if (url.endsWith('/worker/logs')) {
         logStages.push(String(body.stage));
@@ -255,7 +258,7 @@ function installFetch(
       };
     }),
   );
-  return { completions, logStages };
+  return { completions, completionBodies, logStages };
 }
 
 function createSimpleRepository(): { root: string; baseSha: string } {
@@ -931,7 +934,7 @@ describe('issue role worker execution', () => {
       candidateBundleUri: `file://${bundlePath}`,
       previousFailureFeedback: [],
     };
-    const { completions } = installFetch(claimed);
+    const { completions, completionBodies } = installFetch(claimed);
 
     const result = await runWorkerOnce({
       config: workerConfig(root),
@@ -960,6 +963,24 @@ describe('issue role worker execution', () => {
         },
       },
     });
+    const output = completions[0]?.output as Record<string, unknown>;
+    const lintSpec = output.lintSpec as Record<string, unknown>;
+    const logs = String(output.logs);
+    expect(lintSpec).toEqual({
+      passed: true,
+      exitCode: 0,
+      gates: output.gates,
+      violations: output.violations,
+    });
+    expect(JSON.parse(logs)).toEqual(lintSpec);
+    for (const serializedPayload of [
+      JSON.stringify(lintSpec),
+      logs,
+      completionBodies[0]!,
+    ]) {
+      expect(serializedPayload).not.toContain('\0');
+      expect(serializedPayload).not.toContain('\\u0000');
+    }
   });
 });
 

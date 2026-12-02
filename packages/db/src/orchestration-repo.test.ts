@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   collectDownstreamTaskIds,
   PgOrchestrationRepository,
+  serializePgJsonb,
   type TaskEdgeConnection,
 } from './orchestration-repo.js';
 
@@ -103,6 +104,32 @@ function createTaskRow(): Record<string, unknown> {
     max_attempts: 3,
   };
 }
+
+describe('serializePgJsonb', () => {
+  it('strips NUL characters recursively from strings, arrays, and keys', () => {
+    const serialized = serializePgJsonb({
+      [`outer\0Key`]: {
+        [`nested\0Key`]: [
+          `array\0Value`,
+          { [`deep\0Key`]: `deep\0Value` },
+        ],
+      },
+      preserved: 'value',
+    });
+
+    expect(serialized).not.toContain('\0');
+    expect(serialized).not.toContain('\\u0000');
+    expect(JSON.parse(serialized)).toEqual({
+      outerKey: {
+        nestedKey: [
+          'arrayValue',
+          { deepKey: 'deepValue' },
+        ],
+      },
+      preserved: 'value',
+    });
+  });
+});
 
 describe('collectDownstreamTaskIds', () => {
   it('walks only success-edge descendants from the loop target', () => {
