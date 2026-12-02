@@ -275,7 +275,7 @@ afterEach(() => {
 });
 
 describe('parseTriageReportOutput', () => {
-  it('parses strict JSON and fenced JSON Triage Reports', () => {
+  it('parses raw JSON and fenced JSON Triage Reports', () => {
     const report = {
       baseSha: 'abc123',
       classification: 'bug',
@@ -289,7 +289,81 @@ describe('parseTriageReportOutput', () => {
     expect(parseTriageReportOutput(JSON.stringify(report), 'abc123')).toEqual(report);
   });
 
+  it('extracts a TriageReport from realistic codex exec stdout', () => {
+    const report = {
+      baseSha: 'abc123',
+      classification: 'bug',
+      confidence: 'HIGH',
+      summary: 'The parser drops quoted values.',
+      citations: [{ path: 'src/parser.ts', line: 17 }],
+      clarifyingQuestions: [],
+    };
+    const stdout = [
+      'OpenAI Codex v0.172.0',
+      'codex exec --sandbox read-only',
+      '--- echoed prompt ---',
+      'Return a TriageReport in a fenced JSON block.',
+      '--- assistant ---',
+      'The evidence supports a bounded parser bug.',
+      '```json',
+      JSON.stringify(report),
+      '```',
+      'tokens used 1234',
+    ].join('\n');
+
+    expect(parseTriageReportOutput(stdout, 'abc123')).toEqual(report);
+  });
+
+  it('extracts an unfenced balanced JSON object while ignoring braces in strings', () => {
+    const report = {
+      baseSha: 'abc123',
+      classification: 'docs',
+      confidence: 'MEDIUM',
+      summary: 'CLI banner contains "}"; parser must not split the object.',
+      citations: ['docs/parser.md:12'],
+      clarifyingQuestions: ['Which output format should be documented?'],
+    };
+    const stdout = [
+      'claude v2.0 tool trace',
+      'codex { banner metadata }',
+      `assistant result ${JSON.stringify(report)} tokens used 987`,
+    ].join('\n');
+
+    expect(parseTriageReportOutput(stdout, 'abc123')).toEqual(report);
+  });
+
+  it('selects the last valid TriageReport from multiple fenced blocks', () => {
+    const firstReport = {
+      baseSha: 'abc123',
+      classification: 'question',
+      confidence: 'LOW',
+      summary: 'Earlier example report.',
+    };
+    const finalReport = {
+      baseSha: 'abc123',
+      classification: 'bug',
+      confidence: 'HIGH',
+      summary: 'Final evidence-grounded report.',
+      citations: ['src/parser.ts:17'],
+      clarifyingQuestions: [],
+    };
+    const stdout = [
+      'example from the prompt:',
+      '```json',
+      JSON.stringify(firstReport),
+      '```',
+      'assistant final response:',
+      '```json',
+      JSON.stringify(finalReport),
+      '```',
+      'opencode footer',
+    ].join('\n');
+
+    expect(parseTriageReportOutput(stdout)).toEqual(finalReport);
+  });
+
   it('fails closed on malformed, incomplete, or wrong-base output', () => {
+    expect(() => parseTriageReportOutput('')).toThrow(/output is empty/);
     expect(() => parseTriageReportOutput('not json')).toThrow(/not valid JSON/);
     expect(() => parseTriageReportOutput('{"classification":"bug"}')).toThrow(/baseSha/);
     expect(() =>
@@ -301,6 +375,15 @@ describe('parseTriageReportOutput', () => {
         }),
       ),
     ).toThrow(/classification/);
+    expect(() =>
+      parseTriageReportOutput(
+        JSON.stringify({
+          baseSha: 'abc123',
+          classification: 'bug',
+          confidence: 'MAYBE',
+        }),
+      ),
+    ).toThrow(/confidence/);
     expect(() =>
       parseTriageReportOutput(
         JSON.stringify({
