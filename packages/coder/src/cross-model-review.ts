@@ -9,40 +9,256 @@ export interface ReviewFinding {
   scopeCreep?: boolean;
 }
 
+export interface CrossModelCriterionVerdict {
+  criterion: string;
+  status: 'pass' | 'fail';
+  evidence?: string;
+}
+
+export interface AntiLazinessChecks {
+  testsAddedOrUpdated?: boolean;
+  failOpenRisksFound?: boolean;
+  invariantsPreserved?: boolean;
+}
+
 export interface CrossModelReviewReport {
   verdict: 'approve' | 'request_changes';
   summary: string;
   findings: ReviewFinding[];
+  criteriaVerdicts?: CrossModelCriterionVerdict[];
+  antiLazinessChecks?: AntiLazinessChecks;
 }
 
-export function parseCrossModelReview(rawOutput: string): CrossModelReviewReport {
-  const fenced = rawOutput.match(/```json\s*([\s\S]*?)```/i);
-  const candidate = fenced?.[1] ?? rawOutput.trim();
-  const parsed = JSON.parse(candidate) as Partial<CrossModelReviewReport>;
+export type CrossModelGateResult =
+  | { passed: true }
+  | { passed: false; reason: string; blockerCount: number };
 
-  if (parsed.verdict !== 'approve' && parsed.verdict !== 'request_changes') {
-    throw new Error('Cross-model review output missing valid verdict ("approve" | "request_changes")');
-  }
-  const findings = Array.isArray(parsed.findings) ? parsed.findings : [];
+interface JsonCandidate {
+  source: 'direct' | 'fenced' | 'balanced';
+  offset: number;
+  text: string;
+}
+
+function normalizeReviewFinding(value: unknown): ReviewFinding | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const finding = value as Record<string, unknown>;
   return {
-    verdict: parsed.verdict,
-    summary: typeof parsed.summary === 'string' ? parsed.summary : '',
-    findings: findings.map((f) => ({
-      severity: f.severity === 'blocker' || f.severity === 'warning' ? f.severity : 'nit',
-      file: String(f.file ?? 'unknown'),
-      message: String(f.message ?? ''),
-      scopeCreep: Boolean(f.scopeCreep),
-    })),
+    severity:
+      finding.severity === 'blocker' || finding.severity === 'warning'
+        ? finding.severity
+        : 'nit',
+    file: String(finding.file ?? 'unknown'),
+    message: String(finding.message ?? ''),
+    scopeCreep: Boolean(finding.scopeCreep),
   };
 }
 
+function normalizeCriterionVerdict(value: unknown): CrossModelCriterionVerdict | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const verdict = value as Record<string, unknown>;
+  if (typeof verdict.criterion !== 'string' || verdict.criterion.trim() === '') return null;
+  if (verdict.status !== 'pass' && verdict.status !== 'fail') return null;
+  if (verdict.evidence !== undefined && typeof verdict.evidence !== 'string') return null;
+
+  return {
+    criterion: verdict.criterion.trim(),
+    status: verdict.status,
+    ...(verdict.evidence !== undefined ? { evidence: verdict.evidence } : {}),
+  };
+}
+
+function normalizeAntiLazinessChecks(value: unknown): AntiLazinessChecks | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const checks = value as Record<string, unknown>;
+  const normalized: AntiLazinessChecks = {};
+
+  for (const key of ['testsAddedOrUpdated', 'failOpenRisksFound', 'invariantsPreserved'] as const) {
+    const check = checks[key];
+    if (check === undefined) continue;
+    if (typeof check !== 'boolean') return null;
+    normalized[key] = check;
+  }
+
+  return normalized;
+}
+
+function normalizeCrossModelReview(value: unknown): CrossModelReviewReport | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const parsed = value as Record<string, unknown>;
+
+  if (parsed.verdict !== 'approve' && parsed.verdict !== 'request_changes') return null;
+  if (typeof parsed.summary !== 'string' || !Array.isArray(parsed.findings)) return null;
+
+  const findings: ReviewFinding[] = [];
+  for (const finding of parsed.findings) {
+    const normalizedFinding = normalizeReviewFinding(finding);
+    if (!normalizedFinding) return null;
+    findings.push(normalizedFinding);
+  }
+
+  let criteriaVerdicts: CrossModelCriterionVerdict[] | undefined;
+  if (parsed.criteriaVerdicts !== undefined) {
+    if (!Array.isArray(parsed.criteriaVerdicts)) return null;
+    criteriaVerdicts = [];
+    for (const criterionVerdict of parsed.criteriaVerdicts) {
+      const normalizedCriterionVerdict = normalizeCriterionVerdict(criterionVerdict);
+      if (!normalizedCriterionVerdict) return null;
+      criteriaVerdicts.push(normalizedCriterionVerdict);
+    }
+  }
+
+  let antiLazinessChecks: AntiLazinessChecks | undefined;
+  if (parsed.antiLazinessChecks !== undefined) {
+    const normalizedChecks = normalizeAntiLazinessChecks(parsed.antiLazinessChecks);
+    if (!normalizedChecks) return null;
+    antiLazinessChecks = normalizedChecks;
+  }
+
+  return {
+    verdict: parsed.verdict,
+    summary: parsed.summary,
+    findings,
+    ...(criteriaVerdicts !== undefined ? { criteriaVerdicts } : {}),
+    ...(antiLazinessChecks !== undefined ? { antiLazinessChecks } : {}),
+  };
+}
+
+function extractFencedJsonCandidates(rawOutput: string): JsonCandidate[] {
+  const candidates: JsonCandidate[] = [];
+  const fencedPattern = /```(json)?[ \t]*\r?\n?([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = fencedPattern.exec(rawOutput)) !== null) {
+    candidates.push({
+      source: 'fenced',
+      offset: match.index,
+      text: match[2]?.trim() ?? '',
+    });
+  }
+
+  return candidates.reverse();
+}
+
+function extractBalancedJsonCandidates(rawOutput: string): JsonCandidate[] {
+  const candidates: JsonCandidate[] = [];
+  const starts: number[] = [];
+  let inString = false;
+  let escaped = false;
+
+  for (let index = 0; index < rawOutput.length; index += 1) {
+    const character = rawOutput[index];
+    if (character === undefined) continue;
+
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (character === '\\') {
+        escaped = true;
+      } else if (character === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (character === '"') {
+      inString = true;
+    } else if (character === '{') {
+      starts.push(index);
+    } else if (character === '}' && starts.length > 0) {
+      const start = starts.pop();
+      if (start !== undefined) {
+        candidates.push({
+          source: 'balanced',
+          offset: start,
+          text: rawOutput.slice(start, index + 1),
+        });
+      }
+    }
+  }
+
+  return candidates.reverse();
+}
+
+function collectJsonCandidates(rawOutput: string): JsonCandidate[] {
+  const candidates: JsonCandidate[] = [
+    ...extractFencedJsonCandidates(rawOutput),
+    ...extractBalancedJsonCandidates(rawOutput),
+  ];
+  const trimmed = rawOutput.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    candidates.push({
+      source: 'direct',
+      offset: rawOutput.indexOf(trimmed),
+      text: trimmed,
+    });
+  }
+
+  return candidates.sort((left, right) => {
+    if (right.offset !== left.offset) return right.offset - left.offset;
+    const sourcePriority: Record<JsonCandidate['source'], number> = {
+      direct: 0,
+      fenced: 1,
+      balanced: 2,
+    };
+    return sourcePriority[left.source] - sourcePriority[right.source];
+  });
+}
+
+export function parseCrossModelReview(rawOutput: string): CrossModelReviewReport {
+  for (const candidate of collectJsonCandidates(rawOutput)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(candidate.text);
+    } catch {
+      continue;
+    }
+
+    const report = normalizeCrossModelReview(parsed);
+    if (report) return report;
+  }
+
+  throw new Error(
+    'Unable to extract a valid CrossModelReviewReport from model output; expected strict JSON with verdict, summary, and findings',
+  );
+}
+
 export function inferModelFamily(backend: CoderBackendName, modelRoute?: string): string {
-  const hint = `${backend}:${modelRoute ?? ''}`.toLowerCase();
-  if (hint.includes('claude') || hint.includes('anthropic')) return 'anthropic';
-  if (hint.includes('codex') || hint.includes('openai') || hint.includes('gpt')) return 'openai';
-  if (hint.includes('gemini') || hint.includes('google')) return 'google';
-  if (hint.includes('deepseek')) return 'deepseek';
-  if (hint.includes('qwen')) return 'qwen';
+  const routeTokens = new Set(
+    (modelRoute ?? '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean),
+  );
+  const modelFamilies: Array<{ family: string; aliases: string[] }> = [
+    { family: 'mimo', aliases: ['mimo', 'xiaomi'] },
+    { family: 'glm', aliases: ['glm', 'zhipu'] },
+    { family: 'llama', aliases: ['llama', 'meta'] },
+    { family: 'mistral', aliases: ['mistral', 'mixtral'] },
+    { family: 'anthropic', aliases: ['claude', 'anthropic'] },
+    { family: 'openai', aliases: ['gpt', 'o1', 'o3', 'o4', 'openai'] },
+    { family: 'google', aliases: ['gemini', 'google'] },
+    { family: 'deepseek', aliases: ['deepseek'] },
+    { family: 'qwen', aliases: ['qwen'] },
+  ];
+
+  for (const modelFamily of modelFamilies) {
+    const matchesRoute = modelFamily.aliases.some((alias) => {
+      if (routeTokens.has(alias)) return true;
+      return (
+        alias.length >= 3 &&
+        alias !== 'meta' &&
+        [...routeTokens].some((token) => token.startsWith(alias))
+      );
+    });
+    if (matchesRoute) return modelFamily.family;
+  }
+
+  const backendFamilies: Partial<Record<CoderBackendName, string>> = {
+    'claude-code': 'anthropic',
+    codex: 'openai',
+  };
+  const backendFamily = backendFamilies[backend];
+  if (backendFamily) return backendFamily;
   return backend;
 }
 
@@ -51,11 +267,17 @@ export function evaluateCrossModelGate(input: {
   reviewerBackend: CoderBackendName;
   implementerModelRoute?: string;
   reviewerModelRoute?: string;
-  requireDifferentBackend: boolean;
+  requireDifferentBackend?: boolean;
+  requireHeterogeneousModel?: boolean;
   report: CrossModelReviewReport;
-}): { passed: true } | { passed: false; reason: string; blockerCount: number } {
-  if (input.requireDifferentBackend) {
-    if (input.implementerBackend === input.reviewerBackend) {
+}): CrossModelGateResult {
+  const requiresIndependentReviewer =
+    input.requireHeterogeneousModel === true || input.requireDifferentBackend === true;
+  if (requiresIndependentReviewer) {
+    const hasBothModelRoutes = Boolean(
+      input.implementerModelRoute?.trim() && input.reviewerModelRoute?.trim(),
+    );
+    if (input.implementerBackend === input.reviewerBackend && !hasBothModelRoutes) {
       return {
         passed: false,
         reason: `self_review_forbidden:${input.reviewerBackend}`,
@@ -72,6 +294,28 @@ export function evaluateCrossModelGate(input: {
       };
     }
   }
+
+  const failedCriteria =
+    input.report.criteriaVerdicts?.filter((criterion) => criterion.status === 'fail') ?? [];
+  if (failedCriteria.length > 0) {
+    return {
+      passed: false,
+      reason: 'acceptance_criteria_failed',
+      blockerCount: failedCriteria.length,
+    };
+  }
+
+  if (
+    input.report.antiLazinessChecks?.failOpenRisksFound === true ||
+    input.report.antiLazinessChecks?.invariantsPreserved === false
+  ) {
+    return {
+      passed: false,
+      reason: 'fail_open_risk_detected',
+      blockerCount: 1,
+    };
+  }
+
   const blockers = input.report.findings.filter((f) => f.severity === 'blocker');
   if (blockers.length > 0 || input.report.verdict === 'request_changes') {
     return {
