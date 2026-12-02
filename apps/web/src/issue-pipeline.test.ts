@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   badgeClassForIntakePhase,
+  extractDecomposedChangeKeys,
   extractInvestigationSummary,
+  extractSpecRevisionGeneration,
   formatIntakePhaseLabel,
+  formatIssueSourceBadge,
   formatRunKindBadge,
   type EvidenceItem,
 } from './issue-pipeline';
@@ -57,6 +60,73 @@ describe('formatRunKindBadge', () => {
     expect(formatRunKindBadge('')).toBe('IMPL');
     expect(formatRunKindBadge()).toBe('IMPL');
     expect(formatRunKindBadge('unknown')).toBe('IMPL');
+  });
+});
+
+describe('formatIssueSourceBadge', () => {
+  it.each([
+    ['forge_issue', 'FORGE'],
+    ['forge', 'FORGE'],
+    ['jira', 'JIRA'],
+    ['linear', 'LINEAR'],
+  ])('maps canonical source kind %s', (sourceKind, expected) => {
+    expect(formatIssueSourceBadge(sourceKind)).toBe(expected);
+  });
+
+  it('normalizes case, whitespace, and separators', () => {
+    expect(formatIssueSourceBadge(' FORGE_ISSUE ')).toBe('FORGE');
+    expect(formatIssueSourceBadge('JIRA')).toBe('JIRA');
+    expect(formatIssueSourceBadge('  Linear  ')).toBe('LINEAR');
+    expect(formatIssueSourceBadge('jira-tracker')).toBe('FORGE');
+  });
+
+  it('defaults missing or unknown source kinds to FORGE', () => {
+    expect(formatIssueSourceBadge()).toBe('FORGE');
+    expect(formatIssueSourceBadge('')).toBe('FORGE');
+    expect(formatIssueSourceBadge('unknown')).toBe('FORGE');
+  });
+});
+
+describe('extractDecomposedChangeKeys', () => {
+  it('returns unique non-empty change keys in source order', () => {
+    expect(
+      extractDecomposedChangeKeys({
+        decomposedChangeKeys: [' issue-a ', 'issue-b', 'issue-a', '', '   ', 'issue-c', 'issue-b'],
+      }),
+    ).toEqual(['issue-a', 'issue-b', 'issue-c']);
+  });
+
+  it('returns an empty list for missing or malformed metadata', () => {
+    expect(extractDecomposedChangeKeys()).toEqual([]);
+    expect(extractDecomposedChangeKeys({})).toEqual([]);
+    expect(extractDecomposedChangeKeys({ decomposedChangeKeys: 'issue-a' })).toEqual([]);
+    expect(extractDecomposedChangeKeys({ decomposedChangeKeys: ['issue-a', 3, null, {}] })).toEqual([
+      'issue-a',
+    ]);
+  });
+
+  it('does not mutate the metadata array', () => {
+    const changeKeys = [' issue-a ', 'issue-a'];
+    extractDecomposedChangeKeys({ decomposedChangeKeys: changeKeys });
+    expect(changeKeys).toEqual([' issue-a ', 'issue-a']);
+  });
+});
+
+describe('extractSpecRevisionGeneration', () => {
+  it('prefers nextGeneration and falls back to specGeneration', () => {
+    expect(extractSpecRevisionGeneration({ nextGeneration: 3, specGeneration: 2 })).toBe(3);
+    expect(extractSpecRevisionGeneration({ specGeneration: 2 })).toBe(2);
+    expect(extractSpecRevisionGeneration({ nextGeneration: 0, specGeneration: 4 })).toBe(0);
+  });
+
+  it('returns null for missing or invalid generation values', () => {
+    expect(extractSpecRevisionGeneration()).toBeNull();
+    expect(extractSpecRevisionGeneration({})).toBeNull();
+    expect(extractSpecRevisionGeneration({ nextGeneration: '3', specGeneration: 2 })).toBe(2);
+    expect(
+      extractSpecRevisionGeneration({ nextGeneration: Number.NaN, specGeneration: -1 }),
+    ).toBeNull();
+    expect(extractSpecRevisionGeneration({ nextGeneration: 1.5, specGeneration: null })).toBeNull();
   });
 });
 

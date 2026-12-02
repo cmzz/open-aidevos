@@ -61,6 +61,13 @@ export function formatRunKindBadge(runKind?: string): 'SPEC' | 'IMPL' {
   return normalizedRunKind === 'spec' || normalizedRunKind === 'spec_authoring' ? 'SPEC' : 'IMPL';
 }
 
+export function formatIssueSourceBadge(sourceKind?: string): 'FORGE' | 'JIRA' | 'LINEAR' {
+  const normalizedSourceKind = sourceKind?.trim().toLowerCase().replace(/[\s_-]+/g, '_');
+  if (normalizedSourceKind === 'jira') return 'JIRA';
+  if (normalizedSourceKind === 'linear') return 'LINEAR';
+  return 'FORGE';
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -142,6 +149,24 @@ function normalizeList(value: unknown, normalizeItem: (item: unknown) => string 
     }
   }
   return normalized;
+}
+
+export function extractDecomposedChangeKeys(metadata?: Record<string, unknown>): string[] {
+  const changeKeys = metadata?.decomposedChangeKeys;
+  if (!Array.isArray(changeKeys)) return [];
+  return normalizeList(changeKeys, readNonEmptyString);
+}
+
+function normalizeSpecRevisionGeneration(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) return null;
+  return value;
+}
+
+export function extractSpecRevisionGeneration(metadata?: Record<string, unknown>): number | null {
+  return (
+    normalizeSpecRevisionGeneration(metadata?.nextGeneration) ??
+    normalizeSpecRevisionGeneration(metadata?.specGeneration)
+  );
 }
 
 export function extractInvestigationSummary(evidence: readonly EvidenceItem[]): InvestigationSummary | null {
