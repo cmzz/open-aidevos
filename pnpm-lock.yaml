@@ -141,6 +141,15 @@ importers:
         specifier: workspace:*
         version: link:../contracts
 
+  packages/issue-intake:
+    dependencies:
+      '@aidevos-open/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@aidevos-open/openspec':
+        specifier: workspace:*
+        version: link:../openspec
+
   packages/llm-gateway:
     dependencies:
       '@aidevos-open/contracts':
