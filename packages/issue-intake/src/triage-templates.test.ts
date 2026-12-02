@@ -25,6 +25,15 @@ const repositoryRoot = path.resolve(currentDir, '../../..');
 const workflowDir = path.join(repositoryRoot, 'templates/workflows');
 const baseSha = 'a'.repeat(40);
 
+function workflowNodeBlock(workflowYaml: string, nodeKey: string): string {
+  const nodeMarker = `  - key: ${nodeKey}\n`;
+  const nodeStart = workflowYaml.indexOf(nodeMarker);
+  const nodeEnd = workflowYaml.indexOf('\n  - ', nodeStart + nodeMarker.length);
+
+  expect(nodeStart).toBeGreaterThanOrEqual(0);
+  return workflowYaml.slice(nodeStart, nodeEnd === -1 ? undefined : nodeEnd);
+}
+
 function report(overrides: Partial<TriageReport> = {}): TriageReport {
   return {
     issueNumber: '42',
@@ -161,6 +170,13 @@ describe('issue triage workflow templates', () => {
       expect(
         template.nodes.find((node) => node.key === 'investigate')?.readOnly,
       ).toBe(true);
+      for (const nodeKey of ['investigate', 'author_spec', 'verify_spec']) {
+        expect(
+          template.nodes.find((node) => node.key === nodeKey),
+        ).toMatchObject({
+          skipHydrate: true,
+        });
+      }
       expect(
         template.nodes.find((node) => node.key === 'verify_spec'),
       ).toMatchObject({
@@ -190,11 +206,15 @@ describe('issue triage workflow templates', () => {
     expect(fs.readFileSync(featureYaml, 'utf8')).toContain(
       'slug: issue-triage-to-spec-feature',
     );
-    expect(fs.readFileSync(bugYaml, 'utf8')).toContain(
-      'skipHydrate: true',
-    );
-    expect(fs.readFileSync(featureYaml, 'utf8')).toContain(
-      'skipHydrate: true',
-    );
+    for (const workflowPath of [bugYaml, featureYaml]) {
+      const workflowYaml = fs.readFileSync(workflowPath, 'utf8');
+
+      for (const nodeKey of ['investigate', 'author_spec', 'verify_spec']) {
+        expect(workflowNodeBlock(workflowYaml, nodeKey)).toContain(
+          'skipHydrate: true',
+        );
+      }
+      expect(workflowYaml.match(/skipHydrate: true/g)).toHaveLength(3);
+    }
   });
 });

@@ -22,6 +22,7 @@ const bugTemplate: SopTemplateDefinition = {
       modelRoute: 'triage-primary',
       network: 'gateway-only',
       readOnly: true,
+      skipHydrate: true,
       timeoutSeconds: 600,
     },
     {
@@ -38,6 +39,7 @@ const bugTemplate: SopTemplateDefinition = {
       allowedWriteGlobs: [
         'openspec/changes/**',
       ],
+      skipHydrate: true,
       timeoutSeconds: 900,
     },
     {

@@ -49,12 +49,14 @@ class FakeSandboxProvider implements SandboxProvider {
   constructor(
     private readonly options: {
       result: SandboxResult;
+      onHydrate?: (input: HydrateInput) => void;
       onStart?: (input: StartInput) => void;
     },
   ) {}
 
   async hydrate(input: HydrateInput): Promise<{ digest: string; uri: string }> {
     this.hydrateInputs.push(input);
+    this.options.onHydrate?.(input);
     return input.source;
   }
 
@@ -106,6 +108,10 @@ function runGit(cwd: string, args: string[]): string {
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   ).trim();
+}
+
+function treeMode(rootDir: string): number {
+  return Number(fs.statSync(rootDir, { bigint: true }).mode & 0o777n);
 }
 
 function commitFiles(
@@ -215,8 +221,12 @@ function workerConfig(root: string): WorkerRuntimeConfig {
 
 function installFetch(
   claimed: ClaimedPayload,
-): { completions: Array<Record<string, unknown>> } {
+): {
+  completions: Array<Record<string, unknown>>;
+  logStages: string[];
+} {
   const completions: Array<Record<string, unknown>> = [];
+  const logStages: string[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -235,6 +245,9 @@ function installFetch(
       if (url.endsWith('/worker/complete')) {
         completions.push(body);
       }
+      if (url.endsWith('/worker/logs')) {
+        logStages.push(String(body.stage));
+      }
       return {
         ok: true,
         status: 200,
@@ -242,7 +255,7 @@ function installFetch(
       };
     }),
   );
-  return { completions };
+  return { completions, logStages };
 }
 
 function createSimpleRepository(): { root: string; baseSha: string } {
@@ -511,7 +524,6 @@ describe('issue role worker execution', () => {
         input: {
           backend: 'demo',
           role: 'investigate',
-          skipHydrate: true,
           readOnly: true,
           issueSnapshot: {
             issueNumber: '42',
@@ -527,7 +539,7 @@ describe('issue role worker execution', () => {
       candidateBundleUri: null,
       previousFailureFeedback: [],
     };
-    const { completions } = installFetch(claimed);
+    const { completions, logStages } = installFetch(claimed);
 
     const result = await runWorkerOnce({
       config: workerConfig(root),
@@ -540,6 +552,7 @@ describe('issue role worker execution', () => {
       status: 'succeeded',
     });
     expect(provider.hydrateInputs).toHaveLength(0);
+    expect(logStages).toContain('hydrate_skipped');
     expect(provider.startInputs[0]).toMatchObject({
       network: 'gateway-only',
       readOnlyWorkspace: true,
@@ -609,7 +622,6 @@ describe('issue role worker execution', () => {
         input: {
           backend: 'demo',
           role: 'author_spec',
-          skipHydrate: true,
         },
       },
       project: {
@@ -628,7 +640,7 @@ describe('issue role worker execution', () => {
         },
       ],
     };
-    const { completions } = installFetch(claimed);
+    const { completions, logStages } = installFetch(claimed);
 
     const result = await runWorkerOnce({
       config: {
@@ -640,6 +652,7 @@ describe('issue role worker execution', () => {
 
     expect(result.status).toBe('succeeded');
     expect(provider.hydrateInputs).toHaveLength(0);
+    expect(logStages).toContain('hydrate_skipped');
     expect(completions[0]).toMatchObject({
       status: 'succeeded',
       output: {
@@ -651,6 +664,143 @@ describe('issue role worker execution', () => {
       fs.existsSync(path.join(objectStoreRoot, 'bundles', 'run-author-g2-e2.bundle')),
     ).toBe(true);
   });
+
+  it.each([
+    { role: 'investigate' as const, nodeKey: 'investigate' },
+    { role: 'author_spec' as const, nodeKey: 'author_spec' },
+  ])(
+    'hydrates $role writable, then applies the final tree mode before start',
+    async ({ role, nodeKey }) => {
+      const repository = createSimpleRepository();
+      const root = makeTemporaryDirectory(`aidevos-${role}-hydrate-`);
+      let workdir = '';
+      let hydratedWorkdirMode = 0;
+      let hydratedProbeMode = 0;
+      let startedProbeMode = 0;
+      let hydratedAuthorProbeMode = 0;
+      let startedAuthorProbeMode = 0;
+      const provider = new FakeSandboxProvider({
+        result:
+          role === 'investigate'
+            ? {
+                exitCode: 0,
+                timedOut: false,
+                stdout: JSON.stringify({
+                  baseSha: repository.baseSha,
+                  classification: 'bug',
+                  confidence: 'HIGH',
+                  summary: 'The parser needs bounded recursion.',
+                  citations: ['src/parser.ts:1'],
+                }),
+                stderr: '',
+              }
+            : { exitCode: 0, timedOut: false, stdout: '', stderr: '' },
+        onHydrate: (input) => {
+          workdir = fileURLToPath(input.source.uri);
+          hydratedWorkdirMode = treeMode(workdir);
+          const permissionProbe = path.join(workdir, 'permission-probe');
+          fs.writeFileSync(permissionProbe, '');
+          fs.chmodSync(permissionProbe, 0o000);
+          hydratedProbeMode = fs.statSync(permissionProbe).mode & 0o777;
+          if (role === 'author_spec') {
+            const authorProbe = path.join(
+              workdir,
+              'openspec',
+              'changes',
+              changeKey,
+              'author-permission-probe',
+            );
+            fs.writeFileSync(authorProbe, '');
+            fs.chmodSync(authorProbe, 0o000);
+            hydratedAuthorProbeMode = fs.statSync(authorProbe).mode & 0o777;
+          }
+        },
+        onStart: (input) => {
+          expect(fileURLToPath(input.input.uri)).toBe(workdir);
+          if (role === 'author_spec') {
+            const authorSpecDirectory = path.join(
+              workdir,
+              'openspec',
+              'changes',
+              changeKey,
+            );
+            const authorProbe = path.join(
+              authorSpecDirectory,
+              'author-permission-probe',
+            );
+            startedAuthorProbeMode = fs.statSync(authorProbe).mode & 0o777;
+            fs.rmSync(authorProbe, { force: true });
+            fs.writeFileSync(path.join(authorSpecDirectory, 'candidate.md'), 'authored\n');
+          }
+          const permissionProbe = path.join(workdir, 'permission-probe');
+          startedProbeMode = fs.statSync(permissionProbe).mode & 0o777;
+          fs.rmSync(permissionProbe, { force: true });
+        },
+      });
+      const claimed: ClaimedPayload = {
+        run: {
+          id: `run-${role}-hydrate`,
+          orgId: 'org-1',
+          projectId: 'project-1',
+          specChangeKey: changeKey,
+          baseSha: repository.baseSha,
+          headSha: null,
+          diffSha: null,
+          generation: 1,
+        },
+        task: {
+          id: `task-${role}-hydrate`,
+          nodeKey,
+          kind: 'agent',
+          generation: 1,
+          leaseEpoch: 1,
+          input: {
+            backend: 'demo',
+            role,
+            skipHydrate: false,
+            ...(role === 'investigate'
+              ? {
+                  readOnly: true,
+                  issueSnapshot: {
+                    issueNumber: '42',
+                    title: 'Parser recursion',
+                    body: 'Malformed nested input consumes too much memory.',
+                  },
+                }
+              : {}),
+          },
+        },
+        project: {
+          id: 'project-1',
+          localRepoPath: repository.root,
+        },
+        candidateBundleUri: null,
+        previousFailureFeedback: [],
+      };
+      const { logStages } = installFetch(claimed);
+
+      const result = await runWorkerOnce({
+        config: workerConfig(root),
+        sandboxProvider: provider,
+      });
+
+      expect(result).toEqual({
+        processed: true,
+        nodeKey,
+        status: 'succeeded',
+      });
+      expect(provider.hydrateInputs).toHaveLength(1);
+      expect(logStages).toContain('hydrate_started');
+      expect(hydratedWorkdirMode & 0o022).not.toBe(0);
+      expect(hydratedProbeMode).toBe(0);
+      expect(startedProbeMode).toBe(0o444);
+
+      if (role === 'author_spec') {
+        expect(hydratedAuthorProbeMode).toBe(0);
+        expect(startedAuthorProbeMode).toBe(0o666);
+      }
+    },
+  );
 
   it('runs lint_spec offline read-only and always skips hydration', async () => {
     const fixture = createCandidateFixture();
