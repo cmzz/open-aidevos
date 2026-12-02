@@ -1,9 +1,19 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>aidevos-open — Enterprise AI-Native Delivery Engine</title>
+    <title>aidevos-open — AI-Native R&amp;D Delivery Console</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('aidevos_theme');
+          if (t === 'light' || t === 'dark' || t === 'oled') {
+            document.documentElement.setAttribute('data-theme', t);
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

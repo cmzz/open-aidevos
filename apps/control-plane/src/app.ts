@@ -3765,16 +3765,20 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     }
   });
 
-  // Serve built 4-Screen Fleet Console static bundle when available
+  // Serve built Fleet Console static bundle with SPA fallback when available
   const here = path.dirname(fileURLToPath(import.meta.url));
   const webDist = options.webDistDir ?? path.resolve(here, '../../../apps/web/dist');
   const indexHtml = path.join(webDist, 'index.html');
   if (fs.existsSync(indexHtml)) {
-    app.get('/', async (_req, reply) => {
+    const serveIndex = async (_req: unknown, reply: { type: (t: string) => { send: (body: string) => unknown } }) => {
       return reply.type('text/html').send(fs.readFileSync(indexHtml, 'utf8'));
-    });
+    };
+    app.get('/', serveIndex);
+    for (const spaRoute of ['/fleet', '/reviews', '/specs', '/issues', '/templates', '/capacity', '/runs/*']) {
+      app.get(spaRoute, serveIndex);
+    }
     app.get('/assets/*', async (request, reply) => {
-      const rel = request.url.replace(/^\/+/, '');
+      const rel = request.url.split('?')[0]!.replace(/^\/+/, '');
       const full = path.resolve(webDist, rel);
       if (!full.startsWith(webDist) || !fs.existsSync(full)) {
         return reply.code(404).send({ error: 'asset_not_found' });
@@ -3783,7 +3787,15 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
         ? 'text/css'
         : full.endsWith('.js')
           ? 'application/javascript'
-          : 'application/octet-stream';
+          : full.endsWith('.woff2')
+            ? 'font/woff2'
+            : full.endsWith('.woff')
+              ? 'font/woff'
+              : full.endsWith('.svg')
+                ? 'image/svg+xml'
+                : full.endsWith('.png')
+                  ? 'image/png'
+                  : 'application/octet-stream';
       return reply.type(mime).send(fs.readFileSync(full));
     });
   }
