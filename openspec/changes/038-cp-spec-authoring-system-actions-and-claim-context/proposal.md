@@ -53,6 +53,15 @@ However, auditing live end-to-end execution of `spec_authoring` runs (`issue-tri
    - Test triage-only (`POST /triage` with `enqueueSpecAuthoring: true`, phase `triage_queued`): `post_triage` posts Triage Card, transitions intake to `triage_posted`, and does **not** unlock `author_spec`.
    - Test fail-closed `publish_spec_pr`: missing `verify-verify_spec` evidence or mismatched `headSha`/`diffSha` aborts publish with 0 calls to `adapter.upsertReview`.
 
+## Acceptance Criteria
+
+1. `TrustedEvidenceAndPublisher.publishIdempotently` accepts optional `draft?: boolean` and passes `draft: input.draft` through to `adapter.upsertReview`, while keeping fail-closed SHA, diff, and attestation signature checks unchanged.
+2. `POST /api/v1/projects/:id/issue-intakes/:issueNumber/author-spec` preserves existing behavior when `enqueueSpecAuthoring` is omitted/false, and when `enqueueSpecAuthoring: true` ensures a sanitized `issueSnapshot`, resolves `baseSha`, and enqueues a `spec_authoring` run with `DEFAULT_AGENT_BACKEND`/`DEFAULT_AGENT_MODEL` overrides.
+3. `POST /api/v1/worker/claim` enriches `spec_authoring` tasks with `issueSnapshot`, `triageReport`, `upstreamOutputs: { investigate }`, and `existingChangeKeys` (for `lint_spec`).
+4. Completing `investigate` on a `spec_authoring` run automatically executes `post_triage` via `claimSpecificSystemTask`: renders and upserts the idempotent Triage Card on Forge issues, transitions to `awaiting_clarification` on hard-stop (`confidence !== 'HIGH'` or `question`/`duplicate`) without unlocking `author_spec`, transitions to `triage_posted` on triage-only (`phase === 'triage_queued'`) without unlocking `author_spec`, and unlocks `author_spec` when authorized (`phase === 'spec_authoring'` and high-confidence).
+5. Completing `verify_spec` (`exitCode === 0`) automatically executes `publish_spec_pr` via `claimSpecificSystemTask`, fails closed on missing/mismatched verification evidence, signs attestation, opens a Draft Spec PR (`draft: true`), updates `issue_intakes` to `spec_pr_open` with `authoringReviewId` and `authoringHeadSha`, and transitions the run to `published`.
+6. `pnpm build`, `pnpm typecheck`, `pnpm --filter @aidevos-open/control-plane test`, and `pnpm test` all pass cleanly.
+
 ## Target Paths
 
 - `apps/control-plane/src/publisher-service.ts`
