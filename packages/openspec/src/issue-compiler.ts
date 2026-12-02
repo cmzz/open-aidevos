@@ -26,6 +26,18 @@ function slugifyTitle(title: string): string {
     .slice(0, 40) || 'issue-change';
 }
 
+function canonicalizeChangeKey(issueNumber: string, title: string): string {
+  const issueNumberSlug =
+    issueNumber
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'item';
+  const titleSlug = slugifyTitle(title);
+  return `issue-${issueNumberSlug}-${titleSlug}`
+    .slice(0, 63)
+    .replace(/-+$/, '');
+}
+
 function extractBacktickPaths(text: string): string[] {
   const matches = [...text.matchAll(/`([a-zA-Z0-9_./-]+\.[a-zA-Z0-9]+|[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_./*-]+)`/g)]
     .map((m) => m[1]!)
@@ -50,7 +62,7 @@ function extractChecklistLines(text: string): string[] {
  */
 export function compileIssueToOpenSpecDraft(input: IssueCompileInput): CompiledOpenSpecDraft {
   const num = String(input.issueNumber).replace(/[^a-zA-Z0-9_-]/g, '');
-  const changeKey = `issue-${num}-${slugifyTitle(input.title)}`;
+  const changeKey = canonicalizeChangeKey(num, input.title);
   const idempotencyKey = crypto
     .createHash('sha256')
     .update(`${num}:${input.title}:${input.body}`)
@@ -98,7 +110,7 @@ export function compileIssueToOpenSpecDraft(input: IssueCompileInput): CompiledO
     `# Tasks: ${changeKey}`,
     '',
     ...acceptanceCriteria.map((c) => `- [ ] ${c}`),
-    `- [ ] Verify with \`${verificationCommands.join(' && ')}\``,
+    ...verificationCommands.map((cmd) => `- [ ] Verify with \`${cmd}\``),
     '',
   ].join('\n');
 
@@ -114,7 +126,7 @@ export function compileIssueToOpenSpecDraft(input: IssueCompileInput): CompiledO
   const specMd = [
     `# Spec: ${input.title}`,
     '',
-    `## Scenario: Issue #${num} resolved`,
+    `### Scenario: Issue #${num} resolved`,
     `- WHEN the change \`${changeKey}\` is applied`,
     `- THEN ${acceptanceCriteria[0]}`,
     '',
