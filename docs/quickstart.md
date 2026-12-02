@@ -39,6 +39,43 @@ pnpm dev:web             # http://127.0.0.1:5173
 pnpm dev:worker
 ```
 
+## Inspect engineering capacity
+
+The Capacity & Locks domain reads the org-scoped capacity snapshot from the Control Plane:
+
+```bash
+curl http://127.0.0.1:${CONTROL_PLANE_HOST_PORT:-4100}/api/v1/capacity
+```
+
+The response contains `quotaPolicies`, `activeRuns`, `queuedRuns`, and `activeLocks`. These are engineering resource limits and lock observability only.
+
+## Run the independent Spec Auditor workflow
+
+Use the `cross-model-hardening` workflow to implement, run offline verification, and then run a read-only heterogeneous `cross_review` before the human review gate:
+
+```http
+POST /api/v1/batches
+Content-Type: application/json
+
+{
+  "projectId": "<projectId>",
+  "specIds": ["<specId>"],
+  "templateSlug": "cross-model-hardening"
+}
+```
+
+The auditor emits per-criterion `criteriaVerdicts` with grounded `file:line` evidence and audits fail-open pitfalls. The workflow supports same-CLI heterogeneous model families through independent implementer and reviewer model routes.
+
+## Verify the signed Gitea issue webhook loop
+
+Run the offline self-check after building the workspace:
+
+```bash
+pnpm verify:issue-webhook-e2e -- --self-check
+```
+
+This creates an ephemeral Git repository and verifies real `X-Gitea-Signature` HMAC-SHA256 delivery for `review_merged`: a mismatched `merge_commit_sha` is rejected with HTTP `412` and zero runs, while the authentic merged OpenSpec verifies `spec_landing_proof_verified` and dispatches an automatic implementation run. For a running Compose deployment, run `pnpm verify:issue-webhook-e2e` to probe `/healthz`, Gitea health, `GET /api/v1/capacity`, and the live signed webhook endpoint; supply `GITEA_WEBHOOK_SECRET` to enable the signed delivery probe.
+
 ## Connect a real repository and coding CLI
 
 For a real GitHub or GitLab repository, configure its Forge connection in the trusted control-plane/worker integration, then dispatch its OpenSpec. In **Screen 2: Batch Dispatch**, use the **Backend/Model** selector to choose `codex`, `claude-code`, `opencode`, or `internal-cli`.

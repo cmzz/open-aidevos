@@ -17,6 +17,12 @@ All notable changes to `aidevos-open` are documented in this file. The format fo
 - The four-screen Fleet Console for Spec Intake, Batch Dispatch, Fleet Tower, and the PR Evidence Cockpit, including the Screen 1 `Issue Pipeline` view, `SPEC`/`IMPL` badges, a collapsible `Investigation Report`, live SSE events, and bounded sandbox progress logs.
 - Operator tooling through `pnpm cli`, the `aidevos intakes <projectId>` CLI subcommand, Prometheus metrics, publishing reconciliation, 6 live multi-instance fault-injection gates, and live multi-instance verification commands.
 
+### Wave 10–12 Release Readiness
+
+- Wave 10 (`045`–`046`) added deterministic Code Anti-Laziness gates (`MISSING_TARGET_PATH`, `MISSING_TEST_DELTA`) and the Independent Spec Auditor `cross_review`, including per-criterion `criteriaVerdicts`, fail-open pitfall auditing, grounded evidence, and same-CLI heterogeneous model support.
+- Wave 11 (`047a`–`047b`) added live `GET /api/v1/capacity` engineering-capacity observability and closed the 6-domain Fleet Console: Fleet, Review Queue, Specs, Issues with Draft Spec PR and `1 -> N` Epic Decompose, Templates Contract Validator, and Capacity & Locks.
+- Wave 12 (`048`) added the signed Gitea `spec_pr_open -> merge -> auto-impl` E2E regression `pnpm verify:issue-webhook-e2e`, including offline `--self-check` coverage for fail-closed mismatched SHA rejection and verified Landing Proof dispatch, plus this Phase E documentation sync.
+
 ### Security
 
 - Enforced zero-secret task sandboxes, offline read-only verification, organization-level RLS, OIDC production authentication, and HMAC or KMS-backed attestation boundaries.

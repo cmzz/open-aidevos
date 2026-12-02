@@ -26,6 +26,19 @@ The platform keeps specs in the source repository, runs isolated two-phase sandb
 Issue (GitHub/GHE/GitLab/Gitea/Jira/Linear) -> Read-only Investigation & Idempotent Triage Card -> Path-locked Draft OpenSpec PR -> 6 Offline Anti-Slop Gates -> Maintainer Merge -> Verified Code PR
 ```
 
+## Built-in Strategic Command Quality Gates
+
+- **Code Anti-Laziness** runs deterministic offline checks before a candidate can reach review: `MISSING_TARGET_PATH` catches untouched declared paths, `MISSING_TEST_DELTA` requires a test-file delta for production source changes, and `EMPTY_CANDIDATE_DIFF` rejects empty work.
+- **Independent Spec Auditor** runs a read-only heterogeneous `cross_review` with per-criterion `criteriaVerdicts` and grounded `file:line` evidence. It audits fail-open pitfalls such as empty-array shortcuts, swallowed exceptions, skipped verification, weak tests, and missing target paths, then drives bounded `g1 -> g2` rework when any criterion fails. Same-CLI model-family separation is supported through independent model routes.
+
+## 6-Domain Fleet Console
+
+The release UI closes the operator loop across **Fleet**, **Review Queue**, **Specs**, **Issues**, **Templates**, and **Capacity & Locks**. Issues expose **Draft Spec PR** links and **1 -> N** Epic Decompose, Templates include the Contract Validator, and Capacity & Locks is backed by live `GET /api/v1/capacity` data for engineering quotas, active runs, queued runs, and resource locks.
+
+## Release Verification
+
+Run the offline signed Gitea `spec_pr_open -> merge -> auto-impl` regression with `pnpm verify:issue-webhook-e2e -- --self-check`. The default command targets a running Compose deployment and checks Control Plane `/healthz`, Gitea health, `GET /api/v1/capacity`, and signed `X-Gitea-Signature` delivery; it reports a clear skip when the live webhook secret is intentionally not supplied.
+
 ## 52.4-second local quickstart
 
 The proven Compose path reaches its first demo PR in **52.4 seconds** on a warm development machine. It uses the zero-key `compose-demo` workflow and local Gitea:
