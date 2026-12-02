@@ -6,7 +6,7 @@ ARG INSTALL_CLAUDE_CLI=false
 ARG INSTALL_OPENCODE_CLI=false
 RUN apt-get update && apt-get install -y --no-install-recommends git ripgrep ca-certificates bash curl \
   && rm -rf /var/lib/apt/lists/* \
-  && corepack enable && corepack prepare pnpm@10.32.1 --activate \
+  && npm install -g pnpm@10.32.1 \
   && if [ "$INSTALL_CODEX_CLI" = "true" ]; then npm install -g @openai/codex; fi \
   && if [ "$INSTALL_CLAUDE_CLI" = "true" ]; then npm install -g @anthropic-ai/claude-code; fi \
   && if [ "$INSTALL_OPENCODE_CLI" = "true" ]; then npm install -g opencode-ai; fi \

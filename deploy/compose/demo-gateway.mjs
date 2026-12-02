@@ -161,6 +161,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(port, '0.0.0.0', () => {
-  const mode = OPENAI_API_KEY || ANTHROPIC_API_KEY ? 'live-proxy' : 'offline-demo';
+  const mode =
+    OPENAI_API_KEY || OPENAI_PROXY_ALLOW_KEYLESS || ANTHROPIC_API_KEY || ANTHROPIC_PROXY_ALLOW_KEYLESS
+      ? 'live-proxy'
+      : 'offline-demo';
   console.log(`[llm-gateway] listening on 0.0.0.0:${port} (mode=${mode})`);
 });

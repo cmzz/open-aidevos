@@ -658,6 +658,30 @@ export async function runWorkerOnce(options: {
         throw new Error('Verification task missing deterministic commands (fail-closed)');
       }
       const shellCmd = commands.join(' && ');
+      // Preserve strict :ro mount on candidate checkout while allowing build/test tools (tsc, vite,
+      // vitest, pytest, go test) to write ephemeral build outputs into /tmp/verify-work.
+      // Symlinks node_modules/.pnpm back to the :ro tree (zero-copy) while reproducing shallow
+      // workspace symlinks so monorepo relative links (../../contracts) resolve to built dist/.
+      const stageReadOnlyOverlayScript = [
+        'const fs=require("fs"),p=require("path");',
+        'const src=process.cwd(),dst="/tmp/verify-work";',
+        'fs.rmSync(dst,{recursive:true,force:true});',
+        'function mirror(s,d,inNm){',
+        '  fs.mkdirSync(d,{recursive:true});',
+        '  for(const e of fs.readdirSync(s,{withFileTypes:true})){',
+        '    if(e.name===".git") continue;',
+        '    const sp=p.join(s,e.name),dp=p.join(d,e.name);',
+        '    if(e.isSymbolicLink()){fs.symlinkSync(fs.readlinkSync(sp),dp);continue;}',
+        '    if(e.isDirectory()){',
+        '      if(inNm && e.name===".pnpm"){fs.symlinkSync(sp,dp);continue;}',
+        '      if(inNm && !e.name.startsWith("@") && e.name!==".bin"){fs.symlinkSync(sp,dp);continue;}',
+        '      mirror(sp,dp,inNm || e.name==="node_modules");',
+        '    } else { fs.copyFileSync(sp,dp); }',
+        '  }',
+        '}',
+        'mirror(src,dst,false);',
+      ].join('');
+      const verifierShellCmd = `if command -v node >/dev/null 2>&1; then node -e '${stageReadOnlyOverlayScript}' && cd /tmp/verify-work; fi && ${shellCmd}`;
 
       activeHandle = await sandboxProvider.start({
         attempt: {
@@ -671,12 +695,12 @@ export async function runWorkerOnce(options: {
         toolchain: { imageDigest: config.sandboxImage, language: 'node' },
         network: 'none',
         limits: {
-          cpuMillis: 1000,
-          memoryMiB: 512,
-          pidsLimit: 128,
+          cpuMillis: 2000,
+          memoryMiB: 1536,
+          pidsLimit: 256,
           timeoutSeconds: task.input.timeoutSeconds ?? 300,
         },
-        command: ['sh', '-c', shellCmd],
+        command: ['sh', '-c', verifierShellCmd],
         env: { CI: 'true' },
         deadline: new Date(Date.now() + (task.input.timeoutSeconds ?? 300) * 1000).toISOString(),
       });
