@@ -139,6 +139,9 @@ describe('issue profiles and prompts', () => {
     expect(investigate).toContain('exactly one fenced ```json block');
     expect(investigate).toContain('matching `TriageReport`');
     expect(investigate).toContain('`baseSha`: the exact string `' + baseSha + '`');
+    const investigateJsonExample = investigate.match(/```json\n([\s\S]*?)\n```/)?.[1] ?? '';
+    expect(investigateJsonExample).toContain('"baseSha": "<40-hex-base-sha>"');
+    expect(investigateJsonExample).not.toContain(`"baseSha": "${baseSha}"`);
     expect(investigate).toContain('`classification`: `"bug" | "feature" | "docs" | "question" | "duplicate"`');
     expect(investigate).toContain('`confidence`: `"HIGH" | "MEDIUM" | "LOW"`');
     expect(investigate).toContain('`summary`: a concise, evidence-grounded summary string');
@@ -169,6 +172,8 @@ describe('issue profiles and prompts', () => {
     expect(authorSpec).toContain('`### Scenario: ...`');
     expect(authorSpec).toContain('`WHEN` / `THEN`');
     expect(authorSpec).toContain('`pnpm build`, `pnpm typecheck`, and `pnpm test`');
+    expect(authorSpec).toContain('`pnpm build` before `pnpm typecheck` and `pnpm test`');
+    expect(authorSpec).toContain('`pnpm build`, then `pnpm typecheck`, then `pnpm test`');
   });
 });
 
