@@ -18,7 +18,11 @@ import {
   type GitForgeAdapter,
   type WorkflowDefinition,
 } from '@aidevos-open/contracts';
-import { createDbPool, PgOrchestrationRepository } from '@aidevos-open/db';
+import {
+  createDbPool,
+  PgOrchestrationRepository,
+  withOrgTransaction,
+} from '@aidevos-open/db';
 import {
   createLocalEcdsaSigner,
   createObjectStoreFromEnv,
@@ -85,6 +89,66 @@ export interface ControlPlaneOptions {
 }
 
 const DEFAULT_ORG_ID = '00000000-0000-0000-0000-000000000001';
+
+export interface ReviewMergedRunCandidate {
+  id: string;
+  orgId: string;
+  projectId: string;
+  headSha: string | null;
+  generation: number;
+}
+
+export interface ReviewMergedPullRequestRef {
+  orgId: string;
+  projectId: string;
+  externalId: string | null;
+}
+
+export interface ReviewMergedMatch {
+  runId: string;
+  generation: number;
+}
+
+export async function findReviewMergedMatch(input: {
+  orgId: string;
+  projectId: string;
+  reviewId?: string;
+  headSha?: string;
+  runs: ReviewMergedRunCandidate[];
+  getPullRequest: (
+    runId: string,
+    generation: number,
+  ) => Promise<ReviewMergedPullRequestRef | null>;
+}): Promise<ReviewMergedMatch | null> {
+  const projectRuns = input.runs.filter(
+    (run) => run.orgId === input.orgId && run.projectId === input.projectId,
+  );
+
+  if (input.reviewId !== undefined) {
+    const matches: ReviewMergedMatch[] = [];
+    for (const run of projectRuns) {
+      for (let generation = run.generation; generation >= 1; generation -= 1) {
+        const pullRequest = await input.getPullRequest(run.id, generation);
+        if (
+          pullRequest &&
+          pullRequest.orgId === input.orgId &&
+          pullRequest.projectId === input.projectId &&
+          pullRequest.externalId === input.reviewId
+        ) {
+          matches.push({ runId: run.id, generation });
+        }
+      }
+    }
+    return matches.length === 1 ? matches[0] ?? null : null;
+  }
+
+  const matchingRun = projectRuns.find(
+    (run) => input.headSha !== undefined && run.headSha === input.headSha,
+  );
+  return matchingRun
+    ? { runId: matchingRun.id, generation: matchingRun.generation }
+    : null;
+}
 
 function timingSafeTokenEqual(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, 'utf8');
@@ -1499,40 +1563,117 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
         });
         metrics.webhooksReceived += 1;
 
-        // 011: Webhook delivery deduplication
-        const dedupeKey = `${forgeKind}:${event.deliveryId}`;
-        if (processedWebhookDeliveries.has(dedupeKey)) {
-          return { accepted: true, deduplicated: true, synced: false, eventType: event.type };
+        const deliveryEventKey = `webhook:${event.forgeKind}:${event.repoId}:${event.deliveryId}`;
+        if (!pgPool) {
+          if (processedWebhookDeliveries.has(deliveryEventKey)) {
+            return {
+              accepted: true,
+              deduplicated: true,
+              synced: false,
+              eventType: event.type,
+            };
+          }
+          processedWebhookDeliveries.add(deliveryEventKey);
         }
-        processedWebhookDeliveries.add(dedupeKey);
+
+        const project = await specStore.findProjectByForgeRepo(
+          event.forgeKind,
+          event.instance,
+          event.repoId,
+        );
+        if (!project) {
+          return {
+            accepted: true,
+            synced: false,
+            reason: 'project_not_registered',
+            eventType: event.type,
+          };
+        }
+
+        if (pgPool) {
+          const inserted = await withOrgTransaction(pgPool, project.orgId, async (client) => {
+            const result = await client.query(
+              `INSERT INTO audit_events (
+                 org_id, run_id, event_key, event_type, actor_subject, payload
+               ) VALUES ($1, NULL, $2, $3, $4, $5)
+               ON CONFLICT (org_id, event_key) DO NOTHING
+               RETURNING id`,
+              [
+                project.orgId,
+                deliveryEventKey,
+                'webhook_delivery_received',
+                'forge-webhook',
+                JSON.stringify({
+                  type: event.type,
+                  forgeKind: event.forgeKind,
+                  instance: event.instance,
+                  repoId: event.repoId,
+                  deliveryId: event.deliveryId,
+                  reviewId: event.reviewId,
+                  headSha: event.headSha,
+                  targetRef: event.targetRef,
+                }),
+              ],
+            );
+            return (result.rowCount ?? 0) > 0;
+          });
+          if (!inserted) {
+            return {
+              accepted: true,
+              deduplicated: true,
+              synced: false,
+              eventType: event.type,
+            };
+          }
+        }
+
+        if (event.type === 'push' && event.targetRef !== `refs/heads/${project.defaultBranch}`) {
+          return {
+            accepted: true,
+            synced: false,
+            reason: 'non_default_branch',
+            eventType: event.type,
+          };
+        }
 
         // 015: Handle review_merged lifecycle -> archive path plan + release next Batch Wave
         if (event.type === 'review_merged') {
-          const project = await specStore.findProjectByForgeRepo(
-            event.forgeKind,
-            event.instance,
-            event.repoId,
-          );
-          if (!project) {
-            return { accepted: true, synced: false, eventType: event.type };
-          }
           const runs = await orchestrator.listRuns(project.orgId);
-          const matchingRun = runs.find(
-            (r) => r.projectId === project.id && r.headSha && r.headSha === event.headSha,
-          );
-          if (!matchingRun) {
+          const matching = await findReviewMergedMatch({
+            orgId: project.orgId,
+            projectId: project.id,
+            reviewId: event.reviewId,
+            headSha: event.headSha,
+            runs,
+            getPullRequest: (runId, generation) =>
+              publisher.getPullRequestDurable(project.orgId, runId, generation),
+          });
+          const matchingRun = matching
+            ? runs.find((run) => run.id === matching.runId)
+            : undefined;
+          if (!matching || !matchingRun) {
             return { accepted: true, synced: false, eventType: event.type, mergedRunId: null };
           }
-          await publisher.markPullRequestState(project.orgId, matchingRun.id, matchingRun.generation, 'merged');
+          await publisher.markPullRequestState(
+            project.orgId,
+            matchingRun.id,
+            matching.generation,
+            'merged',
+          );
           const archivePath = buildOpenSpecArchivePath(matchingRun.specChangeKey);
           const releasedRuns = await orchestrator.onRunMergedReleaseNextWave(project.orgId, matchingRun.id);
           publisher.appendAudit({
             orgId: project.orgId,
             runId: matchingRun.id,
-            eventKey: `merged:${dedupeKey}`,
+            eventKey: `merged:${deliveryEventKey}`,
             eventType: 'pull_request_merged',
             actorSubject: 'forge-webhook',
-            payload: { reviewId: event.reviewId, archivePath, releasedRuns },
+            payload: {
+              reviewId: event.reviewId,
+              generation: matching.generation,
+              archivePath,
+              releasedRuns,
+            },
           });
           return {
             accepted: true,
@@ -1550,20 +1691,6 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
 
         if (!touchesOpenSpec) {
           return { accepted: true, synced: false, eventType: event.type };
-        }
-
-        const project = await specStore.findProjectByForgeRepo(
-          event.forgeKind,
-          event.instance,
-          event.repoId,
-        );
-        if (!project) {
-          return {
-            accepted: true,
-            synced: false,
-            reason: 'project_not_registered',
-            eventType: event.type,
-          };
         }
 
         const summary = await specSync.syncProjectSpecs({

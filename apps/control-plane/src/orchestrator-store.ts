@@ -295,13 +295,25 @@ export class ControlPlaneOrchestrator {
       if (res.created && (input.specMeta || input.agentOverride)) {
         const memDetail = this.mem.getRun(input.orgId, res.run.id);
         if (memDetail) {
+          const roleByNodeKey = new Map(
+            input.template.definition.nodes.map((node) => [node.key, node.role]),
+          );
           for (const t of memDetail.tasks) {
+            const templateRole = roleByNodeKey.get(t.nodeKey);
+            if (templateRole !== undefined) {
+              t.input.role = templateRole;
+            }
+            const taskRole = (t.input as { role?: string }).role;
             if (t.kind === 'agent') {
               if (input.specMeta?.title) t.input.specTitle = input.specMeta.title;
               if (input.specMeta?.targetPaths?.length) t.input.targetPaths = input.specMeta.targetPaths;
               if (input.agentOverride?.backend && !t.input.readOnly) t.input.backend = input.agentOverride.backend;
               if (input.agentOverride?.model && !t.input.readOnly) t.input.model = input.agentOverride.model;
-            } else if (t.kind === 'script' && input.specMeta?.verificationCommands?.length) {
+            } else if (
+              t.kind === 'script' &&
+              (taskRole === undefined || taskRole === 'verify') &&
+              input.specMeta?.verificationCommands?.length
+            ) {
               t.input.commands = input.specMeta.verificationCommands;
             }
           }
@@ -369,7 +381,11 @@ export class ControlPlaneOrchestrator {
         }
       }
       if (node.kind === 'script') {
-        if (input.specMeta?.verificationCommands?.length) {
+        const taskRole = enrichedInput.role;
+        if (
+          (taskRole === undefined || taskRole === 'verify') &&
+          input.specMeta?.verificationCommands?.length
+        ) {
           enrichedInput.commands = input.specMeta.verificationCommands;
         }
         if (workflowAllowedWriteGlobs.length > 0 && !node.allowedWriteGlobs?.length) {
