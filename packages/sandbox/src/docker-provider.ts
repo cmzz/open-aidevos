@@ -97,6 +97,13 @@ function attemptKeyOf(a: AttemptRef): string {
   return `${a.orgId}:${a.runId}:${a.taskId}:g${a.generation}:e${a.leaseEpoch}`;
 }
 
+export function shouldMountWorkspaceReadOnly(input: {
+  network: 'none' | 'gateway-only';
+  readOnlyWorkspace?: boolean;
+}): boolean {
+  return input.readOnlyWorkspace === true || input.network === 'none';
+}
+
 /**
  * Real Docker Engine API two-phase SandboxProvider (zero external Dockerode dependency).
  * Enforces:
@@ -233,6 +240,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     input: BlobRef;
     toolchain: ToolchainRef;
     network: 'none' | 'gateway-only';
+    readOnlyWorkspace?: boolean;
     limits: ResourceLimits;
     command: string[];
     env: Record<string, string>;
@@ -250,7 +258,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     });
 
     const workspaceDir = resolveFileUriDir(input.input.uri);
-    const readOnlyWorkspace = input.network === 'none';
+    const readOnlyWorkspace = shouldMountWorkspaceReadOnly(input);
     const mount = this.resolveContainerMount(workspaceDir, readOnlyWorkspace);
 
     const envList = Object.entries(spec.env).map(([k, v]) => `${k}=${v}`);

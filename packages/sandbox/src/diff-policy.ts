@@ -2,6 +2,16 @@ export interface DiffPolicyInput {
   changedFiles: readonly string[];
   immutablePaths?: readonly string[];
   allowedWriteGlobs?: readonly string[];
+  rawDiffZ?: string;
+  forbidExecutables?: boolean;
+}
+
+export interface GitRawDiffRecord {
+  oldMode: string;
+  newMode: string;
+  status: string;
+  path: string;
+  oldPath?: string;
 }
 
 export interface DiffPolicyViolation {
@@ -13,6 +23,26 @@ export interface DiffPolicyViolation {
 export interface DiffPolicyResult {
   allowed: boolean;
   violations: DiffPolicyViolation[];
+}
+
+export function parseGitRawDiffZ(rawOutput: string): GitRawDiffRecord[] {
+  const fields = rawOutput.split('\0');
+  const records: GitRawDiffRecord[] = [];
+  let i = 0;
+  while (i < fields.length) {
+    const header = fields[i++]; if (!header) continue;
+    const match = header.match(/^:(\d{6})\s+(\d{6})\s+\S+\s+\S+\s+(\S+)$/); if (!match) continue;
+    const firstPath = fields[i++] ?? ''; const status = match[3]!; const rename = status[0] === 'R' || status[0] === 'C';
+    const destination = rename ? fields[i++] ?? '' : firstPath;
+    records.push({ oldMode: match[1]!, newMode: match[2]!, status, path: destination, ...(rename ? { oldPath: firstPath } : {}) });
+  }
+  return records;
+}
+
+export function evaluateRawDiffPolicy(
+  input: Omit<DiffPolicyInput, 'changedFiles' | 'rawDiffZ'> & { rawDiffZ: string },
+): DiffPolicyResult {
+  return evaluateDiffPolicy({ ...input, changedFiles: [], rawDiffZ: input.rawDiffZ });
 }
 
 function globToRegex(glob: string): RegExp {
@@ -63,7 +93,13 @@ export function evaluateDiffPolicy(input: DiffPolicyInput): DiffPolicyResult {
   const immutable = input.immutablePaths ?? [];
   const allowedGlobs = input.allowedWriteGlobs ?? [];
 
-  for (const rawFile of input.changedFiles) {
+  const files = [...input.changedFiles];
+  for (const record of input.rawDiffZ ? parseGitRawDiffZ(input.rawDiffZ) : []) {
+    files.push(record.path); if (record.oldPath) files.push(record.oldPath);
+    const forbiddenMode = record.oldMode === '120000' || record.newMode === '120000' || record.oldMode === '160000' || record.newMode === '160000' || (input.forbidExecutables === true && (record.oldMode === '100755' || record.newMode === '100755'));
+    if (forbiddenMode) violations.push({ file: record.path, code: 'CBSE_FORBIDDEN_PATH', message: `Git tree mode change for "${record.path}" is forbidden.` });
+  }
+  for (const rawFile of files) {
     const file = rawFile.replace(/^\/+/, '').replace(/\\/g, '/');
 
     if (matchesAny(file, ALWAYS_FORBIDDEN_CBSE_PATTERNS)) {
