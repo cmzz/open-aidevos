@@ -79,6 +79,13 @@ interface EvidenceResponse {
   auditEvents: Array<{ id: number; eventType: string; actorSubject: string; createdAt: string }>;
 }
 
+interface LiveLogEntry {
+  runId: string;
+  stage: string;
+  timestamp: string;
+  chunk: string;
+}
+
 interface OverlapPreview {
   conflictCount: number;
   conflicts: Array<{ changeA: string; changeB: string; sharedPaths: string[] }>;
@@ -115,6 +122,8 @@ export function App(): React.ReactElement {
   const [towerSearch, setTowerSearch] = useState<string>('');
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [evidenceView, setEvidenceView] = useState<EvidenceResponse | null>(null);
+  const [liveLogs, setLiveLogs] = useState<LiveLogEntry[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [showRegister, setShowRegister] = useState(false);
   const [showIssueCompiler, setShowIssueCompiler] = useState(false);
@@ -212,6 +221,16 @@ export function App(): React.ReactElement {
       es.addEventListener('run_updated', () => void refreshAll());
       es.addEventListener('run_created', () => void refreshAll());
       es.addEventListener('batch_dispatched', () => void refreshAll());
+      es.addEventListener('task_log', (event) => {
+        try {
+          const entry = JSON.parse((event as MessageEvent<string>).data) as LiveLogEntry;
+          if (entry.runId === activeRunId) {
+            setLiveLogs((current) => [...current, entry].slice(-200));
+          }
+        } catch {
+          // Ignore malformed events.
+        }
+      });
       es.onerror = () => setSseConnected(false);
     } else {
       setSseConnected(false);
@@ -221,7 +240,37 @@ export function App(): React.ReactElement {
       clearInterval(timer);
       if (es) es.close();
     };
-  }, [activeProjectId, authToken]);
+  }, [activeProjectId, activeRunId, authToken]);
+
+  useEffect(() => {
+    setEvidenceView(null);
+    setLiveLogs([]);
+    setShowRebaseForm(false);
+  }, [activeRunId]);
+
+  useEffect(() => {
+    if (!activeRunId) return;
+    let cancelled = false;
+    void fetch(`/api/v1/runs/${activeRunId}/logs`, { headers: apiHeaders() })
+      .then((response) => response.ok ? response.json() : null)
+      .then((data) => {
+        if (cancelled || !data) return;
+        setLiveLogs((current) => {
+          const entries: LiveLogEntry[] = [...data.entries, ...current];
+          const seen = new Set<string>();
+          return entries.filter((entry) => {
+            const key = JSON.stringify(entry);
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          }).sort((a, b) => a.timestamp.localeCompare(b.timestamp)).slice(-200);
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRunId, runs, authToken]);
 
   useEffect(() => {
     if (!activeRunId) return;
@@ -462,6 +511,9 @@ export function App(): React.ReactElement {
       });
   }, [runs, towerFilter, towerSearch]);
 
+  const activeSpecs = specs.filter((spec) => spec.state !== 'archived');
+  const archivedSpecs = specs.filter((spec) => spec.state === 'archived');
+
   const badgeClassForState = (state: string): string => {
     if (state === 'published') return 'badge ok';
     if (state === 'awaiting_review' || state === 'publishing') return 'badge warn';
@@ -497,7 +549,7 @@ export function App(): React.ReactElement {
           />
           <nav className="nav">
             <button className={screen === 'intake' ? 'active' : ''} onClick={() => setScreen('intake')}>
-              1. Spec Intake ({specs.length})
+              1. Spec Intake ({activeSpecs.length})
             </button>
             <button className={screen === 'batch' ? 'active' : ''} onClick={() => setScreen('batch')}>
               2. Batch Dispatch
@@ -671,8 +723,13 @@ export function App(): React.ReactElement {
             </form>
           )}
 
+          {archivedSpecs.length > 0 && (
+            <button className="btn" type="button" aria-pressed={showArchived} onClick={() => setShowArchived((value) => !value)} style={{ marginBottom: 12 }}>
+              {showArchived ? 'Hide Archived' : `Show Archived (${archivedSpecs.length})`}
+            </button>
+          )}
           <div className="grid">
-            {specs.map((spec) => (
+            {(showArchived ? specs : activeSpecs).map((spec) => (
               <div className="card" key={spec.id}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
                   <strong>{spec.changeKey}</strong>
@@ -889,6 +946,10 @@ export function App(): React.ReactElement {
                     <button
                       className="btn btn-primary"
                       onClick={() => {
+                        if (run.id !== activeRunId) {
+                          setEvidenceView(null);
+                          setLiveLogs([]);
+                        }
                         setActiveRunId(run.id);
                         setScreen('cockpit');
                       }}
@@ -905,8 +966,25 @@ export function App(): React.ReactElement {
 
       {screen === 'cockpit' && (
         <section>
-          {!evidenceView ? (
-            <div className="card">Select a run from Fleet Tower to inspect SHA-bound evidence.</div>
+          {(liveLogs.length > 0 || runs.find((run) => run.id === activeRunId)?.state === 'running') && (
+            <div className="card">
+              <h3 style={{ fontSize: 14, margin: '0 0 8px' }}>Live Sandbox Progress</h3>
+              <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+                {liveLogs.length === 0 && <div>Waiting for sandbox progress...</div>}
+                {liveLogs.map((entry, index) => (
+                  <div key={index} style={{ marginBottom: 8, fontSize: 12 }}>
+                    <span className="badge">{entry.stage}</span>{' '}
+                    <time>{entry.timestamp}</time>
+                    <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: '4px 0' }}>
+                      {stripAnsiCodes(entry.chunk)}
+                    </pre>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {!evidenceView || evidenceView.run.id !== activeRunId ? (
+            <div className="card">{activeRunId ? 'Loading SHA-bound evidence...' : 'Select a run from Fleet Tower to inspect SHA-bound evidence.'}</div>
           ) : (
             <div className="card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 8 }}>
