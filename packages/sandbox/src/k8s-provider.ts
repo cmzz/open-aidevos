@@ -66,6 +66,7 @@ export function buildKubernetesSandboxJobManifest(input: {
   attempt: AttemptRef;
   toolchain: ToolchainRef;
   network: 'none' | 'gateway-only';
+  readOnlyWorkspace?: boolean;
   runtimeClassName?: string;
   limits: ResourceLimits;
   command: string[];
@@ -126,7 +127,7 @@ export function buildKubernetesSandboxJobManifest(input: {
               workingDir: '/workspace',
               env: Object.entries(safeEnv).map(([name, value]) => ({ name, value })),
               volumeMounts: [
-                { name: 'workspace', mountPath: '/workspace', readOnly: input.network === 'none' },
+                { name: 'workspace', mountPath: '/workspace', readOnly: input.readOnlyWorkspace === true || input.network === 'none' },
                 { name: 'tmp', mountPath: '/tmp', readOnly: false },
               ],
               securityContext: {
@@ -197,6 +198,7 @@ export class KubernetesJobSandboxProvider implements SandboxProvider {
     input: BlobRef;
     toolchain: ToolchainRef;
     network: 'none' | 'gateway-only';
+    readOnlyWorkspace?: boolean;
     limits: ResourceLimits;
     command: string[];
     env: Record<string, string>;
@@ -208,6 +210,7 @@ export class KubernetesJobSandboxProvider implements SandboxProvider {
       attempt: input.attempt,
       toolchain: input.toolchain,
       network: input.network,
+      readOnlyWorkspace: input.readOnlyWorkspace,
       runtimeClassName: this.runtimeClassName,
       limits: input.limits,
       command: input.command,

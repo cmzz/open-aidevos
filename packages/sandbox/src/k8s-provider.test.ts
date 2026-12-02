@@ -63,4 +63,15 @@ describe('009 KubernetesJobSandboxProvider & Kata hardening', () => {
     expect(res.exitCode).toBe(0);
     expect(deleted).toEqual([handle.sandboxId]);
   });
+
+  it('mounts a requested gateway-only workspace read-only', () => {
+    const manifest = buildKubernetesSandboxJobManifest({
+      namespace: 'aidevos-open', workerId: 'w',
+      attempt: { orgId: 'o', runId: 'r', taskId: 't', generation: 1, leaseEpoch: 1 },
+      toolchain: { imageDigest: 'node@sha256:1', language: 'node' }, network: 'gateway-only',
+      readOnlyWorkspace: true, limits: { cpuMillis: 1000, memoryMiB: 512, pidsLimit: 128, timeoutSeconds: 120 },
+      command: ['test'], env: {},
+    });
+    expect(manifest.spec.template.spec.containers[0]?.volumeMounts?.[0]?.readOnly).toBe(true);
+  });
 });

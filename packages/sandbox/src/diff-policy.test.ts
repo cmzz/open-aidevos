@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { SandboxHandle, SandboxProvider } from '@aidevos-open/contracts';
-import { evaluateDiffPolicy } from './diff-policy.js';
-import { reapOrphanSandboxes } from './docker-provider.js';
+import { evaluateDiffPolicy, evaluateRawDiffPolicy, parseGitRawDiffZ } from './diff-policy.js';
+import { reapOrphanSandboxes, shouldMountWorkspaceReadOnly } from './docker-provider.js';
 
 describe('003 Anti-Reward-Hacking diff policy & orphan sandbox reaper', () => {
+  it('mounts a requested gateway-only Docker workspace read-only', () => {
+    expect(shouldMountWorkspaceReadOnly({ network: 'gateway-only', readOnlyWorkspace: true })).toBe(true);
+    expect(shouldMountWorkspaceReadOnly({ network: 'gateway-only' })).toBe(false);
+  });
+
   it('blocks protected test/CI tampering, out-of-scope edits, and CBSE .git/hooks injections', () => {
     const clean = evaluateDiffPolicy({
       changedFiles: ['tests/health.test.ts', 'tests/auth.spec.ts'],
@@ -59,5 +64,15 @@ describe('003 Anti-Reward-Hacking diff policy & orphan sandbox reaper', () => {
     const reaped = await reapOrphanSandboxes(fakeProvider, 'w1', new Set(['att-active']));
     expect(reaped).toEqual(['c-orphan-1', 'c-orphan-2']);
     expect(terminatedIds).toEqual(['c-orphan-1', 'c-orphan-2']);
+  });
+
+  it('parses renames and rejects unsafe paths and tree modes', () => {
+    const raw = ':100644 100644 a b R100\0safe/old.ts\0outside/new.ts\0';
+    expect(parseGitRawDiffZ(raw)[0]).toMatchObject({ oldPath: 'safe/old.ts', path: 'outside/new.ts', status: 'R100' });
+    expect(evaluateRawDiffPolicy({ rawDiffZ: raw, allowedWriteGlobs: ['safe/**'] }).allowed).toBe(false);
+    for (const [oldMode, newMode, forbidExecutables] of [['100644', '120000', false], ['160000', '160000', false], ['100644', '100755', true]] as const) {
+      const result = evaluateRawDiffPolicy({ rawDiffZ: `:${oldMode} ${newMode} a b M\0src/file\0`, forbidExecutables });
+      expect(result.allowed).toBe(false);
+    }
   });
 });
