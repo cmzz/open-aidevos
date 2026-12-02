@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { SandboxHandle, SandboxProvider } from '@aidevos-open/contracts';
-import { evaluateDiffPolicy, evaluateRawDiffPolicy, parseGitRawDiffZ } from './diff-policy.js';
+import {
+  evaluateCodeAntiLaziness,
+  evaluateDiffPolicy,
+  evaluateRawDiffPolicy,
+  parseGitRawDiffZ,
+} from './diff-policy.js';
 import { reapOrphanSandboxes, shouldMountWorkspaceReadOnly } from './docker-provider.js';
 
 describe('003 Anti-Reward-Hacking diff policy & orphan sandbox reaper', () => {
@@ -74,5 +79,147 @@ describe('003 Anti-Reward-Hacking diff policy & orphan sandbox reaper', () => {
       const result = evaluateRawDiffPolicy({ rawDiffZ: `:${oldMode} ${newMode} a b M\0src/file\0`, forbidExecutables });
       expect(result.allowed).toBe(false);
     }
+  });
+});
+
+describe('045 deterministic code anti-laziness gates', () => {
+  it('reports every untouched exact target path for a 028a-style shortcut', () => {
+    const result = evaluateCodeAntiLaziness({
+      changedFiles: [
+        'packages/sandbox/src/diff-policy.ts',
+        'packages/sandbox/src/diff-policy.test.ts',
+      ],
+      declaredTargetPaths: [
+        'packages/sandbox/src/diff-policy.ts',
+        'packages/sandbox/src/diff-policy.test.ts',
+        'apps/worker/src/index.ts',
+        'apps/worker/src/anti-laziness.test.ts',
+      ],
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(result.violations).toEqual([
+      {
+        code: 'MISSING_TARGET_PATH',
+        path: 'apps/worker/src/index.ts',
+        message: 'Declared target path "apps/worker/src/index.ts" has no changed file.',
+      },
+      {
+        code: 'MISSING_TARGET_PATH',
+        path: 'apps/worker/src/anti-laziness.test.ts',
+        message:
+          'Declared target path "apps/worker/src/anti-laziness.test.ts" has no changed file.',
+      },
+    ]);
+  });
+
+  it('matches directory prefixes and globs while normalizing (new), ./, and / annotations', () => {
+    const compliant = evaluateCodeAntiLaziness({
+      changedFiles: [
+        'packages/forge/src/github/client.ts',
+        'apps/web/src/app.ts',
+        'services/api/src/index.ts',
+        'services/api/src/index.test.ts',
+      ],
+      declaredTargetPaths: [
+        '/packages/forge/src/ (new)',
+        './apps/web/src/*.ts',
+        'services/api/src/index.ts(new)',
+      ],
+    });
+    expect(compliant).toEqual({ allowed: true, violations: [] });
+
+    const untouchedPrefixes = evaluateCodeAntiLaziness({
+      changedFiles: [
+        'packages/forge/src-old/client.ts',
+        'apps/web/src/app.tsx',
+        'tests/fixture.test.ts',
+      ],
+      declaredTargetPaths: ['packages/forge/src/', 'apps/web/src/*.ts'],
+    });
+    expect(untouchedPrefixes.allowed).toBe(false);
+    expect(untouchedPrefixes.violations.map((violation) => violation.path)).toEqual([
+      'packages/forge/src/',
+      'apps/web/src/*.ts',
+    ]);
+  });
+
+  it('rejects a 030b-style production source change with zero test delta', () => {
+    const result = evaluateCodeAntiLaziness({
+      changedFiles: ['src/parser.ts', 'src/parser.mjs'],
+      declaredTargetPaths: ['src/parser.ts', 'src/parser.mjs'],
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(result.violations).toEqual([
+      {
+        code: 'MISSING_TEST_DELTA',
+        path: 'src/parser.ts',
+        message:
+          'Production source changed without a test-file delta: src/parser.ts, src/parser.mjs. ' +
+          'Add or update at least one test file.',
+      },
+    ]);
+  });
+
+  it('allows docs, OpenSpec, YAML, and JSON-only changes without a test delta', () => {
+    const result = evaluateCodeAntiLaziness({
+      changedFiles: [
+        'README.md',
+        'CHANGELOG.md',
+        'openspec/changes/045/proposal.md',
+        'docs/architecture.md',
+        '.github/workflows/ci.yml',
+        'tsconfig.json',
+      ],
+    });
+
+    expect(result).toEqual({ allowed: true, violations: [] });
+  });
+
+  it('rejects an empty candidate diff', () => {
+    expect(evaluateCodeAntiLaziness({ changedFiles: [] })).toEqual({
+      allowed: false,
+      violations: [
+        {
+          code: 'EMPTY_CANDIDATE_DIFF',
+          message: 'Candidate diff is empty; implementation changes are required.',
+        },
+      ],
+    });
+  });
+
+  it('accepts a compliant candidate that covers every target and adds tests', () => {
+    const result = evaluateCodeAntiLaziness({
+      changedFiles: [
+        'packages/sandbox/src/diff-policy.ts',
+        'packages/sandbox/src/diff-policy.test.ts',
+        'apps/worker/src/index.ts',
+        'apps/worker/src/anti-laziness.test.ts',
+      ],
+      declaredTargetPaths: [
+        'packages/sandbox/src/diff-policy.ts',
+        'packages/sandbox/src/diff-policy.test.ts',
+        'apps/worker/src/index.ts',
+        'apps/worker/src/anti-laziness.test.ts',
+      ],
+    });
+
+    expect(result).toEqual({ allowed: true, violations: [] });
+  });
+
+  it('honors explicit target-coverage and test-delta opt-outs', () => {
+    const withoutCoverage = evaluateCodeAntiLaziness({
+      changedFiles: ['src/parser.ts', 'src/parser.test.ts'],
+      declaredTargetPaths: ['src/other.ts'],
+      enforceTargetPathCoverage: false,
+    });
+    expect(withoutCoverage).toEqual({ allowed: true, violations: [] });
+
+    const withoutTestDelta = evaluateCodeAntiLaziness({
+      changedFiles: ['src/parser.ts'],
+      requireTestsForSourceChanges: false,
+    });
+    expect(withoutTestDelta).toEqual({ allowed: true, violations: [] });
   });
 });
