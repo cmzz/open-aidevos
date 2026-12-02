@@ -20,6 +20,6 @@ The CLI command catalog ends at `compile-issue` and provides no `intakes` entry 
 - WHEN `aidevos intakes <projectId>` receives a non-OK response, THEN stdout contains the response JSON and the process exits with code `1`.
 
 ## Verification Commands
-- `pnpm typecheck`
-- `pnpm test`
 - `pnpm build`
+- `pnpm typecheck`
+- `pnpm --filter @aidevos-open/openspec test`
