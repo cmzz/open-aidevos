@@ -24,6 +24,8 @@ Usage:
   aidevos sync <projectId>                    Trigger repo-native OpenSpec sync
   aidevos dispatch <projectId> <specId...>    Dispatch batch wave runs
   aidevos watch                               List active Fleet runs
+  aidevos status [runId]                     Show run status and task details
+  aidevos logs <runId>                       Show live sandbox milestone logs
   aidevos compile-issue <num> <title> <body>  Compile an Issue into an OpenSpec draft bundle`);
   process.exit(0);
 }
@@ -99,6 +101,49 @@ if (cmd === 'dispatch') {
 if (cmd === 'watch') {
   const res = await fetch(`${baseUrl}/api/v1/runs`, { headers: headers() });
   console.log(JSON.stringify(await res.json(), null, 2));
+  process.exit(res.ok ? 0 : 1);
+}
+
+if (cmd === 'status') {
+  const runId = args[0];
+  const endpoint = runId ? `/api/v1/runs/${encodeURIComponent(runId)}` : '/api/v1/runs';
+  const res = await fetch(`${baseUrl}${endpoint}`, { headers: headers() });
+  const payload = await res.json();
+  if (runId && res.ok) {
+    const run = payload.run ?? payload;
+    console.log(JSON.stringify({
+      id: run.id, specChangeKey: run.specChangeKey, generation: run.generation,
+      state: run.state, headSha: run.headSha,
+      tasks: (payload.tasks ?? []).map((task) => ({
+        nodeKey: task.nodeKey, kind: task.kind, state: task.state, failureCode: task.failureCode,
+      })),
+    }, null, 2));
+  } else if (res.ok) {
+    console.log(JSON.stringify((payload.runs ?? []).map((run) => ({
+      id: run.id, specChangeKey: run.specChangeKey, generation: run.generation,
+      state: run.state, headSha: run.headSha,
+    })), null, 2));
+  } else {
+    console.error(JSON.stringify(payload, null, 2));
+  }
+  process.exit(res.ok ? 0 : 1);
+}
+
+if (cmd === 'logs') {
+  const runId = args[0];
+  if (!runId) {
+    console.error('Usage: aidevos logs <runId>');
+    process.exit(2);
+  }
+  const res = await fetch(`${baseUrl}/api/v1/runs/${encodeURIComponent(runId)}/logs`, { headers: headers() });
+  const payload = await res.json();
+  if (res.ok) {
+    const entries = payload.entries ?? [];
+    if (entries.length === 0) console.log('No log entries.');
+    else for (const entry of entries) console.log(`[${entry.timestamp ?? 'unknown'}] ${entry.stage}: ${entry.chunk}`);
+  } else {
+    console.error(JSON.stringify(payload, null, 2));
+  }
   process.exit(res.ok ? 0 : 1);
 }
 
