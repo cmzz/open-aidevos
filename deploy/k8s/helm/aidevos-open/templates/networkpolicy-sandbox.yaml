@@ -1,0 +1,59 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-sandbox-verifier-deny-all
+  labels:
+    app.kubernetes.io/name: aidevos-open
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    aidevos.io/role: verifier
+spec:
+  podSelector:
+    matchLabels:
+      aidevos.io/role: verifier
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-sandbox-agent-gateway-only
+  labels:
+    app.kubernetes.io/name: aidevos-open
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    aidevos.io/role: agent
+spec:
+  podSelector:
+    matchLabels:
+      aidevos.io/role: agent
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: llm-gateway
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: llm-gateway
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 4199

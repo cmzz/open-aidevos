@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-worker
+  labels:
+    app.kubernetes.io/name: aidevos-open
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aidevos-open
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: aidevos-open
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: {{ .Release.Name }}-worker
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: {{ .Values.worker.image }}
+          env:
+            - name: CONTROL_PLANE_URL
+              value: "http://{{ .Release.Name }}-control-plane:{{ .Values.controlPlane.port }}"
+            - name: WORKER_CONCURRENCY
+              value: {{ .Values.worker.concurrencyPerWorker | quote }}
+            - name: SANDBOX_PROVIDER
+              value: {{ .Values.worker.sandboxProvider | quote }}
+            - name: K8S_RUNTIME_CLASS
+              value: {{ .Values.worker.runtimeClassName | quote }}
+            - name: K8S_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: LLM_GATEWAY_ENDPOINT
+              value: {{ .Values.llmGateway.endpoint | quote }}
+            - name: LLM_GATEWAY_PROTOCOL
+              value: {{ .Values.llmGateway.protocol | quote }}
+            - name: LLM_GATEWAY_NETWORK
+              value: {{ .Values.llmGateway.network | quote }}
+            - name: LLM_GATEWAY_CA_CONFIG_MAP
+              value: {{ .Values.llmGateway.caBundleConfigMap | quote }}
+            - name: WORKER_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.workerAuthSecretName }}
+                  key: token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: corp-ca
+              mountPath: /etc/ssl/corp-ca
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: corp-ca
+          configMap:
+            name: {{ .Values.llmGateway.caBundleConfigMap }}

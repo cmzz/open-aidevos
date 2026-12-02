@@ -16,6 +16,38 @@ function headers(extra = {}) {
   };
 }
 
+function parseOptions(args, valueFlags, booleanFlags = {}) {
+  const positionals = [];
+  const options = {};
+
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index];
+    const booleanOption = Object.hasOwn(booleanFlags, argument) ? booleanFlags[argument] : undefined;
+    if (booleanOption) {
+      options[booleanOption] = true;
+      continue;
+    }
+
+    const valueOption = Object.hasOwn(valueFlags, argument) ? valueFlags[argument] : undefined;
+    if (valueOption) {
+      const value = args[index + 1];
+      if (value === undefined) {
+        return { error: `Missing value for ${argument}`, positionals, options };
+      }
+      options[valueOption] = value;
+      index += 1;
+      continue;
+    }
+
+    if (argument.startsWith('-')) {
+      return { error: `Unknown option: ${argument}`, positionals, options };
+    }
+    positionals.push(argument);
+  }
+
+  return { error: null, positionals, options };
+}
+
 if (!cmd || cmd === '--help' || cmd === '-h') {
   console.log(`aidevos-open CLI
 
@@ -23,10 +55,19 @@ Usage:
   aidevos lint [repoPath]                     Scan & lint openspec/changes/* locally
   aidevos sync <projectId>                    Trigger repo-native OpenSpec sync
   aidevos intakes <projectId>                 List project issue intakes
-  aidevos dispatch <projectId> <specId...>    Dispatch batch wave runs
+  aidevos capacity                            Show engineering capacity limits
+  aidevos dispatch <projectId> <specId...> [options]
+                                               Dispatch batch wave runs
+    --template <slug>                          Select the workflow template
+    --backend <name>                           Override the agent backend
+    --model <model>                            Override the agent model
+    --reviewer-model <model>                   Override the reviewer model
   aidevos watch                               List active Fleet runs
   aidevos status [runId]                     Show run status and task details
   aidevos logs <runId>                       Show live sandbox milestone logs
+  aidevos approve <runId> [--publish] [--comment <text>]
+                                               Approve the attested candidate
+  aidevos reject <runId> <reason...>          Reject the candidate with a reason
   aidevos compile-issue <num> <title> <body>  Compile an Issue into an OpenSpec draft bundle`);
   process.exit(0);
 }
@@ -69,6 +110,13 @@ if (cmd === 'compile-issue') {
   process.exit(0);
 }
 
+if (cmd === 'capacity') {
+  const res = await fetch(`${baseUrl}/api/v1/capacity`, { headers: headers() });
+  const payload = await res.json();
+  console.log(JSON.stringify(payload, null, 2));
+  process.exit(res.ok ? 0 : 1);
+}
+
 if (cmd === 'sync') {
   const projectId = args[0];
   if (!projectId) {
@@ -98,15 +146,39 @@ if (cmd === 'intakes') {
 }
 
 if (cmd === 'dispatch') {
-  const [projectId, ...specIds] = args;
-  if (!projectId || specIds.length === 0) {
-    console.error('Usage: aidevos dispatch <projectId> <specId...>');
+  const parsed = parseOptions(args, {
+    '--template': 'templateSlug',
+    '--backend': 'agentBackend',
+    '--model': 'agentModel',
+    '--reviewer-model': 'reviewerModel',
+  });
+  const usage = 'Usage: aidevos dispatch <projectId> <specId...> [--template <slug>] [--backend <name>] [--model <model>] [--reviewer-model <model>]';
+  if (parsed.error) {
+    console.error(parsed.error);
+    console.error(usage);
     process.exit(2);
   }
+
+  const [projectId, ...specIds] = parsed.positionals;
+  if (!projectId || specIds.length === 0) {
+    console.error(usage);
+    process.exit(2);
+  }
+
+  const batch = {
+    projectId,
+    specIds,
+    enforceWaveBarrier: true,
+  };
+  if (parsed.options.templateSlug) batch.templateSlug = parsed.options.templateSlug;
+  if (parsed.options.agentBackend) batch.agentBackend = parsed.options.agentBackend;
+  if (parsed.options.agentModel) batch.agentModel = parsed.options.agentModel;
+  if (parsed.options.reviewerModel) batch.reviewerModel = parsed.options.reviewerModel;
+
   const res = await fetch(`${baseUrl}/api/v1/batches`, {
     method: 'POST',
     headers: headers({ 'content-type': 'application/json' }),
-    body: JSON.stringify({ projectId, specIds, enforceWaveBarrier: true }),
+    body: JSON.stringify(batch),
   });
   console.log(JSON.stringify(await res.json(), null, 2));
   process.exit(res.ok ? 0 : 1);
@@ -158,6 +230,79 @@ if (cmd === 'logs') {
   } else {
     console.error(JSON.stringify(payload, null, 2));
   }
+  process.exit(res.ok ? 0 : 1);
+}
+
+if (cmd === 'approve') {
+  const parsed = parseOptions(
+    args,
+    { '--comment': 'comment' },
+    { '--publish': 'publishNow' },
+  );
+  const usage = 'Usage: aidevos approve <runId> [--publish] [--comment <text>]';
+  if (parsed.error) {
+    console.error(parsed.error);
+    console.error(usage);
+    process.exit(2);
+  }
+  if (parsed.positionals.length !== 1) {
+    console.error(usage);
+    process.exit(2);
+  }
+
+  const runId = parsed.positionals[0];
+  const runRes = await fetch(`${baseUrl}/api/v1/runs/${encodeURIComponent(runId)}`, {
+    headers: headers(),
+  });
+  const runPayload = await runRes.json();
+  if (!runRes.ok) {
+    console.error(JSON.stringify(runPayload, null, 2));
+    process.exit(1);
+  }
+
+  const run = runPayload.run ?? runPayload;
+  const generation = run.generation;
+  const headSha = run.headSha;
+  const diffSha = run.diffSha;
+  if (!headSha || !diffSha) {
+    console.error('Approval requires attested headSha and diffSha.');
+    process.exit(2);
+  }
+  if (!Number.isInteger(generation)) {
+    console.error('Approval requires an attested generation.');
+    process.exit(2);
+  }
+
+  const res = await fetch(`${baseUrl}/api/v1/runs/${encodeURIComponent(runId)}/approve`, {
+    method: 'POST',
+    headers: headers({ 'content-type': 'application/json' }),
+    body: JSON.stringify({
+      expectedGeneration: generation,
+      expectedHeadSha: headSha,
+      expectedDiffSha: diffSha,
+      publishNow: parsed.options.publishNow === true,
+      comment: parsed.options.comment ?? '',
+    }),
+  });
+  console.log(JSON.stringify(await res.json(), null, 2));
+  process.exit(res.ok ? 0 : 1);
+}
+
+if (cmd === 'reject') {
+  const usage = 'Usage: aidevos reject <runId> <reason...>';
+  const [runId, ...reasonParts] = args;
+  const reason = reasonParts.join(' ').trim();
+  if (!runId || !reason) {
+    console.error(usage);
+    process.exit(2);
+  }
+
+  const res = await fetch(`${baseUrl}/api/v1/runs/${encodeURIComponent(runId)}/reject`, {
+    method: 'POST',
+    headers: headers({ 'content-type': 'application/json' }),
+    body: JSON.stringify({ reason }),
+  });
+  console.log(JSON.stringify(await res.json(), null, 2));
   process.exit(res.ok ? 0 : 1);
 }
 
