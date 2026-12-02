@@ -450,3 +450,101 @@ describe('030b Six Deterministic Offline Anti-Slop Gates', () => {
     expect(gateFailedAt(disallowedCommand, 4)).toBe(false);
   });
 });
+
+describe('048a optional spec cross-review gate', () => {
+  it('preserves the exact six-gate output when cross-review is omitted', () => {
+    const fixture = createFixture();
+    const report = evaluateSpecSlopGates(fixture.input);
+
+    expect(report.gates).toHaveLength(6);
+    expect(report.gates.map((gate) => gate.key)).not.toContain('spec-cross-review');
+  });
+
+  it('appends Gate 7 for a heterogeneous approving review', () => {
+    const fixture = createFixture();
+    const report = evaluateSpecSlopGates({
+      ...fixture.input,
+      specCrossReview: {
+        passed: true,
+        verdict: 'approve',
+        summary: 'The proposal is concrete and safely testable.',
+        blockerReasons: [],
+        authorModel: 'model-author',
+        reviewerModel: 'model-reviewer',
+      },
+    });
+
+    expect(report).toMatchObject({ passed: true, violations: [] });
+    expect(report.gates).toHaveLength(7);
+    expect(report.gates[6]).toEqual({
+      gate: 7,
+      key: 'spec-cross-review',
+      passed: true,
+      violations: [],
+    });
+  });
+
+  it('fails closed on requested changes and attaches the review reasons', () => {
+    const fixture = createFixture();
+    const report = evaluateSpecSlopGates({
+      ...fixture.input,
+      specCrossReview: {
+        passed: true,
+        verdict: 'request_changes',
+        summary: 'Acceptance criteria do not define malformed-input behavior.',
+        blockerReasons: ['Add a deterministic malformed-input scenario.'],
+        authorModel: 'model-author',
+        reviewerModel: 'model-reviewer',
+      },
+    });
+
+    expect(report.passed).toBe(false);
+    expect(report.gates).toHaveLength(7);
+    expect(report.gates[6]?.passed).toBe(false);
+    expect(report.violations).toContainEqual(
+      expect.objectContaining({ gate: 7, code: 'SPEC_CROSS_REVIEW_REJECTED' }),
+    );
+    const rejection = report.violations.find(
+      (violation) => violation.code === 'SPEC_CROSS_REVIEW_REJECTED',
+    );
+    expect(rejection?.message).toContain(
+      'Acceptance criteria do not define malformed-input behavior.',
+    );
+    expect(rejection?.message).toContain(
+      'Add a deterministic malformed-input scenario.',
+    );
+  });
+
+  it('fails closed when cross-review does not pass or uses the same model', () => {
+    const fixture = createFixture();
+    const rejected = evaluateSpecSlopGates({
+      ...fixture.input,
+      specCrossReview: {
+        passed: false,
+        verdict: 'approve',
+        authorModel: 'model-author',
+        reviewerModel: 'model-reviewer',
+      },
+    });
+    const sameModel = evaluateSpecSlopGates({
+      ...fixture.input,
+      specCrossReview: {
+        passed: true,
+        verdict: 'approve',
+        authorModel: ' Model-Author ',
+        reviewerModel: 'model-author',
+      },
+    });
+
+    expect(rejected.violations).toContainEqual(
+      expect.objectContaining({ code: 'SPEC_CROSS_REVIEW_REJECTED' }),
+    );
+    expect(sameModel.passed).toBe(false);
+    expect(sameModel.violations).toContainEqual(
+      expect.objectContaining({ code: 'SPEC_CROSS_REVIEW_SAME_MODEL' }),
+    );
+    expect(sameModel.violations).not.toContainEqual(
+      expect.objectContaining({ code: 'SPEC_CROSS_REVIEW_REJECTED' }),
+    );
+  });
+});

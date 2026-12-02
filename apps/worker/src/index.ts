@@ -24,8 +24,11 @@ import { exportCleanCandidateBundle } from './git-mirror.js';
 import {
   buildAuthorSpecMissionPrompt,
   buildInvestigateMissionPrompt,
+  buildSpecCrossReviewPrompt,
   executeLintSpecVerification,
+  evaluateReproProbeResult,
   parseTargetPathsFromProposal,
+  parseSpecCrossReviewOutput,
   parseTriageReportOutput,
   rawIssueBodyFromInput,
   resolveSpecSlopProfile,
@@ -43,7 +46,10 @@ import {
 export {
   buildAuthorSpecMissionPrompt,
   buildInvestigateMissionPrompt,
+  buildSpecCrossReviewPrompt,
   executeLintSpecVerification,
+  evaluateReproProbeResult,
+  parseSpecCrossReviewOutput,
   parseTriageReportOutput,
   parseTargetPathsFromProposal,
   rawIssueBodyFromInput,
@@ -51,6 +57,9 @@ export {
   stageIssueSnapshot,
   type ExecuteLintSpecVerificationInput,
   type LintSpecVerificationReport,
+  type ReproProbeEvaluation,
+  type SpecCrossReviewOutput,
+  type SpecCrossReviewPromptInput,
   type SpecSlopGateResult,
   type SpecSlopGuardReport,
   type SpecSlopViolation,
@@ -118,6 +127,7 @@ export interface ClaimedPayload {
       allowedVerificationCommandPrefixes?: string[];
       existingChangeKeys?: string[];
       enforceAntiLaziness?: boolean;
+      expectFailure?: boolean;
       workflowTemplateSlug?: string;
     };
   };
@@ -1213,6 +1223,105 @@ export async function runWorkerOnce(options: {
     }
 
     if (task.kind === 'script') {
+      if (task.input.role === 'repro') {
+        const sourceRepo = project?.localRepoPath;
+        if (!sourceRepo || !fs.existsSync(sourceRepo)) {
+          throw new Error('Project localRepoPath missing for repro checkout');
+        }
+
+        const reproDir = path.join(scratchDir, 'repro');
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'safe.directory=*',
+            '-c',
+            'core.hooksPath=/dev/null',
+            'clone',
+            '--no-hardlinks',
+            sourceRepo,
+            reproDir,
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        runGit(reproDir, ['checkout', '--detach', run.baseSha]);
+        fs.chmodSync(scratchDir, 0o755);
+        makeTreeMode(reproDir, false);
+
+        const commands = task.input.commands ?? [];
+        if (commands.length === 0) {
+          throw new Error('Reproduction task missing deterministic commands (fail-closed)');
+        }
+        const expectFailure = task.input.expectFailure ?? true;
+        const timeoutSeconds = task.input.timeoutSeconds ?? 300;
+
+        await emitWorkerLog(config, claimed, 'repro_started');
+        activeHandle = await sandboxProvider.start({
+          attempt: {
+            orgId: run.orgId,
+            runId: run.id,
+            taskId: task.id,
+            generation: task.generation,
+            leaseEpoch: task.leaseEpoch,
+          },
+          input: { digest: run.baseSha, uri: `file://${reproDir}` },
+          toolchain: { imageDigest: config.sandboxImage, language: 'node' },
+          network: 'none',
+          readOnlyWorkspace: true,
+          limits: {
+            cpuMillis: 1000,
+            memoryMiB: 512,
+            pidsLimit: 128,
+            timeoutSeconds,
+          },
+          command: ['sh', '-c', commands.join(' && ')],
+          env: { CI: 'true', NO_COLOR: '1', FORCE_COLOR: '0' },
+          deadline: new Date(Date.now() + timeoutSeconds * 1000).toISOString(),
+        });
+
+        const res = await sandboxProvider.observe(activeHandle);
+        activeHandle = null;
+        await emitWorkerLog(config, claimed, 'repro_completed');
+        const evaluation = evaluateReproProbeResult({
+          exitCode: res.exitCode,
+          timedOut: res.timedOut,
+          expectFailure,
+        });
+
+        if (leaseLost) return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
+
+        const logs = `${res.stdout}\n${res.stderr}`.trim().slice(0, 4000);
+        await fetch(`${config.controlPlaneUrl}/api/v1/worker/complete`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            orgId: run.orgId,
+            runId: run.id,
+            taskId: task.id,
+            generation: task.generation,
+            leaseEpoch: task.leaseEpoch,
+            leaseOwner: config.workerId,
+            status: evaluation.passed ? 'succeeded' : 'failed',
+            failureCode: evaluation.failureCode,
+            exitCode: res.exitCode,
+            output: {
+              reproVerified: evaluation.reproVerified,
+              expectedFailure: expectFailure,
+              exitCode: res.exitCode,
+              timedOut: res.timedOut,
+              commands,
+              logs,
+            },
+          }),
+        });
+
+        return {
+          processed: true,
+          nodeKey: task.nodeKey,
+          status: evaluation.passed ? 'succeeded' : 'failed',
+        };
+      }
+
       if (task.input.role === 'lint_spec') {
         if (!candidateBundleUri || !candidateBundleUri.startsWith('file://') || !run.headSha) {
           throw new Error('Missing candidate bundle URI or headSha for lint_spec');

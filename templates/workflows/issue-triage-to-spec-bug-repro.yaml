@@ -1,0 +1,76 @@
+slug: issue-triage-to-spec-bug-repro
+version: 1
+name: Issue Triage to Spec (Bug Reproduction)
+description: Offline bug reproduction before path-locked bugfix OpenSpec authoring and verification
+nodes:
+  - key: investigate
+    kind: agent
+    role: investigate
+    backend: codex
+    modelRoute: triage-primary
+    network: gateway-only
+    readOnly: true
+    skipHydrate: true
+    timeoutSeconds: 600
+  - key: repro
+    kind: script
+    role: repro
+    expectFailure: true
+    network: none
+    readOnly: true
+    skipHydrate: true
+    commands:
+      - node ./scripts/reproduce-issue.js
+    timeoutSeconds: 300
+  - key: post_triage
+    kind: system
+  - key: author_spec
+    kind: agent
+    role: author_spec
+    backend: claude-code
+    modelRoute: spec-authoring
+    network: gateway-only
+    allowedWriteGlobs:
+      - openspec/changes/**
+    skipHydrate: true
+    timeoutSeconds: 900
+  - key: verify_spec
+    kind: script
+    role: lint_spec
+    skipHydrate: true
+    network: none
+    commands:
+      - pnpm lint:spec
+    immutablePaths:
+      - .github/workflows/**
+      - AGENTS.md
+      - WORKFLOW.md
+    timeoutSeconds: 300
+  - key: publish_spec_pr
+    kind: system
+    action: publish_pr
+edges:
+  - from: investigate
+    to: repro
+    kind: success
+    maxLoops: 0
+  - from: repro
+    to: post_triage
+    kind: success
+    maxLoops: 0
+  - from: post_triage
+    to: author_spec
+    kind: success
+    maxLoops: 0
+  - from: author_spec
+    to: verify_spec
+    kind: success
+    maxLoops: 0
+  - from: verify_spec
+    to: author_spec
+    kind: failure_loop
+    maxLoops: 2
+  - from: verify_spec
+    to: publish_spec_pr
+    kind: success
+    maxLoops: 0

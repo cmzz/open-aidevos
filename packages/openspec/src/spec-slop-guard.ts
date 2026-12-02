@@ -25,9 +25,17 @@ export interface SpecSlopGuardInput {
   allowedVerificationCommandPrefixes?: readonly string[];
   existingChangeKeys: readonly string[];
   maxTargetPaths?: number;
+  specCrossReview?: {
+    passed: boolean;
+    verdict?: 'approve' | 'request_changes';
+    summary?: string;
+    blockerReasons?: readonly string[];
+    authorModel?: string;
+    reviewerModel?: string;
+  };
 }
 
-export type SpecSlopGateNumber = 1 | 2 | 3 | 4 | 5 | 6;
+export type SpecSlopGateNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 export type SpecSlopGateKey =
   | 'spec-only-diff-and-file-mode'
@@ -35,7 +43,8 @@ export type SpecSlopGateKey =
   | 'anti-parrot-and-root-cause'
   | 'testable-criteria'
   | 'blast-radius-and-dedup'
-  | 'invariant-and-command-allowlist';
+  | 'invariant-and-command-allowlist'
+  | 'spec-cross-review';
 
 export interface SpecSlopViolation {
   gate: SpecSlopGateNumber;
@@ -704,6 +713,60 @@ function evaluateInvariantGate(
   }
 }
 
+function evaluateSpecCrossReviewGate(
+  review: NonNullable<SpecSlopGuardInput['specCrossReview']>,
+): SpecSlopGateResult {
+  const gate: SpecSlopGateResult = {
+    gate: 7,
+    key: 'spec-cross-review',
+    passed: true,
+    violations: [],
+  };
+  const authorModel = review.authorModel?.trim() ?? '';
+  const reviewerModel = review.reviewerModel?.trim() ?? '';
+  const normalizedAuthorModel = authorModel.toLowerCase();
+  const normalizedReviewerModel = reviewerModel.toLowerCase();
+
+  if (
+    authorModel.length > 0 &&
+    reviewerModel.length > 0 &&
+    normalizedAuthorModel === normalizedReviewerModel
+  ) {
+    gate.passed = false;
+    gate.violations.push({
+      gate: 7,
+      code: 'SPEC_CROSS_REVIEW_SAME_MODEL',
+      message:
+        `Spec cross-review rejected same-model author/reviewer pairing ` +
+        `"${normalizedAuthorModel}".`,
+    });
+  }
+
+  if (!review.passed || review.verdict === 'request_changes') {
+    const reviewDetails: string[] = [];
+    const summary = review.summary?.trim();
+    const blockerReasons = review.blockerReasons
+      ?.map((reason) => reason.trim())
+      .filter((reason) => reason.length > 0);
+
+    if (summary) reviewDetails.push(`summary="${summary}"`);
+    if (blockerReasons?.length) {
+      reviewDetails.push(`blockerReasons=${JSON.stringify(blockerReasons)}`);
+    }
+
+    gate.passed = false;
+    gate.violations.push({
+      gate: 7,
+      code: 'SPEC_CROSS_REVIEW_REJECTED',
+      message:
+        'Spec cross-review rejected the authored OpenSpec' +
+        (reviewDetails.length > 0 ? `: ${reviewDetails.join('; ')}` : '.'),
+    });
+  }
+
+  return gate;
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -743,6 +806,9 @@ export function evaluateSpecSlopGates(
   evaluateCriteriaGate(input, context, gates);
   evaluateBlastRadiusGate(input, context, gates);
   evaluateInvariantGate(input, context, gates);
+  if (input.specCrossReview !== undefined) {
+    gates.push(evaluateSpecCrossReviewGate(input.specCrossReview));
+  }
 
   return {
     gates,

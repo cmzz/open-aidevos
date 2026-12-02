@@ -121,6 +121,7 @@ export const SopNodeSchema = z.object({
   approverPolicy: z.string().min(1).optional(),
   action: z.enum(['publish_pr', 'collect_candidate']).optional(),
   readOnly: z.boolean().optional(),
+  expectFailure: z.boolean().optional(),
   timeoutSeconds: z.number().int().positive().max(7200).optional(),
   resourceLocks: z.array(z.string().min(1)).optional(),
 });
