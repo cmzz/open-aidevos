@@ -147,6 +147,7 @@ services:
       WORKER_ID: compose-worker-1
       WORKER_AUTH_TOKEN: compose-demo-worker-token
       WORKER_CONCURRENCY: "2"
+      AGENT_TIMEOUT_SECONDS: ${AGENT_TIMEOUT_SECONDS:-1500}
       SANDBOX_IMAGE: ${SANDBOX_IMAGE:-node:22-alpine}
       ENABLE_CONTAINER_HYDRATE: ${ENABLE_CONTAINER_HYDRATE:-false}
       CODEX_MODEL: ${CODEX_MODEL:-auto/gpt-6.1-sol}
