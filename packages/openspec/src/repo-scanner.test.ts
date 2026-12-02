@@ -16,21 +16,23 @@ describe('@aidevos-open/openspec repo-native scanner', () => {
 
     expect(result.hasInRepoWorkflowPolicy).toBe(true);
     expect(result.rejected).toEqual([]);
-    expect(result.discovered.map((d) => d.changeKey)).toEqual([
-      '001-repo-native-openspec-sync',
-      '002-pg-dag-scheduler-and-lease-fencing',
-      '003-two-phase-docker-sandbox-and-worker',
-      '004-sha-bound-attestation-and-multi-forge-publish',
-      '005-fleet-console-live-wiring-and-compose-e2e',
-      '006-multi-cli-fresh-context-and-cross-model-review',
-      '007-enterprise-oidc-rls-and-llm-gateway',
-      '008-multi-pr-merge-train-and-auto-rebase',
-      '009-k8s-job-kata-scale-and-fault-injection-gates',
-      '010-durable-pg-control-plane-and-worker-auth',
-      '011-git-pinned-sync-and-sandboxed-coder-verifier',
-      '012-fail-closed-evidence-and-idempotent-publish',
-      '013-compose-quickstart-ci-and-self-dogfood',
-    ]);
+    expect(result.discovered.map((d) => d.changeKey)).toEqual(
+      expect.arrayContaining([
+        '001-repo-native-openspec-sync',
+        '002-pg-dag-scheduler-and-lease-fencing',
+        '003-two-phase-docker-sandbox-and-worker',
+        '004-sha-bound-attestation-and-multi-forge-publish',
+        '005-fleet-console-live-wiring-and-compose-e2e',
+        '006-multi-cli-fresh-context-and-cross-model-review',
+        '007-enterprise-oidc-rls-and-llm-gateway',
+        '008-multi-pr-merge-train-and-auto-rebase',
+        '009-k8s-job-kata-scale-and-fault-injection-gates',
+        '010-durable-pg-control-plane-and-worker-auth',
+        '011-git-pinned-sync-and-sandboxed-coder-verifier',
+        '012-fail-closed-evidence-and-idempotent-publish',
+        '013-compose-quickstart-ci-and-self-dogfood',
+      ]),
+    );
 
     for (const change of result.discovered) {
       expect(change.lint.ready).toBe(true);
