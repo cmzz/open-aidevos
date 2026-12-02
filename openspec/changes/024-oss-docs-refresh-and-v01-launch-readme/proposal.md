@@ -25,4 +25,5 @@ During rapid self-bootstrapping (`010`–`023`), `aidevos-open` added auto-clone
 
 ## Verification Commands
 - `pnpm --filter @aidevos-open/contracts build`
+- `pnpm --filter @aidevos-open/openspec build`
 - `pnpm --filter @aidevos-open/openspec test`
