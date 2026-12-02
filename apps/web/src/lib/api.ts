@@ -24,6 +24,43 @@ export class ApiError extends Error {
 
 export type HeaderFactory = (extra?: Record<string, string>) => Record<string, string>;
 
+export interface IssueActionOptions {
+  enqueueSpecAuthoring?: boolean;
+  title?: string;
+}
+
+export interface IssueDecompositionChildInput {
+  title: string;
+  slug?: string;
+}
+
+export interface IssueDecompositionResult {
+  intake: IssueIntake;
+  plan: {
+    issueNumber: string;
+    title: string;
+    children: Array<{
+      title: string;
+      reservedChangeKey: string;
+    }>;
+  };
+  linkedSpecs: SpecRevision[];
+}
+
+export interface LeaseReapResult {
+  reapedTaskIds: string[];
+  pgReaped: number;
+}
+
+export interface TemplateValidationResult {
+  valid: true;
+  slug: string;
+  version: number;
+  definitionSha: string;
+  entryNodeKeys: string[];
+  topologicalOrder: string[];
+}
+
 async function requestJson<T>(
   url: string,
   getHeaders: HeaderFactory,
@@ -117,11 +154,30 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
       projectId: string,
       issueNumber: string,
       action: 'triage' | 'author-spec',
+      options?: IssueActionOptions,
     ): Promise<unknown> => {
       return requestJson(
         `/api/v1/projects/${projectId}/issue-intakes/${encodeURIComponent(issueNumber)}/${action}`,
         getHeaders,
-        { method: 'POST', body: JSON.stringify({}) },
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            enqueueSpecAuthoring: options?.enqueueSpecAuthoring ?? true,
+            ...(options?.title ? { title: options.title } : {}),
+          }),
+        },
+        onUnauthorized,
+      );
+    },
+    decomposeIssueIntake: async (
+      projectId: string,
+      issueNumber: string,
+      children: IssueDecompositionChildInput[],
+    ): Promise<IssueDecompositionResult> => {
+      return requestJson<IssueDecompositionResult>(
+        `/api/v1/projects/${projectId}/issue-intakes/${encodeURIComponent(issueNumber)}/decompose`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify({ children }) },
         onUnauthorized,
       );
     },
@@ -147,6 +203,14 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
         onUnauthorized,
       );
       return data.templates ?? [];
+    },
+    validateTemplate: async (definition: Record<string, unknown>): Promise<TemplateValidationResult> => {
+      return requestJson<TemplateValidationResult>(
+        '/api/v1/templates/validate',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(definition) },
+        onUnauthorized,
+      );
     },
     checkBatchOverlap: async (specs: Array<{ changeKey: string; targetPaths: string[] }>): Promise<OverlapPreview> => {
       return requestJson<OverlapPreview>(
@@ -219,6 +283,14 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
         if (err instanceof ApiError && err.status === 404) return null;
         throw err;
       }
+    },
+    reapExpiredLeases: async (): Promise<LeaseReapResult> => {
+      return requestJson<LeaseReapResult>(
+        '/api/v1/admin/reap-leases',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify({}) },
+        onUnauthorized,
+      );
     },
   };
 }

@@ -7,11 +7,13 @@ import {
   ExternalLink,
   GitBranch,
   History,
+  ListChecks,
   ShieldAlert,
   ShieldCheck,
   Terminal,
   XCircle,
 } from 'lucide-react';
+import { extractAuditorView } from '../../auditor-view';
 import { AttestationSeal } from '../../components/domain/AttestationSeal';
 import { GenerationBadge } from '../../components/domain/GenerationBadge';
 import { InvestigationCard } from '../../components/domain/InvestigationCard';
@@ -73,6 +75,29 @@ export function RunWorkbenchPage(): React.ReactElement {
         : [],
     [evidenceView],
   );
+
+  const auditorView = useMemo(
+    () => extractAuditorView(evidenceView?.evidence),
+    [evidenceView],
+  );
+  const criteriaPassCount = auditorView.criteriaVerdicts.filter(
+    (verdict) => verdict.status === 'pass',
+  ).length;
+  const antiLazinessCheckRows: Array<{ label: string; value: boolean | undefined; inverted?: boolean }> = [
+    {
+      label: 'Tests added or updated',
+      value: auditorView.antiLazinessChecks?.testsAddedOrUpdated,
+    },
+    {
+      label: 'No fail-open risks found',
+      value: auditorView.antiLazinessChecks?.failOpenRisksFound,
+      inverted: true,
+    },
+    {
+      label: 'Invariants preserved',
+      value: auditorView.antiLazinessChecks?.invariantsPreserved,
+    },
+  ];
 
   async function handleDecision(approve: boolean): Promise<void> {
     if (!evidenceView) return;
@@ -312,33 +337,144 @@ export function RunWorkbenchPage(): React.ReactElement {
           {activeTab === 'logs' && <SandboxStageStream logs={liveLogs} runState={run.state} />}
 
           {activeTab === 'gates' && (
-            <div className="space-y-3">
+            <div className="space-y-4">
+              <div className="surface-card p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
+                    <ListChecks className="h-4 w-4 text-[var(--accent-primary-text)]" />
+                    Independent Spec Auditor Checklist
+                  </div>
+                  <Badge
+                    variant={
+                      auditorView.criteriaVerdicts.length === 0
+                        ? 'neutral'
+                        : criteriaPassCount === auditorView.criteriaVerdicts.length
+                          ? 'success'
+                          : 'warning'
+                    }
+                  >
+                    {criteriaPassCount}/{auditorView.criteriaVerdicts.length} passed
+                  </Badge>
+                </div>
+                {auditorView.criteriaVerdicts.length === 0 ? (
+                  <p className="text-[12px] text-[var(--text-muted)]">
+                    No independent acceptance-criteria verdicts recorded for this generation.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {auditorView.criteriaVerdicts.map((verdict) => (
+                      <div
+                        key={`${verdict.criterion}:${verdict.status}:${verdict.evidence ?? ''}`}
+                        className="py-2 first:pt-0 last:pb-0"
+                      >
+                        <div className="flex items-start gap-2">
+                          <Badge variant={verdict.status === 'pass' ? 'success' : 'danger'}>
+                            {verdict.status.toUpperCase()}
+                          </Badge>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[12.5px] text-[var(--text-primary)]">{verdict.criterion}</div>
+                            {verdict.evidence ? (
+                              <code className="mt-1 block font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                                {verdict.evidence}
+                              </code>
+                            ) : (
+                              <div className="mt-1 text-[11px] text-[var(--text-muted)]">
+                                No file:line evidence recorded.
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="surface-card p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
+                    <ShieldAlert className="h-4 w-4 text-[var(--status-warning-fg)]" />
+                    Anti-Laziness Gate Violations
+                  </div>
+                  <Badge variant={auditorView.antiLazinessViolations.length > 0 ? 'danger' : 'success'}>
+                    {auditorView.antiLazinessViolations.length} violation
+                    {auditorView.antiLazinessViolations.length === 1 ? '' : 's'}
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {antiLazinessCheckRows.map((check) => {
+                    const passed = check.value === undefined ? null : check.inverted ? !check.value : check.value;
+                    return (
+                      <div
+                        key={check.label}
+                        className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-recessed)] px-2.5 py-2"
+                      >
+                        <div className="text-[11px] text-[var(--text-muted)]">{check.label}</div>
+                        <Badge variant={passed === null ? 'neutral' : passed ? 'success' : 'danger'}>
+                          {passed === null ? 'NOT RECORDED' : passed ? 'PASS' : 'FAIL'}
+                        </Badge>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {auditorView.antiLazinessViolations.length === 0 ? (
+                  <p className="text-[12px] text-[var(--text-muted)]">
+                    No deterministic anti-laziness violations recorded for this generation.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {auditorView.antiLazinessViolations.map((violation) => (
+                      <div
+                        key={`${violation.code}:${violation.path ?? ''}:${violation.message}`}
+                        className="rounded-[var(--radius-sm)] border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-2.5 py-2"
+                      >
+                        <div className="flex items-start gap-2">
+                          <Badge variant="danger">{violation.code}</Badge>
+                          <div className="min-w-0 flex-1">
+                            {violation.path && (
+                              <code className="block font-mono-tabular text-[11px] text-[var(--status-danger-fg)]">
+                                {violation.path}
+                              </code>
+                            )}
+                            <div className="mt-0.5 text-[11.5px] text-[var(--status-danger-fg)]">
+                              {violation.message}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {verificationRecords.length === 0 ? (
                 <div className="surface-card p-6 text-center text-[13px] text-[var(--text-muted)]">
                   No deterministic verification gate logs recorded yet.
                 </div>
               ) : (
-                verificationRecords.map((v) => {
-                  const exitCode = v.payload?.exitCode;
+                verificationRecords.map((verificationRecord) => {
+                  const exitCode = verificationRecord.payload?.exitCode;
                   const passed = exitCode === 0;
                   return (
                     <details
-                      key={v.id}
+                      key={verificationRecord.id}
                       open={!passed}
                       className="surface-card overflow-hidden"
                     >
                       <summary className="flex items-center justify-between gap-2 px-4 py-2.5 cursor-pointer hover:bg-[var(--surface-hover)] text-[13px]">
                         <div className="flex items-center gap-2 font-mono-tabular">
                           <Terminal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                          <span className="font-medium text-[var(--text-primary)]">{v.slot}</span>
+                          <span className="font-medium text-[var(--text-primary)]">{verificationRecord.slot}</span>
                           <Badge variant={passed ? 'success' : 'danger'}>
                             exit={String(exitCode ?? '?')}
                           </Badge>
                         </div>
-                        <ShaPill label="OBJ" sha={v.objectSha} length={10} />
+                        <ShaPill label="OBJ" sha={verificationRecord.objectSha} length={10} />
                       </summary>
                       <pre className="border-t border-[var(--border-subtle)] bg-[var(--surface-recessed)] p-3.5 text-[12px] font-mono-tabular overflow-x-auto leading-relaxed text-[var(--text-secondary)]">
-                        {stripAnsiCodes(String(v.payload?.logs ?? 'No stdout captured'))}
+                        {stripAnsiCodes(String(verificationRecord.payload?.logs ?? 'No stdout captured'))}
                       </pre>
                     </details>
                   );

@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, Layers, Play, Plus, Sparkles } from 'lucide-react';
+import { ExternalLink, GitFork, Layers, Play, Plus, Sparkles } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
-import { Input, Select } from '../../components/ui/Input';
+import { Input, Select, Textarea } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { useToast } from '../../components/ui/Toast';
 import {
@@ -23,6 +23,60 @@ function badgeVariantForPhase(phase: string): 'info' | 'warning' | 'success' | '
   return 'neutral';
 }
 
+interface TriageSummary {
+  classification: string;
+  confidence: string;
+  summary?: string;
+  citations: string[];
+  questions: string[];
+}
+
+function metadataRecord(value: unknown): Record<string, unknown> | null {
+  let candidate = value;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate);
+    } catch {
+      return null;
+    }
+  }
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null;
+  return candidate as Record<string, unknown>;
+}
+
+function metadataText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function citationLabel(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  const citation = metadataRecord(value);
+  if (!citation) return '';
+  const path = metadataText(citation.path) || metadataText(citation.file);
+  const line = typeof citation.line === 'number' && Number.isFinite(citation.line) ? citation.line : null;
+  return line === null ? path : `${path}:${line}`;
+}
+
+function stringList(value: unknown, label: (item: unknown) => string = metadataText): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map(label).map((item) => item.trim()).filter(Boolean);
+}
+
+function readTriageSummary(value: unknown): TriageSummary | null {
+  const report = metadataRecord(value);
+  if (!report) return null;
+  const citationValues = report.citations ?? report.codebaseCitations ?? report.groundedCitations ?? [];
+  const questionValues = report.clarifyingQuestions ?? report.questions ?? [];
+  const summary = metadataText(report.summary);
+  return {
+    classification: metadataText(report.classification) || 'unclassified',
+    confidence: metadataText(report.confidence) || 'unknown',
+    ...(summary ? { summary } : {}),
+    citations: stringList(citationValues, citationLabel),
+    questions: stringList(questionValues),
+  };
+}
+
 export function IssuesPage(): React.ReactElement {
   const { api, activeProject, activeProjectId, openSettings } = useWorkspace();
   const { pushToast } = useToast();
@@ -32,6 +86,9 @@ export function IssuesPage(): React.ReactElement {
   const [issueNumber, setIssueNumber] = useState('');
   const [actionKind, setActionKind] = useState<'triage' | 'author-spec'>('triage');
   const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const [decomposeOpen, setDecomposeOpen] = useState(false);
+  const [decomposeIssueNumber, setDecomposeIssueNumber] = useState('');
+  const [childTitles, setChildTitles] = useState('');
 
   const intakesQuery = useQuery({
     queryKey: ['issue-intakes', activeProjectId],
@@ -57,6 +114,44 @@ export function IssuesPage(): React.ReactElement {
       pushToast('ok', `Triggered '${action}' for Issue #${cleanNum}.`);
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : `Failed to run ${action} on Issue #${cleanNum}.`);
+    } finally {
+      setPendingKey(null);
+    }
+  }
+
+  async function runDecomposition(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!activeProjectId || !decomposeIssueNumber.trim()) return;
+    const issueNumber = decomposeIssueNumber.replace(/^#/, '').trim();
+    const children = childTitles
+      .split(/\r?\n/)
+      .map((title) => title.trim())
+      .filter(Boolean)
+      .map((title) => ({ title }));
+
+    if (children.length === 0) {
+      pushToast('err', 'Enter at least one child spec title.');
+      return;
+    }
+    if (children.length > 10) {
+      pushToast('err', 'Epic decomposition supports at most 10 child specs.');
+      return;
+    }
+
+    const key = `decompose:${issueNumber}`;
+    setPendingKey(key);
+    try {
+      await api.decomposeIssueIntake(activeProjectId, issueNumber, children);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['issue-intakes', activeProjectId] }),
+        queryClient.invalidateQueries({ queryKey: ['specs', activeProjectId] }),
+      ]);
+      setDecomposeOpen(false);
+      setDecomposeIssueNumber('');
+      setChildTitles('');
+      pushToast('ok', `Decomposed Issue #${issueNumber} into ${children.length} child OpenSpecs.`);
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : `Failed to decompose Issue #${issueNumber}.`);
     } finally {
       setPendingKey(null);
     }
@@ -117,6 +212,8 @@ export function IssuesPage(): React.ReactElement {
           {intakes.map((intake) => {
             const decomposed = extractDecomposedChangeKeys(intake.metadata);
             const specGen = extractSpecRevisionGeneration(intake.metadata);
+            const specPrUrl = metadataText(intake.metadata?.specPrUrl);
+            const triageSummary = readTriageSummary(intake.metadata?.triageReport);
             return (
               <div
                 key={`${intake.issueNumber}:${intake.reservedChangeKey}`}
@@ -135,6 +232,11 @@ export function IssuesPage(): React.ReactElement {
                       {formatIntakePhaseLabel(intake.phase)}
                     </Badge>
                     {intake.autoImplRequested && <Badge variant="accent">AUTO_IMPL</Badge>}
+                    {triageSummary && (
+                      <Badge variant={triageSummary.confidence === 'HIGH' ? 'success' : 'warning'}>
+                        TRIAGE {triageSummary.classification.toUpperCase()} · {triageSummary.confidence}
+                      </Badge>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2 flex-wrap text-[12px] text-[var(--text-secondary)]">
@@ -148,9 +250,25 @@ export function IssuesPage(): React.ReactElement {
                       </span>
                     )}
                     {decomposed.length > 0 && (
-                      <span className="font-mono-tabular text-[11.5px] text-[var(--text-muted)]">
-                        → {decomposed.join(', ')}
-                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-mono-tabular text-[11.5px] text-[var(--text-muted)]">1 → N</span>
+                        {decomposed.map((changeKey) => (
+                          <Badge key={changeKey} variant="info">
+                            {changeKey}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    {specPrUrl && (
+                      <a
+                        href={specPrUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[var(--status-info-fg)] hover:underline"
+                      >
+                        Draft Spec PR
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
                     )}
                     {intake.issueUrl && (
                       <a
@@ -164,6 +282,45 @@ export function IssuesPage(): React.ReactElement {
                       </a>
                     )}
                   </div>
+
+                  {triageSummary && (
+                    <details className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-recessed)]">
+                      <summary className="flex items-center justify-between gap-2 px-2.5 py-1.5 cursor-pointer text-[11.5px] text-[var(--text-secondary)]">
+                        <span className="font-medium text-[var(--text-primary)]">Triage Summary</span>
+                        <span className="font-mono-tabular">
+                          {triageSummary.classification.toUpperCase()} · {triageSummary.confidence}
+                        </span>
+                      </summary>
+                      <div className="border-t border-[var(--border-subtle)] px-2.5 py-2 space-y-2 text-[11.5px]">
+                        <p className="text-[var(--text-secondary)]">
+                          {triageSummary.summary || 'No narrative summary recorded.'}
+                        </p>
+                        {triageSummary.citations.length > 0 && (
+                          <div className="flex items-start gap-2">
+                            <span className="text-[var(--text-muted)] shrink-0">Evidence</span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {triageSummary.citations.map((citation) => (
+                                <code
+                                  key={citation}
+                                  className="font-mono-tabular rounded-[var(--radius-xs)] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-primary)]"
+                                >
+                                  {citation}
+                                </code>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {triageSummary.questions.length > 0 && (
+                          <div className="flex items-start gap-2">
+                            <span className="text-[var(--text-muted)] shrink-0">Questions</span>
+                            <span className="text-[var(--text-secondary)]">
+                              {triageSummary.questions.join(' · ')}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </details>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -176,6 +333,20 @@ export function IssuesPage(): React.ReactElement {
                   >
                     <Sparkles className="h-3.5 w-3.5" />
                     Triage
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={pendingKey === `decompose:${intake.issueNumber}`}
+                    disabled={pendingKey !== null}
+                    onClick={() => {
+                      setDecomposeIssueNumber(intake.issueNumber);
+                      setChildTitles('');
+                      setDecomposeOpen(true);
+                    }}
+                  >
+                    <GitFork className="h-3.5 w-3.5" />
+                    Decompose (1 {'->'} N)
                   </Button>
                   <Button
                     size="sm"
@@ -235,6 +406,41 @@ export function IssuesPage(): React.ReactElement {
             </Button>
             <Button type="submit" variant="primary" loading={pendingKey !== null}>
               Run Action
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={decomposeOpen}
+        onOpenChange={setDecomposeOpen}
+        title={`Decompose Epic #${decomposeIssueNumber}`}
+        description="Create up to 10 child OpenSpec titles from this Epic. Each non-empty line becomes one child spec."
+        size="sm"
+      >
+        <form onSubmit={(event) => void runDecomposition(event)} className="space-y-4">
+          <div>
+            <label className="block text-[12px] text-[var(--text-secondary)] mb-1">
+              Child Spec Titles (one per line)
+            </label>
+            <Textarea
+              rows={8}
+              value={childTitles}
+              onChange={(event) => setChildTitles(event.target.value)}
+              placeholder={'Improve issue parsing\nAdd parser regression tests'}
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setDecomposeOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              loading={pendingKey === `decompose:${decomposeIssueNumber}`}
+            >
+              Decompose Epic
             </Button>
           </div>
         </form>

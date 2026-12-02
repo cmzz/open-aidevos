@@ -1,12 +1,17 @@
-import React from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { Gauge, Lock, ShieldCheck } from 'lucide-react';
+import React, { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Gauge, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
+import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { useToast } from '../../components/ui/Toast';
 import { useWorkspace } from '../../lib/workspace';
 
 export function CapacityPage(): React.ReactElement {
   const { api, runs } = useWorkspace();
+  const queryClient = useQueryClient();
+  const { pushToast } = useToast();
+  const [reapingLeases, setReapingLeases] = useState(false);
 
   const capacityQuery = useQuery({
     queryKey: ['capacity'],
@@ -20,16 +25,36 @@ export function CapacityPage(): React.ReactElement {
   const locks = snapshot?.activeLocks ?? [];
   const policies = snapshot?.quotaPolicies ?? [];
 
+  async function reapExpiredLeases(): Promise<void> {
+    setReapingLeases(true);
+    try {
+      const result = await api.reapExpiredLeases();
+      const reapedCount = result.reapedTaskIds.length + result.pgReaped;
+      await queryClient.invalidateQueries({ queryKey: ['capacity'] });
+      pushToast('ok', `Reaped ${reapedCount} expired lease${reapedCount === 1 ? '' : 's'}.`);
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : 'Failed to reap expired leases.');
+    } finally {
+      setReapingLeases(false);
+    }
+  }
+
   return (
     <div className="p-6 max-w-[1440px] mx-auto space-y-5">
-      <div>
-        <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-          Capacity Guardrails &amp; Resource Locks
-        </h1>
-        <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
-          Engineering concurrency policies (<code className="font-mono-tabular">quota_policies</code>) and active
-          lexicographical <code className="font-mono-tabular">resource_locks</code> across isolated candidate branches.
-        </p>
+      <div className="flex items-start justify-between gap-4 flex-wrap">
+        <div>
+          <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+            Capacity Guardrails &amp; Resource Locks
+          </h1>
+          <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
+            Engineering concurrency policies (<code className="font-mono-tabular">quota_policies</code>) and active
+            lexicographical <code className="font-mono-tabular">resource_locks</code> across isolated candidate branches.
+          </p>
+        </div>
+        <Button variant="secondary" size="sm" loading={reapingLeases} onClick={() => void reapExpiredLeases()}>
+          <RefreshCw className="h-3.5 w-3.5" />
+          Reap Expired Leases
+        </Button>
       </div>
 
       {/* Live Engineering Telemetry Strip */}
