@@ -42,7 +42,7 @@ export function buildFreshContextCliPlan(input: {
 
   if (input.backend === 'codex') {
     const args: string[] = ['exec', '--ephemeral', '--skip-git-repo-check'];
-    if (input.containerized && !input.readOnly) {
+    if (input.containerized) {
       // Safe ONLY inside externally hardened Docker/Kata container (CapDrop=ALL, uid=10001, gateway-only)
       args.push('--dangerously-bypass-approvals-and-sandbox');
     } else {
