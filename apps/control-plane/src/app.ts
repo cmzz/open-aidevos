@@ -10,17 +10,18 @@ import {
   parseCrossModelReview,
 } from '@aidevos-open/coder';
 import {
+  GitOidSchema,
   ForgeKindSchema,
   type AttestationPayload,
   type Attestor,
   type CoderBackendName,
+  type ForgeEvent,
   type ForgeKind,
   type GitForgeAdapter,
   type WorkflowDefinition,
 } from '@aidevos-open/contracts';
 import {
   createDbPool,
-  PgOrchestrationRepository,
   withOrgTransaction,
 } from '@aidevos-open/db';
 import {
@@ -50,6 +51,15 @@ import {
   type OpenSpecInput,
 } from '@aidevos-open/openspec';
 import {
+  buildUntrustedIssueSnapshot,
+  evaluateIssueIntakeAdmission,
+  ISSUE_TRIAGE_TO_SPEC_BUG_TEMPLATE,
+  ISSUE_TRIAGE_TO_SPEC_FEATURE_TEMPLATE,
+  reserveIssueChangeKey,
+  selectIssueProfile,
+  type IssueIntakeAction,
+} from '@aidevos-open/issue-intake';
+import {
   buildOpenSpecArchivePath,
   DagSchedulerEngine,
   planBatchExecutionWaves,
@@ -61,6 +71,12 @@ import {
   type VerifiedIdentity,
 } from './auth/oidc.js';
 import { ControlPlaneOrchestrator } from './orchestrator-store.js';
+import {
+  createIssueIntakeRepository,
+  type IssueIntakeRepository,
+  type IssueIntakeRow,
+} from './issue-intake-store.js';
+import { PgIssueOrchestrationRepository } from './pg-issue-orchestration-repo.js';
 import { PgSpecStore } from './pg-spec-store.js';
 import { TrustedEvidenceAndPublisher } from './publisher-service.js';
 import {
@@ -77,6 +93,7 @@ export interface ControlPlaneOptions {
   enforceSegregationOfDuties?: boolean;
   pool?: Pool;
   specStore?: SpecStore;
+  issueIntakeRepository?: IssueIntakeRepository;
   scheduler?: DagSchedulerEngine;
   attestor?: Attestor;
   objectStore?: ObjectStore;
@@ -155,6 +172,31 @@ function timingSafeTokenEqual(provided: string, expected: string): boolean {
   const b = Buffer.from(expected, 'utf8');
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
+}
+
+function inferGitHubWebhookEventHeader(rawBody: string): string | undefined {
+  try {
+    const payload = JSON.parse(rawBody) as {
+      action?: string;
+      ref?: unknown;
+      after?: unknown;
+      pull_request?: unknown;
+      issue?: { pull_request?: unknown };
+      comment?: unknown;
+      review?: unknown;
+    };
+    if (payload.pull_request) return 'pull_request';
+    if (payload.review) return 'pull_request_review';
+    if (payload.comment && payload.issue?.pull_request) {
+      return 'pull_request_review_comment';
+    }
+    if (payload.comment && payload.issue) return 'issue_comment';
+    if (payload.issue) return 'issues';
+    if (typeof payload.ref === 'string' && 'after' in payload) return 'push';
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const BUILTIN_WORKFLOWS: WorkflowDefinition[] = [
@@ -269,6 +311,8 @@ const BUILTIN_WORKFLOWS: WorkflowDefinition[] = [
       { from: 'review_gate', to: 'publish', kind: 'success', maxLoops: 0 },
     ],
   },
+  ISSUE_TRIAGE_TO_SPEC_BUG_TEMPLATE,
+  ISSUE_TRIAGE_TO_SPEC_FEATURE_TEMPLATE,
 ];
 
 function buildDefaultAttestor(): Attestor {
@@ -312,8 +356,10 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     (process.env.DATABASE_URL && process.env.VITEST !== 'true'
       ? createDbPool(process.env.DATABASE_URL)
       : undefined);
-  const pgRepo = pgPool ? new PgOrchestrationRepository(pgPool) : null;
+  const pgRepo = pgPool ? new PgIssueOrchestrationRepository(pgPool) : null;
   const specStore = options.specStore ?? (pgPool ? new PgSpecStore(pgPool) : new InMemorySpecStore());
+  const issueIntakeRepository =
+    options.issueIntakeRepository ?? createIssueIntakeRepository(pgPool);
   const resolveTokenForProject = async (proj: ProjectRecord): Promise<string> => {
     if (proj.forgeSecretRef) {
       const resolved = await secretResolver.resolve(proj.forgeSecretRef).catch(() => '');
@@ -495,6 +541,188 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     return typeof actor === 'string' && actor.length > 0 ? actor : 'dev-operator@local';
   }
 
+  function appendIssueIntakeAudit(input: {
+    orgId: string;
+    runId?: string;
+    eventKey: string;
+    eventType: string;
+    actorSubject: string;
+    payload: Record<string, unknown>;
+  }): void {
+    publisher.appendAudit({
+      orgId: input.orgId,
+      runId: input.runId,
+      eventKey: input.eventKey,
+      eventType: input.eventType,
+      actorSubject: input.actorSubject,
+      payload: input.payload,
+    });
+  }
+
+  async function saveIssueIntake(input: {
+    orgId: string;
+    projectId: string;
+    issueNumber: string;
+    title: string;
+    issueUrl?: string | null;
+    profile?: 'bugfix' | 'feature';
+    phase?: IssueIntakeRow['phase'];
+    reservedChangeKey?: string;
+    autoImplRequested?: boolean;
+    triageCommentId?: string | null;
+    latestIssueSnapshotSha?: string | null;
+    metadata?: Record<string, unknown>;
+  }): Promise<{ intake: IssueIntakeRow; created: boolean }> {
+    const sourceKind = 'forge_issue';
+    const externalIssueId = input.issueNumber;
+    const existing = await issueIntakeRepository.findByExternalIssue(
+      input.orgId,
+      input.projectId,
+      sourceKind,
+      externalIssueId,
+    );
+    if (existing?.phase === 'closed' && input.phase !== 'closed') {
+      throw Object.assign(new Error('Issue intake is closed'), {
+        statusCode: 409,
+        code: 'ISSUE_INTAKE_CLOSED',
+      });
+    }
+
+    const metadata = { ...(existing?.metadata ?? {}), ...(input.metadata ?? {}) };
+    const reservedChangeKey =
+      input.reservedChangeKey ??
+      existing?.reservedChangeKey ??
+      reserveIssueChangeKey(input.issueNumber, input.title);
+    let intake = await issueIntakeRepository.upsertIntake({
+      orgId: input.orgId,
+      id: crypto.randomUUID(),
+      projectId: input.projectId,
+      sourceKind,
+      externalIssueId,
+      issueNumber: input.issueNumber,
+      issueUrl: input.issueUrl ?? existing?.issueUrl ?? null,
+      title: input.title,
+      reservedChangeKey,
+      profile: existing?.profile ?? input.profile ?? 'bugfix',
+      phase: existing?.phase ?? input.phase ?? 'triage_queued',
+      triageCommentId: input.triageCommentId ?? existing?.triageCommentId ?? null,
+      latestIssueSnapshotSha:
+        input.latestIssueSnapshotSha ?? existing?.latestIssueSnapshotSha ?? null,
+      clarificationsLeft: existing?.clarificationsLeft ?? 2,
+      autoImplRequested:
+        input.autoImplRequested ?? existing?.autoImplRequested ?? false,
+      metadata,
+    });
+
+    if (input.phase && intake.phase !== input.phase) {
+      const transitioned = await issueIntakeRepository.transitionPhase({
+        orgId: input.orgId,
+        intakeId: intake.id,
+        expectedPhase: intake.phase,
+        nextPhase: input.phase,
+      });
+      if (!transitioned) {
+        throw Object.assign(new Error('Issue intake phase changed concurrently'), {
+          statusCode: 409,
+          code: 'ISSUE_INTAKE_PHASE_CONFLICT',
+        });
+      }
+      intake = transitioned;
+    }
+
+    if (input.reservedChangeKey && intake.reservedChangeKey !== input.reservedChangeKey) {
+      const reserved = await issueIntakeRepository.reserveChangeKey({
+        orgId: input.orgId,
+        intakeId: intake.id,
+        changeKey: input.reservedChangeKey,
+      });
+      if (!reserved) {
+        throw Object.assign(new Error('Issue intake change key could not be reserved'), {
+          statusCode: 409,
+          code: 'ISSUE_INTAKE_CHANGE_KEY_CONFLICT',
+        });
+      }
+      intake = reserved;
+    }
+
+    if (input.autoImplRequested !== undefined) {
+      const updated = await issueIntakeRepository.updateTriageState({
+        orgId: input.orgId,
+        intakeId: intake.id,
+        autoImplRequested: input.autoImplRequested,
+      });
+      if (updated) intake = updated;
+    }
+
+    return { intake, created: !existing };
+  }
+
+  async function resolveIssueBaseSha(
+    project: ProjectRecord,
+    provided?: string,
+  ): Promise<string> {
+    const candidate = provided
+      ?? await forgeRegistry
+        .get(project.forgeKind)
+        .readRef(
+          {
+            forgeKind: project.forgeKind,
+            instance: project.forgeInstance,
+            id: project.forgeRepoId,
+          },
+          `refs/heads/${project.defaultBranch}`,
+        )
+        .catch(() => null);
+    const parsed = GitOidSchema.safeParse(candidate);
+    if (!parsed.success) {
+      throw Object.assign(new Error('A valid default-branch base SHA is required'), {
+        statusCode: 412,
+        code: 'MISSING_BASE_SHA',
+      });
+    }
+    return parsed.data;
+  }
+
+  async function enqueueSpecAuthoringRun(input: {
+    intake: IssueIntakeRow;
+    project: ProjectRecord;
+    baseSha: string;
+    actor: string;
+  }): Promise<{ created: boolean; runId: string }> {
+    const templateSlug = input.intake.profile === 'bugfix'
+      ? 'issue-triage-to-spec-bug'
+      : 'issue-triage-to-spec-feature';
+    const template = await orchestrator.findTemplate(input.intake.orgId, { templateSlug });
+    if (!template) {
+      throw Object.assign(new Error(`Workflow template not found: ${templateSlug}`), {
+        statusCode: 404,
+        code: 'TEMPLATE_NOT_FOUND',
+      });
+    }
+    const created = await orchestrator.createRun({
+      orgId: input.intake.orgId,
+      projectId: input.project.id,
+      specId: `issue-intake:${input.intake.id}`,
+      runKind: 'spec_authoring',
+      issueIntakeId: input.intake.id,
+      specChangeKey: input.intake.reservedChangeKey,
+      specBundleSha: crypto
+        .createHash('sha256')
+        .update(`issue-intake:${input.intake.id}:${input.intake.reservedChangeKey}`)
+        .digest('hex'),
+      template,
+      requestKey: `spec-authoring:${input.intake.id}:${input.intake.reservedChangeKey}`,
+      targetRef: `refs/heads/${input.project.defaultBranch}`,
+      baseSha: input.baseSha,
+      initiatedBy: input.actor,
+      specMeta: {
+        title: input.intake.title,
+        targetPaths: ['openspec/changes/**'],
+      },
+    });
+    return { created: created.created, runId: created.run.id };
+  }
+
   app.get('/healthz', async () => ({
     status: 'ok',
     service: 'aidevos-open-control-plane',
@@ -641,6 +869,173 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       const latestOnly = request.query.latestOnly !== 'false';
       const specs = await specStore.listSpecRevisions(orgId, request.params.id, { latestOnly });
       return { specs };
+    },
+  );
+
+  app.get<{ Params: { id: string } }>(
+    '/api/v1/projects/:id/issue-intakes',
+    async (request, reply) => {
+      if (authMode === 'oidc') {
+        const identity = verifiedIdentities.get(request);
+        if (!identity || !hasRequiredRole(identity, 'viewer')) {
+          return reply.code(403).send({ error: 'viewer_role_required' });
+        }
+      }
+      const orgId = resolveOrgId(request);
+      const project = await specStore.getProject(orgId, request.params.id);
+      if (!project) return reply.code(404).send({ error: 'project_not_found' });
+      return {
+        issueIntakes: await issueIntakeRepository.listProjectIntakes(orgId, project.id),
+      };
+    },
+  );
+
+  app.post<{
+    Params: { id: string; issueNumber: string };
+  }>(
+    '/api/v1/projects/:id/issue-intakes/:issueNumber/triage',
+    async (request, reply) => {
+      const orgId = resolveOrgId(request);
+      const actor = resolveActor(request);
+      const project = await specStore.getProject(orgId, request.params.id);
+      if (!project) return reply.code(404).send({ error: 'project_not_found' });
+
+      const body = unwrapBody<{
+        title?: string;
+        issueUrl?: string;
+        profile?: 'bugfix' | 'feature';
+        labels?: string[];
+        reservedChangeKey?: string;
+        enqueueSpecAuthoring?: boolean;
+        baseSha?: string;
+        metadata?: Record<string, unknown>;
+      }>(request.body);
+      const title = body?.title?.trim() || `Issue ${request.params.issueNumber}`;
+      const profile = body?.profile === 'bugfix' || body?.profile === 'feature'
+        ? body.profile
+        : selectIssueProfile({ labels: body?.labels });
+
+      try {
+        const saved = await saveIssueIntake({
+          orgId,
+          projectId: project.id,
+          issueNumber: request.params.issueNumber,
+          title,
+          issueUrl: body?.issueUrl,
+          profile,
+          phase: 'triage_queued',
+          reservedChangeKey: body?.reservedChangeKey?.trim() || undefined,
+          metadata: body?.metadata,
+        });
+        let specAuthoringRun: { created: boolean; runId: string } | undefined;
+        if (body?.enqueueSpecAuthoring) {
+          const baseSha = await resolveIssueBaseSha(project, body.baseSha);
+          specAuthoringRun = await enqueueSpecAuthoringRun({
+            intake: saved.intake,
+            project,
+            baseSha,
+            actor,
+          });
+        }
+        appendIssueIntakeAudit({
+          orgId,
+          runId: specAuthoringRun?.runId,
+          eventKey: `issue-rest-triage:${crypto.randomUUID()}`,
+          eventType: 'issue_intake_triage_queued',
+          actorSubject: actor,
+          payload: {
+            projectId: project.id,
+            issueNumber: request.params.issueNumber,
+            intakeId: saved.intake.id,
+            phase: saved.intake.phase,
+            specAuthoringRun,
+          },
+        });
+        return reply.code(saved.created ? 201 : 200).send({
+          intake: saved.intake,
+          specAuthoringRun,
+        });
+      } catch (err) {
+        const status = (err as { statusCode?: number }).statusCode ?? 400;
+        return reply.code(status).send({
+          error: (err as { code?: string }).code ?? 'issue_intake_triage_failed',
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+  );
+
+  app.post<{
+    Params: { id: string; issueNumber: string };
+  }>(
+    '/api/v1/projects/:id/issue-intakes/:issueNumber/author-spec',
+    async (request, reply) => {
+      const orgId = resolveOrgId(request);
+      const actor = resolveActor(request);
+      const project = await specStore.getProject(orgId, request.params.id);
+      if (!project) return reply.code(404).send({ error: 'project_not_found' });
+
+      const body = unwrapBody<{
+        title?: string;
+        issueUrl?: string;
+        profile?: 'bugfix' | 'feature';
+        labels?: string[];
+        authoringReviewId?: string;
+        authoringHeadSha?: string;
+        metadata?: Record<string, unknown>;
+      }>(request.body);
+      if (body?.authoringHeadSha && !GitOidSchema.safeParse(body.authoringHeadSha).success) {
+        return reply.code(400).send({ error: 'invalid_authoring_head_sha' });
+      }
+
+      const title = body?.title?.trim() || `Issue ${request.params.issueNumber}`;
+      const profile = body?.profile === 'bugfix' || body?.profile === 'feature'
+        ? body.profile
+        : selectIssueProfile({ labels: body?.labels });
+      const reservedChangeKey = reserveIssueChangeKey(request.params.issueNumber, title);
+      const metadata = {
+        ...(body?.metadata ?? {}),
+        ...(body?.authoringReviewId
+          ? { authoringReviewId: body.authoringReviewId }
+          : {}),
+        ...(body?.authoringHeadSha
+          ? { authoringHeadSha: body.authoringHeadSha }
+          : {}),
+      };
+
+      try {
+        const saved = await saveIssueIntake({
+          orgId,
+          projectId: project.id,
+          issueNumber: request.params.issueNumber,
+          title,
+          issueUrl: body?.issueUrl,
+          profile,
+          phase: 'spec_authoring',
+          reservedChangeKey,
+          metadata,
+        });
+        appendIssueIntakeAudit({
+          orgId,
+          eventKey: `issue-rest-author-spec:${crypto.randomUUID()}`,
+          eventType: 'issue_intake_spec_authoring',
+          actorSubject: actor,
+          payload: {
+            projectId: project.id,
+            issueNumber: request.params.issueNumber,
+            intakeId: saved.intake.id,
+            reservedChangeKey,
+            phase: saved.intake.phase,
+          },
+        });
+        return reply.code(saved.created ? 201 : 200).send({ intake: saved.intake });
+      } catch (err) {
+        const status = (err as { statusCode?: number }).statusCode ?? 400;
+        return reply.code(status).send({
+          error: (err as { code?: string }).code ?? 'issue_intake_author_spec_failed',
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
     },
   );
 
@@ -1533,6 +1928,404 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     return compileIssueToOpenSpecDraft(body);
   });
 
+  async function processIssueIntakeWebhook(input: {
+    event: ForgeEvent;
+    project: ProjectRecord;
+    adapter: GitForgeAdapter;
+    deliveryEventKey: string;
+  }): Promise<Record<string, unknown>> {
+    const { event, project, adapter } = input;
+    const issueNumber = event.issueNumber?.trim();
+    const repo = {
+      forgeKind: event.forgeKind,
+      instance: event.instance,
+      id: event.repoId,
+    };
+    const existingIntake = issueNumber
+      ? await issueIntakeRepository.findByExternalIssue(
+          project.orgId,
+          project.id,
+          'forge_issue',
+          issueNumber,
+        )
+      : null;
+    const activeSpecAuthoringRun = existingIntake
+      ? (await orchestrator.listRuns(project.orgId)).some(
+          (run) =>
+            run.runKind === 'spec_authoring' &&
+            run.issueIntakeId === existingIntake.id &&
+            !['published', 'failed', 'cancelled'].includes(run.state),
+        )
+      : false;
+    const admission = await evaluateIssueIntakeAdmission({
+      event,
+      repo,
+      adapter,
+      hasActiveSpecAuthoringRun: activeSpecAuthoringRun,
+      allowAutoTriageOnOpen: false,
+    });
+    appendIssueIntakeAudit({
+      orgId: project.orgId,
+      eventKey: `issue-admission:${input.deliveryEventKey}`,
+      eventType: 'issue_intake_admission_evaluated',
+      actorSubject: event.actor?.login ?? 'forge-webhook',
+      payload: {
+        projectId: project.id,
+        issueNumber,
+        action: event.type === 'issue_opened' ? 'triage' : undefined,
+        allowed: admission.allowed,
+        admissionReason: admission.reason,
+        admissionAction: admission.action,
+        actorType: admission.actorAccess?.actorType,
+        permission: admission.actorAccess?.permission,
+        runsCreated: 0,
+      },
+    });
+    if (!admission.allowed) {
+      return {
+        accepted: true,
+        synced: false,
+        issueIntakeAdmission: admission,
+        intakeId: existingIntake?.id ?? null,
+        runsCreated: 0,
+      };
+    }
+
+    if (!issueNumber || !adapter.readIssue) {
+      appendIssueIntakeAudit({
+        orgId: project.orgId,
+        eventKey: `issue-snapshot:${input.deliveryEventKey}`,
+        eventType: 'issue_intake_snapshot_failed',
+        actorSubject: event.actor?.login ?? 'forge-webhook',
+        payload: {
+          projectId: project.id,
+          issueNumber,
+          reason: !issueNumber ? 'missing_issue_number' : 'issue_reader_unavailable',
+          runsCreated: 0,
+        },
+      });
+      return {
+        accepted: false,
+        synced: false,
+        error: !issueNumber ? 'missing_issue_number' : 'issue_reader_unavailable',
+        issueIntakeAdmission: admission,
+        runsCreated: 0,
+        statusCode: 412,
+      };
+    }
+
+    try {
+      const issue = await adapter.readIssue(repo, issueNumber);
+      if (issue.number !== issueNumber) {
+        throw new Error('Forge issue identity mismatch');
+      }
+      const comments = adapter.listIssueComments
+        ? await adapter.listIssueComments(repo, issueNumber)
+        : [];
+      const snapshot = buildUntrustedIssueSnapshot({ issue, comments });
+      const profile = selectIssueProfile({ labels: issue.labels });
+      const action = admission.action as IssueIntakeAction;
+      const reservedChangeKey = action === 'author_spec'
+        ? reserveIssueChangeKey(issueNumber, issue.title)
+        : undefined;
+      const saved = await saveIssueIntake({
+        orgId: project.orgId,
+        projectId: project.id,
+        issueNumber,
+        title: issue.title,
+        issueUrl: issue.url,
+        profile,
+        phase:
+          action === 'author_spec'
+            ? 'spec_authoring'
+            : action === 'triage'
+              ? 'triage_queued'
+              : undefined,
+        reservedChangeKey,
+        autoImplRequested: action === 'request_auto_impl' ? true : undefined,
+        triageCommentId: event.commentId ?? existingIntake?.triageCommentId ?? null,
+        latestIssueSnapshotSha: snapshot.snapshotSha,
+        metadata: {
+          sourceIssueId: issue.id ?? issueNumber,
+          labels: issue.labels,
+          snapshot: {
+            hiddenCommentsStripped: snapshot.hiddenCommentsStripped,
+            secretsRedacted: snapshot.secretsRedacted,
+            truncated: snapshot.truncated,
+            byteLength: snapshot.byteLength,
+          },
+        },
+      });
+      appendIssueIntakeAudit({
+        orgId: project.orgId,
+        eventKey: `issue-upsert:${input.deliveryEventKey}`,
+        eventType: 'issue_intake_webhook_upserted',
+        actorSubject: admission.actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+        payload: {
+          projectId: project.id,
+          issueNumber,
+          intakeId: saved.intake.id,
+          action,
+          phase: saved.intake.phase,
+          reservedChangeKey: saved.intake.reservedChangeKey,
+          autoImplRequested: saved.intake.autoImplRequested,
+          latestIssueSnapshotSha: saved.intake.latestIssueSnapshotSha,
+          runsCreated: 0,
+        },
+      });
+      return {
+        accepted: true,
+        synced: false,
+        issueIntakeAdmission: admission,
+        intakeId: saved.intake.id,
+        intakePhase: saved.intake.phase,
+        runsCreated: 0,
+      };
+    } catch (err) {
+      const statusCode = (err as { statusCode?: number }).statusCode ?? 422;
+      appendIssueIntakeAudit({
+        orgId: project.orgId,
+        eventKey: `issue-upsert-failed:${input.deliveryEventKey}`,
+        eventType: 'issue_intake_webhook_failed',
+        actorSubject: event.actor?.login ?? 'forge-webhook',
+        payload: {
+          projectId: project.id,
+          issueNumber,
+          error: err instanceof Error ? err.message : String(err),
+          runsCreated: 0,
+        },
+      });
+      return {
+        accepted: false,
+        synced: false,
+        error: 'issue_intake_webhook_failed',
+        message: err instanceof Error ? err.message : String(err),
+        issueIntakeAdmission: admission,
+        runsCreated: 0,
+        statusCode,
+      };
+    }
+  }
+
+  async function executeSpecMergeHandoff(input: {
+    event: ForgeEvent;
+    project: ProjectRecord;
+    intake: IssueIntakeRow;
+    matchingRunId?: string;
+    deliveryEventKey: string;
+  }): Promise<Record<string, unknown>> {
+    const landingSha = GitOidSchema.safeParse(input.event.headSha);
+    const expectedTargetRef = `refs/heads/${input.project.defaultBranch}`;
+    if (!landingSha.success || input.event.targetRef !== expectedTargetRef) {
+      return {
+        accepted: false,
+        synced: false,
+        error: !landingSha.success ? 'missing_landing_sha' : 'non_default_branch',
+        intakeId: input.intake.id,
+        statusCode: 412,
+      };
+    }
+
+    try {
+      const summary = await specSync.syncProjectSpecs({
+        orgId: input.project.orgId,
+        projectId: input.project.id,
+        sourceShaOverride: landingSha.data,
+      });
+      const frozenSpec = [...summary.created, ...summary.unchanged].find(
+        (spec) =>
+          spec.state === 'frozen' &&
+          spec.changeKey === input.intake.reservedChangeKey &&
+          spec.sourceSha === landingSha.data,
+      );
+      if (!frozenSpec) {
+        appendIssueIntakeAudit({
+          orgId: input.project.orgId,
+          eventKey: `issue-spec-merge-failed:${input.deliveryEventKey}`,
+          eventType: 'issue_spec_merge_failed',
+          actorSubject: 'forge-webhook',
+          payload: {
+            intakeId: input.intake.id,
+            reason: 'frozen_spec_change_key_or_sha_mismatch',
+            reservedChangeKey: input.intake.reservedChangeKey,
+            landingSha: landingSha.data,
+          },
+        });
+        return {
+          accepted: false,
+          synced: false,
+          error: 'frozen_spec_change_key_or_sha_mismatch',
+          intakeId: input.intake.id,
+          landingSha: landingSha.data,
+          statusCode: 412,
+        };
+      }
+
+      let intake = await issueIntakeRepository.getIntake(input.project.orgId, input.intake.id);
+      if (!intake) {
+        return {
+          accepted: false,
+          synced: false,
+          error: 'issue_intake_not_found',
+          statusCode: 404,
+        };
+      }
+      if (intake.phase === 'spec_authoring' || intake.phase === 'spec_pr_open') {
+        const transitioned = await issueIntakeRepository.transitionPhase({
+          orgId: input.project.orgId,
+          intakeId: intake.id,
+          expectedPhase: intake.phase,
+          nextPhase: 'spec_merged',
+        });
+        if (!transitioned) {
+          return {
+            accepted: false,
+            synced: false,
+            error: 'issue_intake_phase_conflict',
+            intakeId: intake.id,
+            statusCode: 409,
+          };
+        }
+        intake = transitioned;
+      } else if (intake.phase !== 'spec_merged' && intake.phase !== 'impl_dispatched') {
+        return {
+          accepted: false,
+          synced: false,
+          error: 'invalid_spec_merge_phase',
+          intakeId: intake.id,
+          phase: intake.phase,
+          statusCode: 409,
+        };
+      }
+
+      const requestKey = `impl:finalization:${intake.id}:${landingSha.data}`;
+      appendIssueIntakeAudit({
+        orgId: input.project.orgId,
+        runId: input.matchingRunId,
+        eventKey: `issue-spec-merge:${input.deliveryEventKey}`,
+        eventType: 'issue_spec_merged',
+        actorSubject: 'forge-webhook',
+        payload: {
+          intakeId: intake.id,
+          specId: frozenSpec.id,
+          reservedChangeKey: intake.reservedChangeKey,
+          landingSha: landingSha.data,
+          phase: intake.phase,
+          path: intake.autoImplRequested ? 'auto_impl' : 'default',
+        },
+      });
+
+      if (!intake.autoImplRequested) {
+        return {
+          accepted: true,
+          synced: true,
+          intakeId: intake.id,
+          intakePhase: intake.phase,
+          landingSha: landingSha.data,
+          handoff: { path: 'default', specId: frozenSpec.id },
+        };
+      }
+
+      const template = await orchestrator.findTemplate(input.project.orgId, {
+        templateSlug: 'standard-feature',
+      });
+      if (!template) {
+        return {
+          accepted: false,
+          synced: true,
+          error: 'implementation_template_not_found',
+          intakeId: intake.id,
+          statusCode: 404,
+        };
+      }
+      const implementation = await orchestrator.createRun({
+        orgId: input.project.orgId,
+        projectId: input.project.id,
+        specId: frozenSpec.id,
+        runKind: 'implementation',
+        specChangeKey: frozenSpec.changeKey,
+        specBundleSha: frozenSpec.bundleSha,
+        template,
+        requestKey,
+        targetRef: expectedTargetRef,
+        baseSha: landingSha.data,
+        initiatedBy: 'forge-webhook',
+        specMeta: {
+          title: frozenSpec.title,
+          targetPaths: frozenSpec.targetPaths,
+          verificationCommands: frozenSpec.verificationCommands,
+        },
+      });
+      if (intake.phase === 'spec_merged') {
+        const transitioned = await issueIntakeRepository.transitionPhase({
+          orgId: input.project.orgId,
+          intakeId: intake.id,
+          expectedPhase: 'spec_merged',
+          nextPhase: 'impl_dispatched',
+        });
+        if (!transitioned) {
+          return {
+            accepted: false,
+            synced: true,
+            error: 'issue_intake_phase_conflict',
+            intakeId: intake.id,
+            requestKey,
+            statusCode: 409,
+          };
+        }
+        intake = transitioned;
+      }
+      appendIssueIntakeAudit({
+        orgId: input.project.orgId,
+        runId: implementation.run.id,
+        eventKey: `issue-impl-dispatch:${input.deliveryEventKey}:${landingSha.data}`,
+        eventType: 'issue_implementation_dispatched',
+        actorSubject: 'forge-webhook',
+        payload: {
+          intakeId: intake.id,
+          specId: frozenSpec.id,
+          requestKey,
+          runCreated: implementation.created,
+          landingSha: landingSha.data,
+        },
+      });
+      return {
+        accepted: true,
+        synced: true,
+        intakeId: intake.id,
+        intakePhase: intake.phase,
+        landingSha: landingSha.data,
+        handoff: {
+          path: 'auto_impl',
+          specId: frozenSpec.id,
+          runId: implementation.run.id,
+          runCreated: implementation.created,
+          requestKey,
+        },
+      };
+    } catch (err) {
+      const statusCode = (err as { statusCode?: number }).statusCode ?? 422;
+      appendIssueIntakeAudit({
+        orgId: input.project.orgId,
+        eventKey: `issue-spec-merge-error:${input.deliveryEventKey}`,
+        eventType: 'issue_spec_merge_failed',
+        actorSubject: 'forge-webhook',
+        payload: {
+          intakeId: input.intake.id,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      });
+      return {
+        accepted: false,
+        synced: false,
+        error: 'spec_merge_handoff_failed',
+        message: err instanceof Error ? err.message : String(err),
+        intakeId: input.intake.id,
+        statusCode,
+      };
+    }
+  }
+
   app.post<{ Params: { forgeKind: string } }>(
     '/api/v1/webhooks/:forgeKind',
     async (request, reply) => {
@@ -1552,6 +2345,14 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       const normalizedHeaders: Record<string, string | undefined> = {};
       for (const [k, v] of Object.entries(request.headers)) {
         normalizedHeaders[k.toLowerCase()] = Array.isArray(v) ? v[0] : v;
+      }
+      if (
+        (forgeKind === 'github' || forgeKind === 'ghe') &&
+        !normalizedHeaders['x-github-event']
+      ) {
+        normalizedHeaders['x-github-event'] = inferGitHubWebhookEventHeader(
+          rawBodyOf(request.body),
+        );
       }
 
       try {
@@ -1627,6 +2428,23 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           }
         }
 
+        if (
+          event.type === 'issue_opened' ||
+          event.type === 'issue_labeled' ||
+          event.type === 'issue_comment_created'
+        ) {
+          const result = await processIssueIntakeWebhook({
+            event,
+            project,
+            adapter,
+            deliveryEventKey,
+          });
+          const { statusCode, ...response } = result;
+          return typeof statusCode === 'number'
+            ? reply.code(statusCode).send(response)
+            : response;
+        }
+
         if (event.type === 'push' && event.targetRef !== `refs/heads/${project.defaultBranch}`) {
           return {
             accepted: true,
@@ -1651,6 +2469,75 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           const matchingRun = matching
             ? runs.find((run) => run.id === matching.runId)
             : undefined;
+
+          const projectIntakes = await issueIntakeRepository.listProjectIntakes(
+            project.orgId,
+            project.id,
+          );
+          const runLinkedIntakes = matchingRun
+            ? projectIntakes.filter((intake) =>
+                intake.id === matchingRun.issueIntakeId ||
+                (
+                  matchingRun.runKind === 'spec_authoring' &&
+                  intake.reservedChangeKey === matchingRun.specChangeKey
+                ),
+              )
+            : [];
+          const metadataLinkedIntakes = !matchingRun && event.reviewId && event.headSha
+            ? projectIntakes.filter((intake) =>
+                intake.metadata.authoringReviewId === event.reviewId &&
+                intake.metadata.authoringHeadSha === event.headSha,
+              )
+            : [];
+          const candidateIntakes = matchingRun ? runLinkedIntakes : metadataLinkedIntakes;
+          if (candidateIntakes.length > 1) {
+            return reply.code(409).send({
+              accepted: false,
+              synced: false,
+              eventType: event.type,
+              error: 'ambiguous_spec_authoring_intake',
+            });
+          }
+          const specIntake = candidateIntakes[0];
+          if (specIntake) {
+            if (matchingRun && matchingRun.headSha !== event.headSha) {
+              return reply.code(412).send({
+                accepted: false,
+                synced: false,
+                eventType: event.type,
+                error: 'spec_merge_head_sha_mismatch',
+                intakeId: specIntake.id,
+              });
+            }
+            const handoff = await executeSpecMergeHandoff({
+              event,
+              project,
+              intake: specIntake,
+              matchingRunId: matchingRun?.id,
+              deliveryEventKey,
+            });
+            const { statusCode, ...handoffResponse } = handoff;
+            if (handoff.accepted !== true) {
+              return typeof statusCode === 'number'
+                ? reply.code(statusCode).send({ eventType: event.type, ...handoffResponse })
+                : { eventType: event.type, ...handoffResponse };
+            }
+            if (matching && matchingRun) {
+              await publisher.markPullRequestState(
+                project.orgId,
+                matchingRun.id,
+                matching.generation,
+                'merged',
+              );
+              await orchestrator.onRunMergedReleaseNextWave(project.orgId, matchingRun.id);
+            }
+            return {
+              eventType: event.type,
+              mergedRunId: matchingRun?.id ?? null,
+              ...handoffResponse,
+            };
+          }
+
           if (!matching || !matchingRun) {
             return { accepted: true, synced: false, eventType: event.type, mergedRunId: null };
           }

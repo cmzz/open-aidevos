@@ -25,6 +25,8 @@ export interface OrchestratorRunView {
   orgId: string;
   projectId: string;
   specId: string;
+  runKind: 'implementation' | 'spec_authoring';
+  issueIntakeId?: string;
   specChangeKey: string;
   templateId: string;
   requestKey: string;
@@ -41,6 +43,11 @@ export interface OrchestratorRunView {
   createdAt: string;
   initiatedBy?: string;
 }
+
+type IssueRunLineage = {
+  runKind?: 'implementation' | 'spec_authoring';
+  issueIntakeId?: string;
+};
 
 export interface OrchestratorTaskView {
   id: string;
@@ -61,11 +68,14 @@ export interface OrchestratorTaskView {
 
 function mapPgRunToView(r: RunRow): OrchestratorRunView {
   const policy = r.policySnapshot ?? {};
+  const runKind = policy.runKind === 'spec_authoring' ? 'spec_authoring' : 'implementation';
   return {
     id: r.id,
     orgId: r.orgId,
     projectId: r.projectId,
-    specId: r.specId,
+    specId: runKind === 'spec_authoring' ? '' : r.specId,
+    runKind,
+    issueIntakeId: typeof policy.issueIntakeId === 'string' ? policy.issueIntakeId : undefined,
     specChangeKey: typeof policy.specChangeKey === 'string' ? policy.specChangeKey : r.requestKey,
     templateId: r.templateId,
     requestKey: r.requestKey,
@@ -103,12 +113,14 @@ function mapPgTaskToView(t: TaskRow): OrchestratorTaskView {
   };
 }
 
-function mapMemRunToView(r: ScheduledRun): OrchestratorRunView {
+function mapMemRunToView(r: ScheduledRun & IssueRunLineage): OrchestratorRunView {
   return {
     id: r.id,
     orgId: r.orgId,
     projectId: r.projectId,
     specId: r.specId,
+    runKind: r.runKind ?? 'implementation',
+    issueIntakeId: r.issueIntakeId,
     specChangeKey: r.specChangeKey,
     templateId: r.templateId,
     requestKey: r.requestKey,
@@ -256,6 +268,8 @@ export class ControlPlaneOrchestrator {
     orgId: string;
     projectId: string;
     specId: string;
+    runKind?: 'implementation' | 'spec_authoring';
+    issueIntakeId?: string;
     specChangeKey: string;
     specBundleSha: string;
     template: OrchestratorTemplateView;
@@ -275,6 +289,10 @@ export class ControlPlaneOrchestrator {
       model?: string;
     };
   }): Promise<{ created: boolean; run: OrchestratorRunView }> {
+    const runKind = input.runKind ?? 'implementation';
+    if (runKind === 'spec_authoring' && !input.issueIntakeId) {
+      throw new Error('spec_authoring run requires issueIntakeId');
+    }
     const waveMeta =
       input.waveMeta ??
       (input.waveBlocked
@@ -292,6 +310,9 @@ export class ControlPlaneOrchestrator {
         targetRef: input.targetRef,
         baseSha: input.baseSha,
       });
+      const memRun = res.run as ScheduledRun & IssueRunLineage;
+      memRun.runKind = runKind;
+      memRun.issueIntakeId = input.issueIntakeId;
       if (res.created && (input.specMeta || input.agentOverride)) {
         const memDetail = this.mem.getRun(input.orgId, res.run.id);
         if (memDetail) {
@@ -327,7 +348,10 @@ export class ControlPlaneOrchestrator {
           waveMeta.waveIndex,
         );
       }
-      return { created: res.created, run: { ...mapMemRunToView(res.run), initiatedBy: input.initiatedBy } };
+      return {
+        created: res.created,
+        run: { ...mapMemRunToView(memRun), initiatedBy: input.initiatedBy },
+      };
     }
 
     const runId = crypto.randomUUID();
@@ -336,6 +360,8 @@ export class ControlPlaneOrchestrator {
       .update(
         JSON.stringify({
           specId: input.specId,
+          runKind,
+          issueIntakeId: input.issueIntakeId,
           specBundleSha: input.specBundleSha,
           templateId: input.template.id,
           templateSha: input.template.definitionSha,
@@ -447,6 +473,8 @@ export class ControlPlaneOrchestrator {
         state: 'queued',
         policySnapshot: {
           specChangeKey: input.specChangeKey,
+          runKind,
+          issueIntakeId: input.issueIntakeId ?? null,
           initiatedBy: input.initiatedBy ?? 'system',
           waveBatchId: waveMeta?.batchId ?? null,
           waveIndex: waveMeta?.waveIndex ?? 1,
