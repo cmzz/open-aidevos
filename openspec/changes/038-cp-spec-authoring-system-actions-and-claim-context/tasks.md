@@ -1,7 +1,0 @@
-# Tasks: 038-cp-spec-authoring-system-actions-and-claim-context
-
-- [ ] Add optional `draft?: boolean` to `TrustedEvidenceAndPublisher.publishIdempotently` in `apps/control-plane/src/publisher-service.ts` and forward it to `adapter.upsertReview`, keeping all fail-closed SHA and attestation checks intact.
-- [ ] Add `apps/control-plane/src/spec-authoring-lifecycle.ts` implementing sanitized live issue snapshot capture, `/api/v1/worker/claim` context enrichment (`issueSnapshot`, `triageReport`, `upstreamOutputs.investigate`, `existingChangeKeys`), and Control Plane system-task execution for `post_triage` and `publish_spec_pr` (including fail-closed attestation, Draft Spec PR publication, hard-stop `awaiting_clarification`, and `triage_posted` gating).
-- [ ] Wire `spec-authoring-lifecycle.ts` into `apps/control-plane/src/app.ts` (`enqueueSpecAuthoringRun` with `DEFAULT_AGENT_BACKEND`/`DEFAULT_AGENT_MODEL` override, opt-in `enqueueSpecAuthoring` on `/author-spec`, `/api/v1/worker/claim` enrichment, and automatic `post_triage`/`publish_spec_pr` execution after `/api/v1/worker/complete`).
-- [ ] Add `apps/control-plane/src/spec-authoring-lifecycle.test.ts` covering the full `investigate -> post_triage -> author_spec -> verify_spec -> publish_spec_pr` lifecycle, hard-stop clarification gate, triage-only gate, and fail-closed `publish_spec_pr` precondition checks.
-- [ ] Verify with `pnpm build`, `pnpm typecheck`, `pnpm --filter @aidevos-open/control-plane test`, and `pnpm test`.
