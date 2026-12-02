@@ -1,0 +1,181 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { buildAgentMissionPrompt, restorePreviousGenerationCandidate } from './index.js';
+
+const temporaryDirectories: string[] = [];
+
+function makeTemporaryDirectory(): string {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-restore-test-'));
+  temporaryDirectories.push(directory);
+  return directory;
+}
+
+function runGit(cwd: string, args: string[]): string {
+  return execFileSync(
+    'git',
+    [
+      '-c',
+      'safe.directory=*',
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'user.name=aidevos-open-test',
+      '-c',
+      'user.email=test@aidevos-open.local',
+      ...args,
+    ],
+    {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  ).trim();
+}
+
+function commitFiles(
+  repository: string,
+  message: string,
+  files: Record<string, string | null>,
+): string {
+  for (const [relativePath, contents] of Object.entries(files)) {
+    const filePath = path.join(repository, relativePath);
+    if (contents === null) {
+      fs.rmSync(filePath, { force: true });
+      continue;
+    }
+
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, contents);
+  }
+
+  runGit(repository, ['add', '-A']);
+  runGit(repository, ['commit', '--no-gpg-sign', '-m', message]);
+  return runGit(repository, ['rev-parse', 'HEAD']);
+}
+
+afterEach(() => {
+  for (const directory of temporaryDirectories.splice(0)) {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+describe('restorePreviousGenerationCandidate', () => {
+  it('restores the highest-epoch same-base g1 bundle as g2 working-tree changes', () => {
+    const temporaryRoot = makeTemporaryDirectory();
+    const repository = path.join(temporaryRoot, 'repository');
+    const objectStoreRoot = path.join(temporaryRoot, 'objects');
+    const bundlesDir = path.join(objectStoreRoot, 'bundles');
+    fs.mkdirSync(repository, { recursive: true });
+    fs.mkdirSync(bundlesDir, { recursive: true });
+    runGit(repository, ['init']);
+
+    const baseSha = commitFiles(repository, 'base', {
+      'README.md': 'base\n',
+      'remove-me.txt': 'remove in candidate\n',
+    });
+    commitFiles(repository, 'low-epoch candidate', {
+      'selected.txt': 'low\n',
+    });
+    runGit(repository, ['bundle', 'create', path.join(bundlesDir, 'run-1-g1-e2.bundle'), 'HEAD']);
+
+    commitFiles(repository, 'highest-epoch candidate', {
+      'only-high.txt': 'high only\n',
+      'remove-me.txt': null,
+      'selected.txt': 'high\n',
+    });
+    runGit(repository, ['bundle', 'create', path.join(bundlesDir, 'run-1-g1-e10.bundle'), 'HEAD']);
+    runGit(repository, ['checkout', '--detach', baseSha]);
+
+    const restored = restorePreviousGenerationCandidate({
+      workdir: repository,
+      objectStoreRoot,
+      runId: 'run-1',
+      generation: 2,
+      baseSha,
+    });
+
+    expect(restored).toBe(true);
+    expect(runGit(repository, ['rev-parse', 'HEAD'])).toBe(baseSha);
+    expect(fs.readFileSync(path.join(repository, 'selected.txt'), 'utf8')).toBe('high\n');
+    expect(fs.readFileSync(path.join(repository, 'only-high.txt'), 'utf8')).toBe('high only\n');
+    expect(fs.existsSync(path.join(repository, 'remove-me.txt'))).toBe(false);
+
+    const changedPaths = runGit(repository, ['status', '--porcelain'])
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => line.replace(/^[ MADRCU?!]{1,2}\s+/, ''))
+      .sort();
+    expect(changedPaths).toEqual(['only-high.txt', 'remove-me.txt', 'selected.txt']);
+
+    const prompt = buildAgentMissionPrompt({
+      workdir: repository,
+      specChangeKey: '034-worker-incremental-rework-from-previous-generation',
+      generation: 2,
+      reworkBaseRestored: true,
+    });
+    expect(prompt).toContain("The previous generation's edits are already restored");
+    expect(prompt).toContain('Previous generation changes are restored for incremental repair');
+    expect(prompt).toContain('incremental repair');
+    expect(prompt).toContain('apply only the minimal fix needed to pass verification');
+  });
+
+  it('safely skips restoration when the run has been rebased to a newer baseSha', () => {
+    const temporaryRoot = makeTemporaryDirectory();
+    const repository = path.join(temporaryRoot, 'repository');
+    const objectStoreRoot = path.join(temporaryRoot, 'objects');
+    const bundlesDir = path.join(objectStoreRoot, 'bundles');
+    fs.mkdirSync(repository, { recursive: true });
+    fs.mkdirSync(bundlesDir, { recursive: true });
+    runGit(repository, ['init']);
+
+    const previousBaseSha = commitFiles(repository, 'previous base', {
+      'README.md': 'previous base\n',
+    });
+    commitFiles(repository, 'g1 candidate', {
+      'candidate-only.txt': 'previous candidate\n',
+    });
+    runGit(repository, ['bundle', 'create', path.join(bundlesDir, 'run-2-g1-e4.bundle'), 'HEAD']);
+
+    runGit(repository, ['checkout', '--detach', previousBaseSha]);
+    const rebasedBaseSha = commitFiles(repository, 'rebased base', {
+      'rebased-base.txt': 'new base\n',
+    });
+
+    const restored = restorePreviousGenerationCandidate({
+      workdir: repository,
+      objectStoreRoot,
+      runId: 'run-2',
+      generation: 2,
+      baseSha: rebasedBaseSha,
+    });
+
+    expect(restored).toBe(false);
+    expect(runGit(repository, ['rev-parse', 'HEAD'])).toBe(rebasedBaseSha);
+    expect(runGit(repository, ['status', '--porcelain'])).toBe('');
+    expect(fs.existsSync(path.join(repository, 'candidate-only.txt'))).toBe(false);
+    expect(fs.readFileSync(path.join(repository, 'rebased-base.txt'), 'utf8')).toBe('new base\n');
+  });
+
+  it('safely skips restoration when no previous-generation bundle exists', () => {
+    const temporaryRoot = makeTemporaryDirectory();
+    const repository = path.join(temporaryRoot, 'repository');
+    const objectStoreRoot = path.join(temporaryRoot, 'objects');
+    fs.mkdirSync(repository, { recursive: true });
+    runGit(repository, ['init']);
+    const baseSha = commitFiles(repository, 'base', { 'README.md': 'base\n' });
+
+    expect(
+      restorePreviousGenerationCandidate({
+        workdir: repository,
+        objectStoreRoot,
+        runId: 'run-3',
+        generation: 2,
+        baseSha,
+      }),
+    ).toBe(false);
+    expect(runGit(repository, ['status', '--porcelain'])).toBe('');
+  });
+});
