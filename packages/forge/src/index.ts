@@ -198,6 +198,114 @@ interface RestReviewThread {
   updated_at?: string;
 }
 
+interface GitLabUser {
+  username?: string;
+  name?: string;
+  id?: number | string;
+  type?: string;
+  bot?: boolean;
+}
+
+interface GitLabIssue {
+  id?: number | string;
+  iid?: number | string;
+  title?: string;
+  description?: string | null;
+  state?: string;
+  author?: GitLabUser;
+  labels?: Array<{ title?: string; name?: string } | string>;
+  web_url?: string;
+  created_at?: string;
+  updated_at?: string;
+  closed_at?: string | null;
+}
+
+interface GitLabNote {
+  id?: number | string;
+  body?: string | null;
+  note?: string | null;
+  author?: GitLabUser;
+  user?: GitLabUser;
+  web_url?: string;
+  created_at?: string;
+  updated_at?: string;
+  system?: boolean;
+  position?: {
+    new_path?: string;
+    new_line?: number | null;
+    old_path?: string;
+    old_line?: number | null;
+  };
+  resolved?: boolean;
+}
+
+interface GitLabReview {
+  id?: number | string;
+  iid?: number | string;
+  title?: string;
+  description?: string | null;
+  state?: string;
+  draft?: boolean;
+  work_in_progress?: boolean;
+  author?: GitLabUser;
+  user?: GitLabUser;
+  sha?: string;
+  source_branch?: string;
+  target_branch?: string;
+  web_url?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+interface GitLabDiscussion {
+  id?: number | string;
+  individual_note?: boolean;
+  notes?: GitLabNote[];
+  note?: GitLabNote;
+  resolved?: boolean;
+}
+
+interface GitLabWebhookPayload {
+  object_kind?: string;
+  user?: GitLabUser;
+  user_username?: string;
+  user_name?: string;
+  user_id?: number | string;
+  ref?: string;
+  after?: string;
+  commits?: Array<{ added?: string[]; modified?: string[]; removed?: string[] }>;
+  project?: { path_with_namespace?: string; web_url?: string };
+  object_attributes?: {
+    id?: number | string;
+    iid?: number | string;
+    action?: string;
+    state?: string;
+    title?: string;
+    description?: string | null;
+    note?: string | null;
+    noteable_type?: string;
+    noteable_id?: number | string;
+    target_branch?: string;
+    source_branch?: string;
+    last_commit?: { id?: string };
+    sha?: string;
+    labels?: Array<{ title?: string; name?: string } | string>;
+  };
+  issue?: { iid?: number | string; number?: number | string };
+  merge_request?: {
+    iid?: number | string;
+    last_commit?: { id?: string };
+    target_branch?: string;
+    source_branch?: string;
+  };
+  changes?: {
+    labels?: Array<{ title?: string; name?: string } | string> | {
+      previous?: Array<{ title?: string; name?: string } | string>;
+      current?: Array<{ title?: string; name?: string } | string>;
+    };
+  };
+}
+
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
@@ -340,6 +448,239 @@ function normalizeReviewThread(thread: RestReviewThread): ForgeReviewThread {
     url: thread.html_url,
     createdAt: thread.created_at,
     updatedAt: thread.updated_at,
+  };
+}
+
+function normalizeGitLabActor(user: GitLabUser | undefined): ForgeActor | undefined {
+  if (!user?.username) return undefined;
+  return normalizeActor({
+    login: user.username,
+    id: user.id,
+    type: user.bot ? 'Bot' : user.type ?? 'User',
+  });
+}
+
+function requiredGitLabActor(user: GitLabUser | undefined): ForgeActor {
+  const actor = normalizeGitLabActor(user);
+  if (!actor) {
+    throw new Error('GitLab response missing actor username (fail-closed)');
+  }
+  return actor;
+}
+
+function normalizeGitLabLabelNames(
+  labels:
+    | GitLabIssue['labels']
+    | NonNullable<GitLabWebhookPayload['object_attributes']>['labels'],
+): string[] {
+  return (labels ?? [])
+    .map((label) => (typeof label === 'string' ? label : label.title ?? label.name))
+    .filter((label): label is string => Boolean(label))
+    .sort();
+}
+
+function normalizeGitLabIssue(issue: GitLabIssue, fallbackIssueNumber: string): ForgeIssue {
+  const number = issue.iid === undefined ? fallbackIssueNumber : String(issue.iid);
+  if (!number) {
+    throw new Error('GitLab issue response missing issue iid (fail-closed)');
+  }
+  return {
+    id: issue.id === undefined ? undefined : String(issue.id),
+    number,
+    title: issue.title ?? '',
+    body: issue.description ?? '',
+    state: issue.state === 'closed' ? 'closed' : 'open',
+    author: requiredGitLabActor(issue.author),
+    labels: normalizeGitLabLabelNames(issue.labels),
+    url: issue.web_url ?? '',
+    createdAt: issue.created_at ?? '',
+    updatedAt: issue.updated_at ?? '',
+    closedAt: issue.closed_at ?? undefined,
+    authorAssociation: undefined,
+  };
+}
+
+function normalizeGitLabIssueComment(note: GitLabNote): ForgeIssueComment {
+  if (note.id === undefined) {
+    throw new Error('GitLab note response missing id (fail-closed)');
+  }
+  return {
+    id: String(note.id),
+    body: note.body ?? note.note ?? '',
+    author: requiredGitLabActor(note.author ?? note.user),
+    url: note.web_url ?? '',
+    createdAt: note.created_at ?? '',
+    updatedAt: note.updated_at ?? '',
+    authorAssociation: undefined,
+  };
+}
+
+function normalizeGitLabReview(review: GitLabReview, fallbackReviewId: string): ForgeReviewDetail {
+  const id = review.iid === undefined ? review.id : review.iid;
+  const normalizedId = id === undefined ? fallbackReviewId : String(id);
+  const headSha = review.sha;
+  const sourceBranch = review.source_branch;
+  const targetBranch = review.target_branch;
+  if (!normalizedId || !headSha || !sourceBranch || !targetBranch) {
+    throw new Error('GitLab review response missing exact head/source/target identity (fail-closed)');
+  }
+  const title = review.title ?? '';
+  return {
+    id: normalizedId,
+    title,
+    body: review.description ?? '',
+    state: review.state === 'merged' ? 'merged' : review.state === 'closed' ? 'closed' : 'open',
+    draft:
+      review.draft === true ||
+      review.work_in_progress === true ||
+      /^(?:Draft|WIP): /.test(title),
+    author: requiredGitLabActor(review.author ?? review.user),
+    headSha,
+    sourceRef: `refs/heads/${sourceBranch}`,
+    targetRef: `refs/heads/${targetBranch}`,
+    url: review.web_url ?? '',
+    createdAt: review.created_at ?? '',
+    updatedAt: review.updated_at ?? '',
+  };
+}
+
+function normalizeGitLabReviewThread(
+  note: GitLabNote,
+  resolved: boolean | undefined,
+): ForgeReviewThread {
+  if (note.id === undefined) {
+    throw new Error('GitLab review note response missing id (fail-closed)');
+  }
+  const path = note.position?.new_path ?? note.position?.old_path;
+  const line = note.position?.new_line ?? note.position?.old_line ?? undefined;
+  const side = note.position?.new_line != null ? 'RIGHT' : note.position?.old_line != null ? 'LEFT' : undefined;
+  return {
+    id: String(note.id),
+    body: note.body ?? note.note ?? '',
+    author: requiredGitLabActor(note.author ?? note.user),
+    path,
+    line,
+    side,
+    resolved: note.resolved ?? resolved,
+    url: note.web_url,
+    createdAt: note.created_at,
+    updatedAt: note.updated_at,
+  };
+}
+
+function normalizeGitLabPermission(value: unknown, actor: ForgeActor): ForgeActorPermission {
+  const accessLevel = Number(value);
+  if (!Number.isFinite(accessLevel)) return 'none';
+  if (actor.actorType === 'bot') return 'read';
+  if (accessLevel >= 50) return 'admin';
+  if (accessLevel >= 40) return 'maintain';
+  if (accessLevel >= 30) return 'write';
+  if (accessLevel >= 20) return 'read';
+  return 'none';
+}
+
+function gitLabWebhookActor(payload: GitLabWebhookPayload): ForgeActor | undefined {
+  const user =
+    payload.user ??
+    (payload.user_username || payload.user_name
+      ? {
+          username: payload.user_username ?? payload.user_name,
+          id: payload.user_id,
+        }
+      : undefined);
+  return normalizeGitLabActor(user);
+}
+
+function normalizeGitLabLabelName(payload: GitLabWebhookPayload): string | undefined {
+  const changes = payload.changes?.labels;
+  if (Array.isArray(changes)) {
+    return normalizeGitLabLabelNames(changes)[0];
+  }
+  if (changes) {
+    const current = normalizeGitLabLabelNames(changes.current);
+    const previous = new Set(normalizeGitLabLabelNames(changes.previous));
+    return current.find((label) => !previous.has(label)) ?? current[0];
+  }
+  return normalizeGitLabLabelNames(payload.object_attributes?.labels)[0];
+}
+
+function normalizeGitLabWebhookEventFields(
+  payload: GitLabWebhookPayload,
+): Omit<ForgeEvent, 'deliveryId' | 'forgeKind' | 'instance' | 'repoId' | 'payloadSha'> {
+  const attrs = payload.object_attributes;
+  const issue = payload.issue;
+  const mergeRequest = payload.merge_request;
+  const eventKind = payload.object_kind ?? '';
+  let type: ForgeEvent['type'] = 'unknown';
+
+  switch (eventKind) {
+    case 'issue':
+      if (attrs?.action === 'open' || attrs?.action === 'opened') {
+        type = 'issue_opened';
+      } else if (
+        attrs?.action === 'label' ||
+        attrs?.action === 'labeled' ||
+        (attrs?.action === 'update' && payload.changes?.labels)
+      ) {
+        type = 'issue_labeled';
+      }
+      break;
+    case 'note':
+      if (attrs?.noteable_type === 'MergeRequest' || mergeRequest) {
+        type = 'review_comment_created';
+      } else if (attrs?.noteable_type === 'Issue' || issue) {
+        type = 'issue_comment_created';
+      }
+      break;
+    case 'merge_request':
+      if (attrs) {
+        if (attrs.action === 'merge' || attrs.state === 'merged') type = 'review_merged';
+        else if (attrs.action === 'close' || attrs.state === 'closed') type = 'review_closed';
+        else type = 'review_updated';
+      }
+      break;
+    case 'push':
+      type = 'push';
+      break;
+  }
+
+  const issueNumber =
+    type === 'issue_opened' || type === 'issue_labeled'
+      ? String(attrs?.iid ?? issue?.iid ?? issue?.number ?? '')
+      : issue?.iid === undefined && issue?.number === undefined
+        ? undefined
+        : String(issue?.iid ?? issue?.number);
+  const reviewId =
+    type === 'review_comment_created'
+      ? mergeRequest?.iid === undefined
+        ? undefined
+        : String(mergeRequest.iid)
+      : attrs?.iid === undefined
+        ? undefined
+        : String(attrs.iid);
+
+  return {
+    type,
+    reviewId: type === 'issue_opened' || type === 'issue_labeled' ? undefined : reviewId,
+    headSha:
+      type === 'push'
+        ? payload.after
+        : attrs?.last_commit?.id ??
+          attrs?.sha ??
+          mergeRequest?.last_commit?.id,
+    targetRef:
+      type === 'push'
+        ? payload.ref
+        : attrs?.target_branch ?? mergeRequest?.target_branch
+          ? `refs/heads/${attrs?.target_branch ?? mergeRequest?.target_branch}`
+          : undefined,
+    changedPaths: type === 'push' ? changedPathsForPush({ commits: payload.commits }) : undefined,
+    actor: gitLabWebhookActor(payload),
+    issueNumber: issueNumber || undefined,
+    commentId: attrs?.id === undefined ? undefined : String(attrs.id),
+    commentBody: attrs?.note ?? undefined,
+    labelName: type === 'issue_labeled' ? normalizeGitLabLabelName(payload) : undefined,
+    reviewState: attrs?.state,
   };
 }
 
@@ -889,6 +1230,9 @@ export class GitLabForgeAdapter implements GitForgeAdapter {
       supportsExactShaCheck: true,
       supportsDraftReviews: true,
       reviewTerm: 'MR',
+      supportsIssueAuthorAssociation: false,
+      supportsHeadBoundReviewApproval: false,
+      supportsProtectedLandingProof: true,
     };
   }
 
@@ -1062,50 +1406,198 @@ export class GitLabForgeAdapter implements GitForgeAdapter {
     }
   }
 
+  async readIssue(repo: RepoRef, issueNumber: string): Promise<ForgeIssue> {
+    const token = await this.tokenResolver(repo);
+    const project = encodeURIComponent(repo.id);
+    const res = await this.http.request({
+      url: `${resolveGitLabApiBase(repo)}/projects/${project}/issues/${encodeURIComponent(issueNumber)}`,
+      method: 'GET',
+      headers: { 'private-token': token },
+    });
+    requireSuccessfulResponse(res, `GitLab readIssue ${repo.id}#${issueNumber}`);
+    return normalizeGitLabIssue(res.json as GitLabIssue, issueNumber);
+  }
+
+  async listIssueComments(repo: RepoRef, issueNumber: string): Promise<ForgeIssueComment[]> {
+    const token = await this.tokenResolver(repo);
+    const project = encodeURIComponent(repo.id);
+    const comments: ForgeIssueComment[] = [];
+    for (let page = 1; ; page += 1) {
+      const res = await this.http.request({
+        url: `${resolveGitLabApiBase(repo)}/projects/${project}/issues/${encodeURIComponent(issueNumber)}/notes?per_page=100&page=${page}`,
+        method: 'GET',
+        headers: { 'private-token': token },
+      });
+      requireSuccessfulResponse(res, `GitLab listIssueComments ${repo.id}#${issueNumber}`);
+      const pageNotes = Array.isArray(res.json) ? (res.json as GitLabNote[]) : [];
+      comments.push(
+        ...pageNotes.filter((note) => note.system !== true).map(normalizeGitLabIssueComment),
+      );
+      if (pageNotes.length < 100) break;
+    }
+    return comments;
+  }
+
+  async readActorAccess(repo: RepoRef, actor: ForgeActor | string): Promise<ForgeActorAccess> {
+    const token = await this.tokenResolver(repo);
+    const actorInput = typeof actor === 'string' ? { login: actor, actorType: 'unknown' as const } : actor;
+    const memberId = actorInput.id ?? actorInput.login;
+    const project = encodeURIComponent(repo.id);
+    const res = await this.http.request({
+      url: `${resolveGitLabApiBase(repo)}/projects/${project}/members/all/${encodeURIComponent(String(memberId))}`,
+      method: 'GET',
+      headers: { 'private-token': token },
+    });
+    requireSuccessfulResponse(res, `GitLab readActorAccess ${repo.id}:${actorInput.login}`);
+    const data = res.json as { username?: string; id?: number | string; access_level?: number; bot?: boolean };
+    const resolvedActor =
+      normalizeGitLabActor({
+        username: data.username,
+        id: data.id,
+        bot: data.bot,
+      }) ??
+      actorInput;
+    return {
+      ...resolvedActor,
+      permission: normalizeGitLabPermission(data.access_level, resolvedActor),
+    };
+  }
+
+  async upsertIssueComment(input: UpsertIssueCommentInput): Promise<ForgeIssueComment> {
+    const token = await this.tokenResolver(input.repo);
+    const project = encodeURIComponent(input.repo.id);
+    const headers = {
+      'private-token': token,
+      'content-type': 'application/json',
+    };
+    const marker = issueMarker(input.markerKey);
+    const existing = (await this.listIssueComments(input.repo, input.issueNumber)).find((comment) =>
+      comment.body.includes(marker),
+    );
+    const body = commentWithMarker(input.body, input.markerKey);
+
+    if (existing) {
+      const res = await this.http.request({
+        url: `${resolveGitLabApiBase(input.repo)}/projects/${project}/issues/${encodeURIComponent(input.issueNumber)}/notes/${encodeURIComponent(existing.id)}`,
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ body }),
+      });
+      requireSuccessfulResponse(res, `GitLab upsertIssueComment ${input.repo.id}#${input.issueNumber}`);
+      return normalizeGitLabIssueComment(res.json as GitLabNote);
+    }
+
+    const res = await this.http.request({
+      url: `${resolveGitLabApiBase(input.repo)}/projects/${project}/issues/${encodeURIComponent(input.issueNumber)}/notes`,
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ body }),
+    });
+    requireSuccessfulResponse(res, `GitLab upsertIssueComment ${input.repo.id}#${input.issueNumber}`);
+    return normalizeGitLabIssueComment(res.json as GitLabNote);
+  }
+
+  async setLabels(input: SetIssueLabelsInput): Promise<void> {
+    const token = await this.tokenResolver(input.repo);
+    const project = encodeURIComponent(input.repo.id);
+    const res = await this.http.request({
+      url: `${resolveGitLabApiBase(input.repo)}/projects/${project}/issues/${encodeURIComponent(input.issueNumber)}`,
+      method: 'PUT',
+      headers: {
+        'private-token': token,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ labels: input.labels }),
+    });
+    requireSuccessfulResponse(res, `GitLab setLabels ${input.repo.id}#${input.issueNumber}`);
+  }
+
+  async readReview(repo: RepoRef, reviewId: string): Promise<ForgeReviewDetail> {
+    const token = await this.tokenResolver(repo);
+    const project = encodeURIComponent(repo.id);
+    const res = await this.http.request({
+      url: `${resolveGitLabApiBase(repo)}/projects/${project}/merge_requests/${encodeURIComponent(reviewId)}`,
+      method: 'GET',
+      headers: { 'private-token': token },
+    });
+    requireSuccessfulResponse(res, `GitLab readReview ${repo.id}#${reviewId}`);
+    return normalizeGitLabReview(res.json as GitLabReview, reviewId);
+  }
+
+  async listReviewThreads(repo: RepoRef, reviewId: string): Promise<ForgeReviewThread[]> {
+    const token = await this.tokenResolver(repo);
+    const project = encodeURIComponent(repo.id);
+    const res = await this.http.request({
+      url: `${resolveGitLabApiBase(repo)}/projects/${project}/merge_requests/${encodeURIComponent(reviewId)}/discussions`,
+      method: 'GET',
+      headers: { 'private-token': token },
+    });
+    requireSuccessfulResponse(res, `GitLab listReviewThreads ${repo.id}#${reviewId}`);
+    const discussions = Array.isArray(res.json) ? (res.json as GitLabDiscussion[]) : [];
+    return discussions.flatMap((discussion) => {
+      const notes = discussion.notes ?? (discussion.note ? [discussion.note] : []);
+      return notes
+        .filter((note) => note.system !== true)
+        .map((note) => normalizeGitLabReviewThread(note, discussion.resolved));
+    });
+  }
+
+  async closeReview(input: ForgeReviewReference): Promise<void> {
+    await this.assertReviewHeadSha(input);
+    const token = await this.tokenResolver(input.repo);
+    const project = encodeURIComponent(input.repo.id);
+    const res = await this.http.request({
+      url: `${resolveGitLabApiBase(input.repo)}/projects/${project}/merge_requests/${encodeURIComponent(input.reviewId)}`,
+      method: 'PUT',
+      headers: {
+        'private-token': token,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ state_event: 'close' }),
+    });
+    requireSuccessfulResponse(res, `GitLab closeReview ${input.repo.id}#${input.reviewId}`);
+  }
+
+  async markReviewReady(input: ForgeReviewReference): Promise<void> {
+    const review = await this.assertReviewHeadSha(input);
+    const token = await this.tokenResolver(input.repo);
+    const project = encodeURIComponent(input.repo.id);
+    const res = await this.http.request({
+      url: `${resolveGitLabApiBase(input.repo)}/projects/${project}/merge_requests/${encodeURIComponent(input.reviewId)}`,
+      method: 'PUT',
+      headers: {
+        'private-token': token,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ title: review.title.replace(/^(?:Draft|WIP): /, '') }),
+    });
+    requireSuccessfulResponse(res, `GitLab markReviewReady ${input.repo.id}#${input.reviewId}`);
+  }
+
+  private async assertReviewHeadSha(input: ForgeReviewReference): Promise<ForgeReviewDetail> {
+    const review = await this.readReview(input.repo, input.reviewId);
+    if (review.headSha !== input.expectedHeadSha) {
+      throw new Error(
+        `GitLab review !${input.reviewId} head SHA drift: expected ${input.expectedHeadSha}, got ${review.headSha}`,
+      );
+    }
+    return review;
+  }
+
   async verifyAndNormalizeWebhook(raw: RawWebhook): Promise<ForgeEvent> {
     const token = raw.headers['x-gitlab-token'] ?? '';
     if (!timingSafeHexEqual(token, raw.secret)) {
       throw new Error('Invalid GitLab webhook token');
     }
-    const payload = JSON.parse(raw.rawBody) as {
-      object_kind?: string;
-      ref?: string;
-      after?: string;
-      commits?: Array<{ added?: string[]; modified?: string[]; removed?: string[] }>;
-      project?: { path_with_namespace?: string; web_url?: string };
-      object_attributes?: {
-        iid?: number;
-        action?: string;
-        state?: string;
-        target_branch?: string;
-        last_commit?: { id?: string };
-      };
-    };
-    const attrs = payload.object_attributes;
+    const payload = JSON.parse(raw.rawBody) as GitLabWebhookPayload;
     const eventHeader = payload.object_kind ?? '';
-    let type: ForgeEvent['type'] = 'unknown';
-    let changedPaths: string[] | undefined;
-
-    switch (eventHeader) {
-      case 'merge_request':
-        if (attrs) {
-          if (attrs.action === 'merge' || attrs.state === 'merged') type = 'review_merged';
-          else if (attrs.action === 'close' || attrs.state === 'closed') type = 'review_closed';
-          else type = 'review_updated';
-        }
-        break;
-      case 'push':
-        type = 'push';
-        changedPaths = [
-          ...new Set(
-            (payload.commits ?? []).flatMap((commit) => [
-              ...(commit.added ?? []),
-              ...(commit.modified ?? []),
-              ...(commit.removed ?? []),
-            ]),
-          ),
-        ].sort();
-        break;
+    let instance = 'gitlab.local';
+    if (payload.project?.web_url) {
+      try {
+        instance = new URL(payload.project.web_url).host;
+      } catch {
+        instance = 'gitlab.local';
+      }
     }
     return {
       deliveryId:
@@ -1117,17 +1609,10 @@ export class GitLabForgeAdapter implements GitForgeAdapter {
           raw.rawBody,
         ),
       forgeKind: 'gitlab',
-      instance: payload.project?.web_url ? new URL(payload.project.web_url).host : 'gitlab.local',
+      instance,
       repoId: payload.project?.path_with_namespace ?? '',
-      type,
-      reviewId: attrs?.iid ? String(attrs.iid) : undefined,
-      headSha: attrs?.last_commit?.id ?? (type === 'push' ? payload.after : undefined),
-      targetRef: attrs?.target_branch
-        ? `refs/heads/${attrs.target_branch}`
-        : type === 'push'
-          ? payload.ref
-          : undefined,
-      changedPaths,
+      payloadSha: sha256Hex(raw.rawBody),
+      ...normalizeGitLabWebhookEventFields(payload),
     };
   }
 }
