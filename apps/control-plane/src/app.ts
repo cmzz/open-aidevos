@@ -280,6 +280,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   const app = Fastify({ logger: options.logger ?? false });
   const verifiedIdentities = new WeakMap<object, VerifiedIdentity>();
   const eventBus = new EventEmitter();
+  const runLogs = new Map<string, { entries: Record<string, unknown>[]; bytes: number }>();
   eventBus.setMaxListeners(200);
 
   function emitOrgEvent(orgId: string, type: string, payload: Record<string, unknown>): void {
@@ -1241,6 +1242,47 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
         previousFailureFeedback,
       },
     };
+  });
+
+  app.post('/api/v1/worker/logs', async (request, reply) => {
+    const body = unwrapBody<Record<string, unknown> | null>(request.body);
+    const fields = ['orgId', 'runId', 'taskId', 'leaseOwner', 'stage', 'chunk'];
+    if (!body || fields.some((key) => typeof body[key] !== 'string' || !body[key]) ||
+        !Number.isSafeInteger(body.generation) || Number(body.generation) < 1 ||
+        !Number.isSafeInteger(body.leaseEpoch) || Number(body.leaseEpoch) < 1) {
+      return reply.code(400).send({ error: 'invalid_worker_log' });
+    }
+    const orgId = body.orgId as string;
+    const runId = body.runId as string;
+    const detail = await orchestrator.getRun(orgId, runId);
+    if (!detail) return reply.code(404).send({ error: 'run_not_found' });
+    const task = detail.tasks.find((candidate) => candidate.id === body.taskId);
+    if (!task || detail.run.generation !== body.generation || task.generation !== body.generation ||
+        task.leaseEpoch !== body.leaseEpoch || task.leaseOwner !== body.leaseOwner) {
+      return reply.code(409).send({ error: 'stale_worker_log' });
+    }
+    const entry = Object.fromEntries(
+      [...fields, 'generation', 'leaseEpoch'].map((key) => [key, body[key]]),
+    );
+    entry.timestamp = new Date().toISOString();
+    const bytes = Buffer.byteLength(JSON.stringify(entry), 'utf8');
+    if (bytes > 64 * 1024) return reply.code(413).send({ error: 'worker_log_too_large' });
+    const buffer = runLogs.get(runId) ?? { entries: [], bytes: 0 };
+    buffer.entries.push(entry);
+    buffer.bytes += bytes;
+    while (buffer.entries.length > 200 || buffer.bytes > 64 * 1024) {
+      buffer.bytes -= Buffer.byteLength(JSON.stringify(buffer.entries.shift()!), 'utf8');
+    }
+    runLogs.set(runId, buffer);
+    emitOrgEvent(orgId, 'task_log', entry);
+    return { ok: true };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/v1/runs/:id/logs', async (request, reply) => {
+    const orgId = resolveOrgId(request);
+    const detail = await orchestrator.getRun(orgId, request.params.id);
+    if (!detail) return reply.code(404).send({ error: 'run_not_found' });
+    return { runId: detail.run.id, entries: runLogs.get(detail.run.id)?.entries ?? [] };
   });
 
   app.post('/api/v1/worker/heartbeat', async (request, reply) => {

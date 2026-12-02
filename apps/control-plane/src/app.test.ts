@@ -4,6 +4,95 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildControlPlaneApp } from './app.js';
+import { DagSchedulerEngine } from '@aidevos-open/orchestration';
+
+describe('live worker logs', () => {
+  it('authenticates ingestion, bounds history, and isolates organizations', async () => {
+    const scheduler = new DagSchedulerEngine();
+    const template = scheduler.registerTemplate('log-org', {
+      slug: 'logs', version: 1, name: 'Logs',
+      nodes: [
+        { key: 'implement', kind: 'agent', backend: 'codex' },
+        { key: 'verify', kind: 'script', commands: ['pnpm test'] },
+      ],
+      edges: [{ from: 'implement', to: 'verify', kind: 'success', maxLoops: 0 }],
+    });
+    const { run } = scheduler.createRun({
+      orgId: 'log-org', projectId: 'project', specId: 'spec',
+      specChangeKey: '021-logs', specBundleSha: 'a'.repeat(64),
+      templateId: template.id, requestKey: 'logs', targetRef: 'refs/heads/main',
+      baseSha: '1'.repeat(40),
+    });
+    const claimed = scheduler.claimNextTask({ workerId: 'log-worker' })!;
+    const app = buildControlPlaneApp({ scheduler, authMode: 'dev', workerAuthToken: 'log-token' });
+    const payload = {
+      orgId: run.orgId, runId: run.id, taskId: claimed.task.id,
+      generation: 1, leaseEpoch: claimed.task.leaseEpoch, leaseOwner: 'log-worker',
+      stage: 'agent_started', chunk: 'Starting agent',
+    };
+    const headers = { authorization: 'Bearer log-token' };
+    try {
+      for (const authorization of [undefined, 'Bearer wrong']) {
+        const response = await app.inject({
+          method: 'POST', url: '/api/v1/worker/logs',
+          headers: authorization ? { authorization } : {}, payload,
+        });
+        expect(response.statusCode).toBe(401);
+      }
+      const address = await app.listen({ port: 0, host: '127.0.0.1' });
+      const abort = new AbortController();
+      const stream = await fetch(address + '/api/v1/events', {
+        headers: { 'x-org-id': run.orgId }, signal: abort.signal,
+      });
+      const reader = stream.body!.getReader();
+      try {
+        await reader.read();
+        expect((await app.inject({
+          method: 'POST', url: '/api/v1/worker/logs', headers, payload,
+        })).statusCode).toBe(200);
+        const event = new TextDecoder().decode((await reader.read()).value);
+        expect(event).toContain('event: task_log');
+        expect(event).toContain('Starting agent');
+        expect(event).not.toContain('log-token');
+      } finally {
+        abort.abort();
+        await reader.cancel().catch(() => undefined);
+      }
+      for (let index = 0; index < 205; index += 1) {
+        const response = await app.inject({
+          method: 'POST', url: '/api/v1/worker/logs', headers,
+          payload: { ...payload, chunk: String(index) },
+        });
+        expect(response.statusCode).toBe(200);
+      }
+      const history = await app.inject({
+        method: 'GET', url: '/api/v1/runs/' + run.id + '/logs',
+        headers: { 'x-org-id': run.orgId },
+      });
+      expect(history.json().entries).toHaveLength(200);
+      expect(history.json().entries[0].chunk).toBe('5');
+      for (let index = 0; index < 10; index += 1) {
+        expect((await app.inject({
+          method: 'POST', url: '/api/v1/worker/logs', headers,
+          payload: { ...payload, chunk: '界'.repeat(4000) },
+        })).statusCode).toBe(200);
+      }
+      const bounded = (await app.inject({
+        method: 'GET', url: '/api/v1/runs/' + run.id + '/logs',
+        headers: { 'x-org-id': run.orgId },
+      })).json();
+      expect(bounded.entries.length).toBeGreaterThan(0);
+      expect(bounded.entries.reduce((size: number, entry: unknown) =>
+        size + Buffer.byteLength(JSON.stringify(entry)), 0)).toBeLessThanOrEqual(64 * 1024);
+      expect((await app.inject({
+        method: 'GET', url: '/api/v1/runs/' + run.id + '/logs',
+        headers: { 'x-org-id': 'another-org' },
+      })).statusCode).toBe(404);
+    } finally {
+      await app.close();
+    }
+  });
+});
 
 describe('@aidevos-open/control-plane API & repo-native OpenSpec sync', () => {
   it('exposes healthz with all 4 enterprise forges and enforces OIDC in production mode', async () => {
