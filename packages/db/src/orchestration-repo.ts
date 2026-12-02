@@ -1,16 +1,56 @@
 import crypto from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import type {
-  EdgeKind,
-  EvidenceKind,
-  PrState,
-  RunState,
-  SignatureEnvelope,
-  TaskKind,
-  TaskState,
-  WorkflowDefinition,
+import {
+  classifyFailureCode,
+  type EdgeKind,
+  type EvidenceKind,
+  type PrState,
+  type RunState,
+  type SignatureEnvelope,
+  type TaskKind,
+  type TaskState,
+  type WorkflowDefinition,
 } from '@aidevos-open/contracts';
 import { withOrgTransaction } from './index.js';
+
+export interface TaskEdgeConnection {
+  fromTask: string;
+  toTask: string;
+  kind: EdgeKind;
+}
+
+export function collectDownstreamTaskIds(
+  startTaskId: string,
+  edges: readonly TaskEdgeConnection[],
+): string[] {
+  const successors = new Map<string, string[]>();
+
+  for (const edge of edges) {
+    if (edge.kind !== 'success') continue;
+
+    const existing = successors.get(edge.fromTask) ?? [];
+    existing.push(edge.toTask);
+    successors.set(edge.fromTask, existing);
+  }
+
+  const reachable = [startTaskId];
+  const visited = new Set(reachable);
+  let cursor = 0;
+
+  while (cursor < reachable.length) {
+    const currentTaskId = reachable[cursor]!;
+    cursor += 1;
+
+    for (const nextTaskId of successors.get(currentTaskId) ?? []) {
+      if (visited.has(nextTaskId)) continue;
+
+      visited.add(nextTaskId);
+      reachable.push(nextTaskId);
+    }
+  }
+
+  return reachable;
+}
 
 export interface WorkflowTemplateRow {
   orgId: string;
@@ -689,6 +729,7 @@ export class PgOrchestrationRepository {
 
       // Failure path: check bounded failure_loop edge + rework_left
       const failureCode = input.failureCode ?? 'verification_failed';
+      const failureClass = classifyFailureCode(input.failureCode);
       await client.query(
         `UPDATE tasks
          SET state = 'failed',
@@ -699,6 +740,18 @@ export class PgOrchestrationRepository {
          WHERE org_id = $1 AND run_id = $2 AND id = $3`,
         [input.orgId, input.runId, input.taskId, failureCode, input.output ? JSON.stringify(input.output) : null],
       );
+
+      if (failureClass === 'policy_denied') {
+        await client.query(
+          `UPDATE runs SET state = 'failed' WHERE org_id = $1 AND id = $2`,
+          [input.orgId, input.runId],
+        );
+        const policyDeniedRun = await client.query<Record<string, unknown>>(
+          `SELECT * FROM runs WHERE org_id = $1 AND id = $2`,
+          [input.orgId, input.runId],
+        );
+        return { ok: true, run: mapRunRow(input.orgId, policyDeniedRun.rows[0]!), action: 'failed' };
+      }
 
       const loopRes = await client.query<{ to_task: string; max_loops: number; loops_used: number }>(
         `SELECT to_task, max_loops, loops_used FROM task_edges
@@ -711,6 +764,24 @@ export class PgOrchestrationRepository {
 
       if (loopEdge && loopEdge.loops_used < loopEdge.max_loops && reworkLeft > 0) {
         const nextGen = Number(runRow.generation) + 1;
+        const successEdgeRes = await client.query<{
+          from_task: string;
+          to_task: string;
+          kind: EdgeKind;
+        }>(
+          `SELECT from_task, to_task, kind FROM task_edges
+           WHERE org_id = $1 AND run_id = $2 AND kind = 'success'`,
+          [input.orgId, input.runId],
+        );
+        const reachableIds = collectDownstreamTaskIds(
+          loopEdge.to_task,
+          successEdgeRes.rows.map((edge) => ({
+            fromTask: edge.from_task,
+            toTask: edge.to_task,
+            kind: edge.kind,
+          })),
+        );
+
         await client.query(
           `UPDATE task_edges SET loops_used = loops_used + 1
            WHERE org_id = $1 AND run_id = $2 AND from_task = $3 AND to_task = $4 AND kind = 'failure_loop'`,
@@ -735,8 +806,8 @@ export class PgOrchestrationRepository {
                lease_owner = NULL,
                lease_until = NULL,
                available_at = now()
-           WHERE org_id = $1 AND run_id = $2`,
-          [input.orgId, input.runId, nextGen, loopEdge.to_task],
+           WHERE org_id = $1 AND run_id = $2 AND id = ANY($5::uuid[])`,
+          [input.orgId, input.runId, nextGen, loopEdge.to_task, reachableIds],
         );
         const updatedRun = await client.query<Record<string, unknown>>(
           `SELECT * FROM runs WHERE org_id = $1 AND id = $2`,
