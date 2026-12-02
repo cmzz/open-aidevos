@@ -116,4 +116,44 @@ describe('@aidevos-open/openspec repo-native scanner', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('preserves node commands from explicit verification sections and keeps prose ignored', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-openspec-node-'));
+    try {
+      const changeDir = path.join(tmpRoot, 'openspec', 'changes', 'node-verification-commands');
+      fs.mkdirSync(changeDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(changeDir, 'proposal.md'),
+        [
+          '# Proposal: Node verification commands',
+          '',
+          '## Target Paths',
+          '- `packages/openspec/src/repo-scanner.ts`',
+          '',
+          '## Acceptance Criteria',
+          '- Prose outside the verification section mentions `node scripts/ignored.mjs`.',
+          '',
+          '## Verification Commands',
+          '- `node --test tests/health.test.mjs`',
+          '- `node -e "process.exit(0)"`',
+          '- `pnpm test && node --test tests/chained.test.mjs`',
+          '',
+          '## Notes',
+          '- `node scripts/also-ignored.mjs` remains documentation.',
+        ].join('\n'),
+      );
+
+      const scan = scanOpenSpecChangesFromDir(tmpRoot);
+      expect(scan.discovered).toHaveLength(1);
+      expect(scan.discovered[0]!.spec.verificationCommands).toEqual([
+        'node --test tests/health.test.mjs',
+        'node -e "process.exit(0)"',
+        'pnpm test',
+        'node --test tests/chained.test.mjs',
+      ]);
+      expect(scan.discovered[0]!.lint.ready).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
