@@ -1,5 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  badgeClassForIntakePhase,
+  extractInvestigationSummary,
+  formatIntakePhaseLabel,
+  formatRunKindBadge,
+} from './issue-pipeline';
+import {
   formatSandboxStageLabel,
   formatStepDurationMs,
   isRedundantMilestoneChunk,
@@ -7,7 +13,9 @@ import {
 } from './log-format';
 
 type Screen = 'intake' | 'batch' | 'tower' | 'cockpit';
+type IntakeTab = 'openspecs' | 'issue-pipeline';
 type TowerFilter = 'all' | 'awaiting_review' | 'failed' | 'running' | 'published';
+type IssueIntakeAction = 'triage' | 'author-spec';
 
 interface Project {
   id: string;
@@ -44,6 +52,7 @@ interface WorkflowTemplate {
 interface RunSummary {
   id: string;
   specChangeKey: string;
+  runKind?: string;
   state: string;
   generation: number;
   sourceRef: string;
@@ -51,6 +60,16 @@ interface RunSummary {
   headSha: string | null;
   diffSha: string | null;
   createdAt: string;
+}
+
+interface IssueIntake {
+  issueNumber: string;
+  issueUrl: string | null;
+  title: string;
+  reservedChangeKey: string;
+  profile: string;
+  phase: string;
+  autoImplRequested: boolean;
 }
 
 interface EvidenceRecord {
@@ -110,12 +129,18 @@ interface CompiledIssueDraft {
 
 export function App(): React.ReactElement {
   const [screen, setScreen] = useState<Screen>('intake');
+  const [intakeTab, setIntakeTab] = useState<IntakeTab>('openspecs');
   const [authToken, setAuthToken] = useState<string>(() => localStorage.getItem('aidevos_bearer') ?? '');
   const [authInfo, setAuthInfo] = useState<{ authMode: string; subject: string; roles: string[] } | null>(null);
   const [sseConnected, setSseConnected] = useState<boolean>(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [specs, setSpecs] = useState<SpecRevision[]>([]);
+  const [issueIntakes, setIssueIntakes] = useState<IssueIntake[]>([]);
+  const [issueIntakeMessage, setIssueIntakeMessage] = useState<string | null>(null);
+  const [manualIssueNumber, setManualIssueNumber] = useState<string>('');
+  const [manualIssueAction, setManualIssueAction] = useState<IssueIntakeAction>('triage');
+  const [pendingIssueAction, setPendingIssueAction] = useState<string | null>(null);
   const [templates, setTemplates] = useState<WorkflowTemplate[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<string>('standard-feature');
   const [selectedBackend, setSelectedBackend] = useState<string>('');
@@ -199,10 +224,33 @@ export function App(): React.ReactElement {
       if (chosenProjectId !== activeProjectId) setActiveProjectId(chosenProjectId);
 
       if (chosenProjectId) {
-        const sRes = await fetch(`/api/v1/projects/${chosenProjectId}/specs`, { headers: apiHeaders() });
+        const [sRes, iRes] = await Promise.all([
+          fetch(`/api/v1/projects/${chosenProjectId}/specs`, { headers: apiHeaders() }),
+          fetch(`/api/v1/projects/${chosenProjectId}/issue-intakes`, { headers: apiHeaders() }),
+        ]);
         if (sRes.ok) setSpecs((await sRes.json()).specs ?? []);
+
+        if (iRes.status === 404) {
+          setIssueIntakes([]);
+          setIssueIntakeMessage('Issue Pipeline is not available from this Control Plane.');
+        } else if (iRes.ok) {
+          const intakeData = (await iRes.json()) as
+            | Partial<{ issueIntakes: IssueIntake[]; intakes: IssueIntake[] }>
+            | IssueIntake[]
+            | null;
+          const intakeList = Array.isArray(intakeData)
+            ? intakeData
+            : intakeData?.issueIntakes ?? intakeData?.intakes ?? [];
+          setIssueIntakes(intakeList);
+          setIssueIntakeMessage(null);
+        } else {
+          setIssueIntakes([]);
+          setIssueIntakeMessage(`Unable to load Issue Pipeline data (${iRes.status}).`);
+        }
       } else {
         setSpecs([]);
+        setIssueIntakes([]);
+        setIssueIntakeMessage('Select a repository to inspect its issue pipeline.');
       }
       if (tRes.ok) setTemplates((await tRes.json()).templates ?? []);
       if (rRes.ok) {
@@ -403,6 +451,50 @@ export function App(): React.ReactElement {
     await refreshAll();
   }
 
+  async function triggerIssueIntakeAction(issueNumber: string, action: IssueIntakeAction): Promise<void> {
+    const normalizedIssueNumber = issueNumber.trim().replace(/^#/, '');
+    if (!normalizedIssueNumber || !activeProjectId) return;
+
+    const actionKey = `${activeProjectId}:${normalizedIssueNumber}:${action}`;
+    setPendingIssueAction(actionKey);
+    try {
+      const res = await fetch(
+        `/api/v1/projects/${activeProjectId}/issue-intakes/${encodeURIComponent(normalizedIssueNumber)}/${action}`,
+        {
+          method: 'POST',
+          headers: apiHeaders({ 'content-type': 'application/json' }),
+          body: JSON.stringify({}),
+        },
+      );
+      const data = await res.json().catch(() => ({})) as Record<string, unknown>;
+      if (!res.ok) {
+        setBanner({
+          kind: 'err',
+          text: `${action === 'triage' ? 'Trigger Triage' : 'Author Spec'} failed (${res.status}): ${String(data.message ?? data.error ?? 'request rejected')}`,
+        });
+        return;
+      }
+
+      setBanner({
+        kind: 'ok',
+        text: `${action === 'triage' ? 'Triggered triage' : 'Started spec authoring'} for Issue #${normalizedIssueNumber}.`,
+      });
+      await refreshAll();
+    } catch (err) {
+      setBanner({
+        kind: 'err',
+        text: `Issue Pipeline action failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setPendingIssueAction(null);
+    }
+  }
+
+  async function handleManualIssueTrigger(e: React.FormEvent): Promise<void> {
+    e.preventDefault();
+    await triggerIssueIntakeAction(manualIssueNumber, manualIssueAction);
+  }
+
   async function handleRunControl(runId: string, action: 'cancel' | 'retry' | 'reconcile-publish'): Promise<void> {
     const res = await fetch(`/api/v1/runs/${runId}/${action}`, {
       method: 'POST',
@@ -529,6 +621,10 @@ export function App(): React.ReactElement {
 
   const activeSpecs = specs.filter((spec) => spec.state !== 'archived');
   const archivedSpecs = specs.filter((spec) => spec.state === 'archived');
+  const investigationSummary = useMemo(
+    () => evidenceView ? extractInvestigationSummary(evidenceView.evidence) : null,
+    [evidenceView],
+  );
 
   const badgeClassForState = (state: string): string => {
     if (state === 'published') return 'badge ok';
@@ -611,7 +707,13 @@ export function App(): React.ReactElement {
               </select>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button className="btn" onClick={() => setShowIssueCompiler((v) => !v)}>
+              <button
+                className="btn"
+                onClick={() => {
+                  setIntakeTab('openspecs');
+                  setShowIssueCompiler((v) => !v);
+                }}
+              >
                 + Compile Issue
               </button>
               <button className="btn" onClick={() => setShowRegister((v) => !v)}>
@@ -623,7 +725,7 @@ export function App(): React.ReactElement {
             </div>
           </div>
 
-          {showIssueCompiler && (
+          {intakeTab === 'openspecs' && showIssueCompiler && (
             <form className="card" onSubmit={(e) => void handleCompileIssue(e)}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                 <h3 style={{ margin: 0, fontSize: 14 }}>Issue → Repo-Native OpenSpec Compiler</h3>
@@ -739,38 +841,151 @@ export function App(): React.ReactElement {
             </form>
           )}
 
-          {archivedSpecs.length > 0 && (
+          <div className="subtab-switcher" role="tablist" aria-label="Spec Intake views">
+            <button
+              className={intakeTab === 'openspecs' ? 'active' : ''}
+              role="tab"
+              aria-selected={intakeTab === 'openspecs'}
+              onClick={() => setIntakeTab('openspecs')}
+            >
+              OpenSpecs
+            </button>
+            <button
+              className={intakeTab === 'issue-pipeline' ? 'active' : ''}
+              role="tab"
+              aria-selected={intakeTab === 'issue-pipeline'}
+              onClick={() => setIntakeTab('issue-pipeline')}
+            >
+              Issue Pipeline ({issueIntakes.length})
+            </button>
+          </div>
+
+          {intakeTab === 'openspecs' && archivedSpecs.length > 0 && (
             <button className="btn" type="button" aria-pressed={showArchived} onClick={() => setShowArchived((value) => !value)} style={{ marginBottom: 12 }}>
               {showArchived ? 'Hide Archived' : `Show Archived (${archivedSpecs.length})`}
             </button>
           )}
-          <div className="grid">
-            {(showArchived ? specs : activeSpecs).map((spec) => (
-              <div className="card" key={spec.id}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-                  <strong>{spec.changeKey}</strong>
-                  <span className={`badge ${spec.state === 'frozen' ? 'ok' : 'warn'}`}>
-                    {spec.state.toUpperCase()} · r{spec.revision} · {spec.lint.sizeClass}
-                  </span>
-                </div>
-                <div style={{ fontSize: 13, marginBottom: 8 }}>{spec.title}</div>
-                <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                  source_sha: <code>{spec.sourceSha.slice(0, 12)}</code>
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>
-                  targets: {spec.targetPaths.join(', ') || 'none'}
-                </div>
-                {spec.lint.issues.length > 0 && (
-                  <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)', fontSize: 12, color: 'var(--warn)' }}>
-                    <strong>Pre-Flight Lint Issues:</strong>
-                    {spec.lint.issues.map((iss, idx) => (
-                      <div key={idx}>• [{iss.code}] {iss.message}</div>
-                    ))}
+          {intakeTab === 'openspecs' && (
+            <div className="grid">
+              {(showArchived ? specs : activeSpecs).map((spec) => (
+                <div className="card" key={spec.id}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
+                    <strong>{spec.changeKey}</strong>
+                    <span className={`badge ${spec.state === 'frozen' ? 'ok' : 'warn'}`}>
+                      {spec.state.toUpperCase()} · r{spec.revision} · {spec.lint.sizeClass}
+                    </span>
                   </div>
+                  <div style={{ fontSize: 13, marginBottom: 8 }}>{spec.title}</div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                    source_sha: <code>{spec.sourceSha.slice(0, 12)}</code>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>
+                    targets: {spec.targetPaths.join(', ') || 'none'}
+                  </div>
+                  {spec.lint.issues.length > 0 && (
+                    <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)', fontSize: 12, color: 'var(--warn)' }}>
+                      <strong>Pre-Flight Lint Issues:</strong>
+                      {spec.lint.issues.map((iss, idx) => (
+                        <div key={idx}>• [{iss.code}] {iss.message}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {intakeTab === 'issue-pipeline' && (
+            <section className="issue-pipeline">
+              <form className="issue-trigger-form" onSubmit={(event) => void handleManualIssueTrigger(event)}>
+                <div>
+                  <label htmlFor="manual-issue-number">Issue number</label>
+                  <input
+                    id="manual-issue-number"
+                    className="input"
+                    inputMode="numeric"
+                    placeholder="#42"
+                    value={manualIssueNumber}
+                    onChange={(event) => setManualIssueNumber(event.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="manual-issue-action">Operator action</label>
+                  <select
+                    id="manual-issue-action"
+                    className="input"
+                    value={manualIssueAction}
+                    onChange={(event) => setManualIssueAction(event.target.value as IssueIntakeAction)}
+                  >
+                    <option value="triage">Trigger Triage</option>
+                    <option value="author-spec">Author Spec</option>
+                  </select>
+                </div>
+                <button
+                  className="btn btn-primary"
+                  type="submit"
+                  disabled={!activeProjectId || !manualIssueNumber.trim() || pendingIssueAction !== null}
+                >
+                  Run Action
+                </button>
+              </form>
+
+              <div className="card issue-intake-list">
+                {issueIntakeMessage ? (
+                  <div className="pipeline-empty">{issueIntakeMessage}</div>
+                ) : issueIntakes.length === 0 ? (
+                  <div className="pipeline-empty">No issue intakes are currently active.</div>
+                ) : (
+                  issueIntakes.map((intake) => {
+                    const issueActionPrefix = `${activeProjectId}:${intake.issueNumber}`;
+                    return (
+                      <article
+                        className="issue-intake-row"
+                        key={`${intake.issueNumber}:${intake.reservedChangeKey}`}
+                      >
+                        <div className="issue-intake-summary">
+                          <div className="issue-intake-heading">
+                            <strong>#{intake.issueNumber}</strong>
+                            <span>{intake.title}</span>
+                          </div>
+                          <div className="issue-intake-meta">
+                            <code>{intake.reservedChangeKey}</code>
+                            <span className="badge intake-profile">{intake.profile.toUpperCase()}</span>
+                            <span className={badgeClassForIntakePhase(intake.phase)}>
+                              {formatIntakePhaseLabel(intake.phase)}
+                            </span>
+                            {intake.autoImplRequested && <span className="badge auto-impl">AUTO_IMPL</span>}
+                            {intake.issueUrl && (
+                              <a href={intake.issueUrl} target="_blank" rel="noreferrer">
+                                Forge Issue
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                        <div className="issue-intake-actions">
+                          <button
+                            className="btn"
+                            disabled={!activeProjectId || pendingIssueAction !== null}
+                            onClick={() => void triggerIssueIntakeAction(intake.issueNumber, 'triage')}
+                          >
+                            {pendingIssueAction === `${issueActionPrefix}:triage` ? 'Triggering...' : 'Trigger Triage'}
+                          </button>
+                          <button
+                            className="btn btn-primary"
+                            disabled={!activeProjectId || pendingIssueAction !== null}
+                            onClick={() => void triggerIssueIntakeAction(intake.issueNumber, 'author-spec')}
+                          >
+                            {pendingIssueAction === `${issueActionPrefix}:author-spec` ? 'Authoring...' : 'Author Spec'}
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })
                 )}
               </div>
-            ))}
-          </div>
+            </section>
+          )}
         </section>
       )}
 
@@ -922,64 +1137,70 @@ export function App(): React.ReactElement {
             {filteredRuns.length === 0 ? (
               <div style={{ color: 'var(--muted)', fontSize: 13 }}>No matching delivery runs.</div>
             ) : (
-              filteredRuns.map((run) => (
-                <div
-                  key={run.id}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    padding: '10px 0',
-                    borderBottom: '1px solid var(--border)',
-                    gap: 12,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <div>
-                    <strong>{run.specChangeKey}</strong>{' '}
-                    <span className="badge">g{run.generation}</span>
-                    <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                      ref: <code>{run.sourceRef}</code> · head: <code>{run.headSha?.slice(0, 12) ?? 'pending'}</code>
+              filteredRuns.map((run) => {
+                const runKindBadge = formatRunKindBadge(run.runKind);
+                return (
+                  <div
+                    key={run.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '10px 0',
+                      borderBottom: '1px solid var(--border)',
+                      gap: 12,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div>
+                      <strong>{run.specChangeKey}</strong>{' '}
+                      <span className={`badge run-kind ${runKindBadge.toLowerCase()}`}>
+                        {runKindBadge}
+                      </span>{' '}
+                      <span className="badge">g{run.generation}</span>
+                      <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                        ref: <code>{run.sourceRef}</code> · head: <code>{run.headSha?.slice(0, 12) ?? 'pending'}</code>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                      {run.state === 'running' && runLiveStage[run.id] && (
+                        <span className="badge live-stage">
+                          LIVE · {formatSandboxStageLabel(runLiveStage[run.id]!)}
+                        </span>
+                      )}
+                      <span className={badgeClassForState(run.state)}>{run.state.toUpperCase()}</span>
+                      {(run.state === 'failed' || run.state === 'cancelled') && (
+                        <button className="btn" onClick={() => void handleRunControl(run.id, 'retry')}>
+                          Retry (g+1)
+                        </button>
+                      )}
+                      {(run.state === 'queued' || run.state === 'running' || run.state === 'awaiting_review') && (
+                        <button className="btn btn-danger" onClick={() => void handleRunControl(run.id, 'cancel')}>
+                          Cancel
+                        </button>
+                      )}
+                      {run.state === 'publishing' && (
+                        <button className="btn" onClick={() => void handleRunControl(run.id, 'reconcile-publish')}>
+                          Reconcile Publish
+                        </button>
+                      )}
+                      <button
+                        className="btn btn-primary"
+                        onClick={() => {
+                          if (run.id !== activeRunId) {
+                            setEvidenceView(null);
+                            setLiveLogs([]);
+                          }
+                          setActiveRunId(run.id);
+                          setScreen('cockpit');
+                        }}
+                      >
+                        Inspect Evidence
+                      </button>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                    {run.state === 'running' && runLiveStage[run.id] && (
-                      <span className="badge live-stage">
-                        LIVE · {formatSandboxStageLabel(runLiveStage[run.id]!)}
-                      </span>
-                    )}
-                    <span className={badgeClassForState(run.state)}>{run.state.toUpperCase()}</span>
-                    {(run.state === 'failed' || run.state === 'cancelled') && (
-                      <button className="btn" onClick={() => void handleRunControl(run.id, 'retry')}>
-                        Retry (g+1)
-                      </button>
-                    )}
-                    {(run.state === 'queued' || run.state === 'running' || run.state === 'awaiting_review') && (
-                      <button className="btn btn-danger" onClick={() => void handleRunControl(run.id, 'cancel')}>
-                        Cancel
-                      </button>
-                    )}
-                    {run.state === 'publishing' && (
-                      <button className="btn" onClick={() => void handleRunControl(run.id, 'reconcile-publish')}>
-                        Reconcile Publish
-                      </button>
-                    )}
-                    <button
-                      className="btn btn-primary"
-                      onClick={() => {
-                        if (run.id !== activeRunId) {
-                          setEvidenceView(null);
-                          setLiveLogs([]);
-                        }
-                        setActiveRunId(run.id);
-                        setScreen('cockpit');
-                      }}
-                    >
-                      Inspect Evidence
-                    </button>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </section>
@@ -1111,6 +1332,50 @@ export function App(): React.ReactElement {
                     Trigger g{evidenceView.run.generation + 1} Rebase
                   </button>
                 </form>
+              )}
+
+              {investigationSummary && (
+                <details className="investigation-report">
+                  <summary>Investigation Report</summary>
+                  <div className="investigation-report-body">
+                    <div className="investigation-facts">
+                      <div>
+                        <span>Classification</span>
+                        <strong>{investigationSummary.classification}</strong>
+                      </div>
+                      <div>
+                        <span>Confidence</span>
+                        <strong className={`badge confidence-${investigationSummary.confidence.toLowerCase()}`}>
+                          {investigationSummary.confidence}
+                        </strong>
+                      </div>
+                    </div>
+                    <div>
+                      <h4>Grounded Citations</h4>
+                      {investigationSummary.citations.length > 0 ? (
+                        <ul>
+                          {investigationSummary.citations.map((citation) => (
+                            <li key={citation}><code>{citation}</code></li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <div className="investigation-empty">None recorded.</div>
+                      )}
+                    </div>
+                    <div>
+                      <h4>Clarifying Questions</h4>
+                      {investigationSummary.questions.length > 0 ? (
+                        <ol>
+                          {investigationSummary.questions.map((question) => (
+                            <li key={question}>{question}</li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <div className="investigation-empty">None.</div>
+                      )}
+                    </div>
+                  </div>
+                </details>
               )}
 
               {/* Verification Gates & Offline Logs */}
