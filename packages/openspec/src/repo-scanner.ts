@@ -104,6 +104,13 @@ function extractMarkdownSection(markdown: string, headingPattern: RegExp): strin
   return results;
 }
 
+function hasMarkdownSection(markdown: string, headingPattern: RegExp): boolean {
+  return normalizeText(markdown).split('\n').some((line) => {
+    const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
+    return headingMatch ? headingPattern.test(headingMatch[1]!.trim()) : false;
+  });
+}
+
 function extractBacktickTokens(lines: readonly string[]): string[] {
   const found: string[] = [];
   for (const line of lines) {
@@ -133,7 +140,7 @@ function extractScenarioCriteria(specFiles: readonly ScannedSpecFile[]): string[
 }
 
 const VERIFICATION_COMMAND_PATTERN =
-  /^(?:pnpm|npm|yarn|vitest|jest|pytest|go test|cargo test|mvn test|gradle test)\b/;
+  /^(?:pnpm|npm|yarn|node|vitest|jest|pytest|go test|cargo test|mvn test|gradle test)\b/;
 
 function expandSafeCommandChain(token: string): string[] {
   const commands = token.split(/\s+&&\s+/);
@@ -160,13 +167,21 @@ function extractCommandsFromTasks(tasksMarkdown: string): string[] {
   return [...new Set(commands)];
 }
 
+function extractCommandsFromVerificationSection(lines: readonly string[]): string[] {
+  const commands: string[] = [];
+  for (const token of extractBacktickTokens(lines)) {
+    if (VERIFICATION_COMMAND_PATTERN.test(token)) {
+      commands.push(...expandSafeCommandChain(token));
+    }
+  }
+  return [...new Set(commands)];
+}
+
 function extractCommandsFromMarkdown(markdown: string): string[] {
   const tokens = [...normalizeText(markdown).matchAll(/`([^`]+)`/g)].map((m) => m[1]!.trim());
   return [
     ...new Set(
-      tokens.filter((token) =>
-        /^(?:pnpm|npm|yarn|vitest|jest|pytest|go test|cargo test|mvn test|gradle test)\b/.test(token),
-      ),
+      tokens.filter((token) => VERIFICATION_COMMAND_PATTERN.test(token)),
     ),
   ];
 }
@@ -281,8 +296,12 @@ export function scanOpenSpecChangesFromDir(repoRoot: string): RepoSpecScanResult
       proposal.content,
       /^verification(?: commands)?$/i,
     );
-    const proposalCommands = proposalVerificationSection.length > 0
-      ? extractCommandsFromMarkdown(proposalVerificationSection.join('\n'))
+    const hasProposalVerificationSection = hasMarkdownSection(
+      proposal.content,
+      /^verification(?: commands)?$/i,
+    );
+    const proposalCommands = hasProposalVerificationSection
+      ? extractCommandsFromVerificationSection(proposalVerificationSection)
       : extractCommandsFromMarkdown(proposal.content);
     const taskCommands = tasks ? extractCommandsFromTasks(tasks.content) : [];
     const verificationCommands = [...new Set([...proposalCommands, ...taskCommands])];
