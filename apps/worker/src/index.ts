@@ -20,6 +20,34 @@ import {
   reapOrphanSandboxes,
 } from '@aidevos-open/sandbox';
 import { exportCleanCandidateBundle } from './git-mirror.js';
+import {
+  buildAuthorSpecMissionPrompt,
+  buildInvestigateMissionPrompt,
+  executeLintSpecVerification,
+  parseTriageReportOutput,
+  rawIssueBodyFromInput,
+  resolveSpecSlopProfile,
+  stageIssueSnapshot,
+  type RoleFailureFeedback,
+  type SpecSlopProfile,
+  type WorkerIssueRole,
+} from './issue-roles.js';
+
+export {
+  buildAuthorSpecMissionPrompt,
+  buildInvestigateMissionPrompt,
+  executeLintSpecVerification,
+  parseTriageReportOutput,
+  parseTargetPathsFromProposal,
+  rawIssueBodyFromInput,
+  resolveSpecSlopProfile,
+  stageIssueSnapshot,
+  type ExecuteLintSpecVerificationInput,
+  type LintSpecVerificationReport,
+  type SpecSlopGateResult,
+  type SpecSlopGuardReport,
+  type SpecSlopViolation,
+} from './issue-roles.js';
 
 export interface WorkerRuntimeConfig {
   workerId: string;
@@ -36,15 +64,7 @@ export interface WorkerRuntimeConfig {
   pollIntervalMs: number;
 }
 
-export interface PreviousFailureFeedback {
-  generation: number;
-  kind: string;
-  slot: string;
-  failureCode?: string;
-  exitCode?: number;
-  commands?: string[];
-  logs?: string;
-}
+export type PreviousFailureFeedback = RoleFailureFeedback;
 
 export interface ClaimedPayload {
   run: {
@@ -75,6 +95,17 @@ export interface ClaimedPayload {
       specTitle?: string;
       timeoutSeconds?: number;
       implementerBackend?: CoderBackendName;
+      role?: WorkerIssueRole | 'repro' | 'implement' | 'verify' | 'cross_review';
+      skipHydrate?: boolean;
+      issueSnapshot?: unknown;
+      triageReport?: unknown;
+      investigateOutput?: unknown;
+      upstreamOutputs?: Record<string, unknown>;
+      rawIssueBody?: string;
+      profile?: SpecSlopProfile;
+      labels?: string[];
+      allowedVerificationCommandPrefixes?: string[];
+      existingChangeKeys?: string[];
     };
   };
   project: {
@@ -86,6 +117,14 @@ export interface ClaimedPayload {
   } | null;
   candidateBundleUri: string | null;
   previousFailureFeedback?: PreviousFailureFeedback[];
+  issueSnapshot?: unknown;
+  triageReport?: unknown;
+  upstreamOutputs?: Record<string, unknown>;
+}
+
+export interface AgentImplementationResult {
+  stdout?: string;
+  triageReport?: unknown;
 }
 
 export type AgentImplementationHook = (ctx: {
@@ -95,7 +134,9 @@ export type AgentImplementationHook = (ctx: {
   generation?: number;
   missionPrompt?: string;
   previousFailureFeedback?: PreviousFailureFeedback[];
-}) => Promise<void>;
+  role?: WorkerIssueRole;
+  issueSnapshot?: unknown;
+}) => Promise<void | AgentImplementationResult>;
 
 export function resolveAgentTimeoutSeconds(
   taskTimeoutSeconds?: number,
@@ -113,7 +154,7 @@ export function resolveAgentTimeoutSeconds(
   return taskValue ?? envTimeout ?? 900;
 }
 
-const TEMP_JUNK_PATHS = ['.aidevos', 'TASK.md', '.aidevos-open'];
+const TEMP_JUNK_PATHS = ['.aidevos', 'TASK.md', '.aidevos-open', 'workspace-input'];
 
 function readBoundedFile(filePath: string, maxChars: number): string | null {
   try {
@@ -389,8 +430,63 @@ function stripJunkFiles(workdir: string): void {
   for (const junk of TEMP_JUNK_PATHS) {
     const full = path.join(workdir, junk);
     if (fs.existsSync(full)) {
+      execFileSync('chmod', ['-R', 'u+rwX', full], {
+        stdio: ['ignore', 'ignore', 'ignore'],
+      });
       fs.rmSync(full, { recursive: true, force: true });
     }
+  }
+}
+
+function resolveAuthorSpecDirectory(workdir: string, reservedChangeKey: string): string {
+  if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(reservedChangeKey)) {
+    throw new Error('Invalid reservedChangeKey for path-locked spec authoring');
+  }
+  return path.join(workdir, 'openspec', 'changes', reservedChangeKey);
+}
+
+function resolveIssueSnapshot(
+  claimed: ClaimedPayload,
+): unknown {
+  return claimed.task.input.issueSnapshot ?? claimed.issueSnapshot;
+}
+
+function resolveUpstreamInvestigateOutput(claimed: ClaimedPayload): unknown {
+  const taskInput = claimed.task.input;
+  const candidates = [
+    taskInput.investigateOutput,
+    taskInput.triageReport,
+    taskInput.upstreamOutputs?.investigate,
+    claimed.upstreamOutputs?.investigate,
+    claimed.triageReport,
+  ];
+  return candidates.find((candidate) => candidate !== undefined);
+}
+
+function assertAuthorSpecDiffScoped(input: {
+  workdir: string;
+  baseSha: string;
+  reservedChangeKey: string;
+}): void {
+  runGit(input.workdir, ['add', '-N', '-A']);
+  const rawDiffZ = runGitBinary(input.workdir, [
+    'diff',
+    '--raw',
+    '-z',
+    input.baseSha,
+  ]).toString('utf8');
+  const policy = evaluateDiffPolicy({
+    changedFiles: [],
+    rawDiffZ,
+    allowedWriteGlobs: [`openspec/changes/${input.reservedChangeKey}/**`],
+    forbidExecutables: true,
+  });
+  if (!policy.allowed) {
+    throw new Error(
+      `author_spec path lock rejected candidate: ${policy.violations
+        .map((violation) => `${violation.code}:${violation.file}`)
+        .join(', ')}`,
+    );
   }
 }
 
@@ -451,6 +547,189 @@ export async function runWorkerOnce(options: {
 
   try {
     if (task.kind === 'agent') {
+      if (task.input.role === 'investigate') {
+        task.input.readOnly = true;
+        const sourceRepo = project?.localRepoPath;
+        if (!sourceRepo || !fs.existsSync(sourceRepo)) {
+          throw new Error('Project localRepoPath missing for investigate checkout');
+        }
+
+        const workdir = path.join(scratchDir, 'worktree');
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'safe.directory=*',
+            '-c',
+            'core.hooksPath=/dev/null',
+            'clone',
+            '--no-hardlinks',
+            sourceRepo,
+            workdir,
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        runGit(workdir, ['checkout', '--detach', run.baseSha]);
+        const issueSnapshot = resolveIssueSnapshot(claimed);
+        stageIssueSnapshot(workdir, issueSnapshot);
+        makeTreeMode(workdir, false);
+
+        if (task.input.skipHydrate === true) {
+          await emitWorkerLog(config, claimed, 'hydrate_skipped');
+        } else {
+          await emitWorkerLog(config, claimed, 'hydrate_started');
+          await sandboxProvider.hydrate({
+            attempt: {
+              orgId: run.orgId,
+              runId: run.id,
+              taskId: task.id,
+              generation: task.generation,
+              leaseEpoch: task.leaseEpoch,
+            },
+            source: { digest: run.baseSha, uri: `file://${workdir}` },
+            toolchain: { imageDigest: config.sandboxImage, language: 'node' },
+            registries: [],
+            deadline: new Date(Date.now() + 300_000).toISOString(),
+          });
+        }
+
+        const missionPrompt = buildInvestigateMissionPrompt({
+          workdir,
+          issueSnapshot,
+          rawIssueBody: task.input.rawIssueBody,
+          profile: task.input.profile,
+          labels: task.input.labels,
+          baseSha: run.baseSha,
+          reservedChangeKey: run.specChangeKey,
+        });
+        let agentOutput = '';
+
+        await emitWorkerLog(config, claimed, 'agent_started');
+        if (options.agentHandler) {
+          const handlerResult = await options.agentHandler({
+            workdir,
+            specChangeKey: run.specChangeKey,
+            baseSha: run.baseSha,
+            generation: run.generation,
+            missionPrompt,
+            previousFailureFeedback: claimed.previousFailureFeedback,
+            role: 'investigate',
+            issueSnapshot,
+          });
+          agentOutput =
+            handlerResult?.stdout ??
+            (handlerResult?.triageReport === undefined
+              ? ''
+              : JSON.stringify(handlerResult.triageReport));
+        } else {
+          const backend: CoderBackendName = task.input.backend ?? 'demo';
+          const resolvedModel =
+            task.input.model?.trim() ||
+            (backend === 'claude-code'
+              ? process.env.CLAUDE_MODEL ?? 'claude-sonnet-4-5'
+              : backend === 'opencode'
+                ? process.env.OPENCODE_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol'
+                : process.env.CODEX_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol');
+          const cliBackend =
+            backend === 'claude-code' ||
+            backend === 'codex' ||
+            backend === 'opencode' ||
+            backend === 'internal-cli'
+              ? backend
+              : 'codex';
+          const gateway = buildGatewaySettings(config, backend, resolvedModel, task.input.modelRoute);
+          const cliPlan = buildFreshContextCliPlan({
+            backend: cliBackend,
+            prompt: missionPrompt,
+            model: resolvedModel,
+            readOnly: true,
+            baseEnv: { ...gateway.gatewayEnv, ...gateway.sentinelEnv },
+            gatewayUrl: gateway.gatewayEndpoint,
+            wireApi: gateway.wireApi,
+            containerized: true,
+            customCommandTemplate: process.env.INTERNAL_CLI_CMD,
+          });
+          const sandboxCmd =
+            backend === 'demo'
+              ? [
+                  'node',
+                  '-e',
+                  'console.log(JSON.stringify({baseSha:process.env.AIDEVOS_BASE_SHA,classification:"bug",confidence:"HIGH",summary:"Demo investigation completed",citations:[]}))',
+                ]
+              : [cliPlan.executable, ...cliPlan.args];
+
+          activeHandle = await sandboxProvider.start({
+            attempt: {
+              orgId: run.orgId,
+              runId: run.id,
+              taskId: task.id,
+              generation: task.generation,
+              leaseEpoch: task.leaseEpoch,
+            },
+            input: { digest: run.baseSha, uri: `file://${workdir}` },
+            toolchain: { imageDigest: config.sandboxImage, language: 'node' },
+            network: 'gateway-only',
+            readOnlyWorkspace: true,
+            limits: {
+              cpuMillis: 1000,
+              memoryMiB: 512,
+              pidsLimit: 128,
+              timeoutSeconds: resolveAgentTimeoutSeconds(task.input.timeoutSeconds),
+            },
+            command: sandboxCmd,
+            env: {
+              CI: 'true',
+              AIDEVOS_BASE_SHA: run.baseSha,
+              ...cliPlan.env,
+            },
+            deadline: new Date(
+              Date.now() + resolveAgentTimeoutSeconds(task.input.timeoutSeconds) * 1000,
+            ).toISOString(),
+          });
+
+          const agentRes = await sandboxProvider.observe(activeHandle);
+          activeHandle = null;
+          if (leaseLost) return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
+          if (agentRes.exitCode !== 0 || agentRes.timedOut) {
+            throw new Error(
+              `Investigate sandbox failed (exit=${agentRes.exitCode}, timedOut=${agentRes.timedOut}): ${agentRes.stdout.slice(0, 400)}`,
+            );
+          }
+          agentOutput = agentRes.stdout;
+        }
+
+        const triageReport = parseTriageReportOutput(agentOutput, run.baseSha);
+        const emptyDiff = extractCanonicalGitDiff({
+          workdir,
+          baseSha: run.baseSha,
+          headSha: run.baseSha,
+        });
+        if (leaseLost) return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
+
+        await fetch(`${config.controlPlaneUrl}/api/v1/worker/complete`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            orgId: run.orgId,
+            runId: run.id,
+            taskId: task.id,
+            generation: task.generation,
+            leaseEpoch: task.leaseEpoch,
+            leaseOwner: config.workerId,
+            status: 'succeeded',
+            headSha: run.baseSha,
+            diffSha: emptyDiff.diffSha,
+            unifiedDiff: emptyDiff.unifiedDiff,
+            output: {
+              triageReport,
+              changedFiles: [],
+              readOnlyWorkspace: true,
+            },
+          }),
+        });
+        return { processed: true, nodeKey: task.nodeKey, status: 'succeeded' };
+      }
+
       const isReadOnlyReview = Boolean(task.input.readOnly || task.nodeKey === 'cross_review');
 
       // Read-only cross-model review runs against the checked-out candidate bundle
@@ -569,7 +848,16 @@ export async function runWorkerOnce(options: {
         },
       );
       runGit(workdir, ['checkout', '--detach', run.baseSha]);
-      makeTreeMode(workdir, true);
+      const isAuthorSpec = task.input.role === 'author_spec';
+      const issueSnapshot = resolveIssueSnapshot(claimed);
+      if (isAuthorSpec) {
+        const authorSpecDirectory = resolveAuthorSpecDirectory(workdir, run.specChangeKey);
+        stageIssueSnapshot(workdir, issueSnapshot);
+        makeTreeMode(workdir, false);
+        fs.mkdirSync(authorSpecDirectory, { recursive: true });
+      } else {
+        makeTreeMode(workdir, true);
+      }
 
       const reworkBaseRestored =
         run.generation > 1 &&
@@ -584,30 +872,55 @@ export async function runWorkerOnce(options: {
             })
           : false;
 
-      // Phase 1: Hydrate dependencies (with --ignore-scripts when enabled)
-      await emitWorkerLog(config, claimed, 'hydrate_started');
-      await sandboxProvider.hydrate({
-        attempt: {
-          orgId: run.orgId,
-          runId: run.id,
-          taskId: task.id,
-          generation: task.generation,
-          leaseEpoch: task.leaseEpoch,
-        },
-        source: { digest: run.baseSha, uri: `file://${workdir}` },
-        toolchain: { imageDigest: config.sandboxImage, language: 'node' },
-        registries: [],
-        deadline: new Date(Date.now() + 300_000).toISOString(),
-      });
+      if (isAuthorSpec) {
+        makeTreeMode(
+          resolveAuthorSpecDirectory(workdir, run.specChangeKey),
+          true,
+        );
+      }
 
-      const missionPrompt = buildAgentMissionPrompt({
-        workdir,
-        specChangeKey: run.specChangeKey,
-        generation: run.generation,
-        targetPaths: task.input.targetPaths ?? task.input.allowedWriteGlobs,
-        previousFailureFeedback: claimed.previousFailureFeedback,
-        reworkBaseRestored,
-      });
+      // Phase 1: Hydrate dependencies unless the role explicitly opts out.
+      if (task.input.skipHydrate === true) {
+        await emitWorkerLog(config, claimed, 'hydrate_skipped');
+      } else {
+        await emitWorkerLog(config, claimed, 'hydrate_started');
+        await sandboxProvider.hydrate({
+          attempt: {
+            orgId: run.orgId,
+            runId: run.id,
+            taskId: task.id,
+            generation: task.generation,
+            leaseEpoch: task.leaseEpoch,
+          },
+          source: { digest: run.baseSha, uri: `file://${workdir}` },
+          toolchain: { imageDigest: config.sandboxImage, language: 'node' },
+          registries: [],
+          deadline: new Date(Date.now() + 300_000).toISOString(),
+        });
+      }
+
+      const missionPrompt = isAuthorSpec
+        ? buildAuthorSpecMissionPrompt({
+            workdir,
+            generation: run.generation,
+            issueSnapshot,
+            rawIssueBody: task.input.rawIssueBody,
+            profile: task.input.profile,
+            labels: task.input.labels,
+            baseSha: run.baseSha,
+            reservedChangeKey: run.specChangeKey,
+            upstreamInvestigateOutput: resolveUpstreamInvestigateOutput(claimed),
+            previousFailureFeedback: claimed.previousFailureFeedback,
+            reworkBaseRestored,
+          })
+        : buildAgentMissionPrompt({
+            workdir,
+            specChangeKey: run.specChangeKey,
+            generation: run.generation,
+            targetPaths: task.input.targetPaths ?? task.input.allowedWriteGlobs,
+            previousFailureFeedback: claimed.previousFailureFeedback,
+            reworkBaseRestored,
+          });
 
       await emitWorkerLog(config, claimed, 'agent_started');
       if (options.agentHandler) {
@@ -619,6 +932,8 @@ export async function runWorkerOnce(options: {
           generation: run.generation,
           missionPrompt,
           previousFailureFeedback: claimed.previousFailureFeedback,
+          role: task.input.role === 'author_spec' ? 'author_spec' : undefined,
+          issueSnapshot,
         });
       } else {
         // Phase 2: Execute Coding CLI inside isolated gateway-only container (zero DB/Docker/Forge secrets)
@@ -647,14 +962,33 @@ export async function runWorkerOnce(options: {
           customCommandTemplate: process.env.INTERNAL_CLI_CMD,
         });
 
+        const demoImplementationCommand = [
+          'node',
+          '-e',
+          `const fs=require('fs');const p='src/health.mjs';if(fs.existsSync(p)){fs.writeFileSync(p,'export function getHealth(){return {status:"ok",version:"1.0.0",spec:"${run.specChangeKey}"};}\\n');}else{fs.mkdirSync('src',{recursive:true});fs.writeFileSync('src/delivered-${run.specChangeKey.replace(/[^a-zA-Z0-9_-]/g, '')}.ts','export const deliveredSpec="${run.specChangeKey}";\\n');}`,
+        ];
+        const demoAuthorSpecCommand = [
+          'node',
+          '-e',
+          [
+            'const fs=require("fs"),p=require("path");',
+            'const key=process.env.AIDEVOS_RESERVED_CHANGE_KEY;',
+            'if(!/^[a-z0-9][a-z0-9-]{1,62}$/.test(key))process.exit(2);',
+            'const dir=p.join("openspec","changes",key);',
+            'fs.mkdirSync(p.join(dir,"specs","demo"),{recursive:true});',
+            'fs.writeFileSync(p.join(dir,".openspec.yaml"),"schema: spec-driven\\nsource_issue: demo\\n");',
+            'fs.writeFileSync(p.join(dir,"proposal.md"),"# Proposal: Demo bounded behavior\\n\\n## Root Cause\\n- The bounded behavior requires a deterministic repair path.\\n\\n## Target Paths\\n- `README.md`\\n\\n## Acceptance Criteria\\n- WHEN the bounded behavior is invoked\\n- THEN it returns deterministic output.\\n\\n## Verification Commands\\n- `pnpm test`\\n");',
+            'fs.writeFileSync(p.join(dir,"design.md"),"# Design: Demo bounded behavior\\n\\n## Boundaries\\n- Keep the implementation deterministic and isolated.\\n");',
+            'fs.writeFileSync(p.join(dir,"tasks.md"),"# Tasks: demo\\n\\n- [ ] Implement deterministic behavior.\\n");',
+            'fs.writeFileSync(p.join(dir,"specs","demo","spec.md"),"# Spec: Demo bounded behavior\\n\\n### Scenario: deterministic output\\n- WHEN the bounded behavior is invoked\\n- THEN it returns deterministic output.\\n");',
+          ].join(''),
+        ];
         const sandboxCmd =
-          backend === 'demo'
-            ? [
-                'node',
-                '-e',
-                `const fs=require('fs');const p='src/health.mjs';if(fs.existsSync(p)){fs.writeFileSync(p,'export function getHealth(){return {status:"ok",version:"1.0.0",spec:"${run.specChangeKey}"};}\\n');}else{fs.mkdirSync('src',{recursive:true});fs.writeFileSync('src/delivered-${run.specChangeKey.replace(/[^a-zA-Z0-9_-]/g, '')}.ts','export const deliveredSpec="${run.specChangeKey}";\\n');}`,
-              ]
-            : [cliPlan.executable, ...cliPlan.args];
+          backend !== 'demo'
+            ? [cliPlan.executable, ...cliPlan.args]
+            : isAuthorSpec
+              ? demoAuthorSpecCommand
+              : demoImplementationCommand;
 
         activeHandle = await sandboxProvider.start({
           attempt: {
@@ -674,7 +1008,11 @@ export async function runWorkerOnce(options: {
             timeoutSeconds: resolveAgentTimeoutSeconds(task.input.timeoutSeconds),
           },
           command: sandboxCmd,
-          env: { CI: 'true', ...cliPlan.env },
+          env: {
+            CI: 'true',
+            AIDEVOS_RESERVED_CHANGE_KEY: run.specChangeKey,
+            ...cliPlan.env,
+          },
           deadline: new Date(Date.now() + resolveAgentTimeoutSeconds(task.input.timeoutSeconds) * 1000).toISOString(),
         });
 
@@ -691,11 +1029,25 @@ export async function runWorkerOnce(options: {
       // Strip scratch artifacts BEFORE committing so junk never enters the candidate commit
       await emitWorkerLog(config, claimed, 'agent_completed');
       stripJunkFiles(workdir);
+      if (isAuthorSpec) {
+        assertAuthorSpecDiffScoped({
+          workdir,
+          baseSha: run.baseSha,
+          reservedChangeKey: run.specChangeKey,
+        });
+      }
 
       const dirty = runGit(workdir, ['status', '--porcelain']);
       if (dirty.length > 0) {
         runGit(workdir, ['add', '-A']);
-        runGit(workdir, ['commit', '--no-gpg-sign', '-m', `feat(${run.specChangeKey}): implement OpenSpec`]);
+        runGit(workdir, [
+          'commit',
+          '--no-gpg-sign',
+          '-m',
+          isAuthorSpec
+            ? `docs(${run.specChangeKey}): author OpenSpec`
+            : `feat(${run.specChangeKey}): implement OpenSpec`,
+        ]);
       }
 
       const bundlePath = path.join(
@@ -732,7 +1084,11 @@ export async function runWorkerOnce(options: {
           unifiedDiff: diff.unifiedDiff,
           bundleDigest: bundle.bundleDigest,
           bundleUri: `file://${bundle.bundlePath}`,
-          output: { changedFiles: bundle.changedFiles, backend: task.input.backend ?? 'demo' },
+          output: {
+            changedFiles: bundle.changedFiles,
+            backend: task.input.backend ?? 'demo',
+            role: task.input.role ?? 'implement',
+          },
         }),
       });
 
@@ -740,6 +1096,143 @@ export async function runWorkerOnce(options: {
     }
 
     if (task.kind === 'script') {
+      if (task.input.role === 'lint_spec') {
+        if (!candidateBundleUri || !candidateBundleUri.startsWith('file://') || !run.headSha) {
+          throw new Error('Missing candidate bundle URI or headSha for lint_spec');
+        }
+
+        const bundlePath = path.resolve(candidateBundleUri.slice('file://'.length));
+        const verifyDir = path.join(scratchDir, 'verify');
+        execFileSync(
+          'git',
+          ['-c', 'safe.directory=*', '-c', 'core.hooksPath=/dev/null', 'clone', bundlePath, verifyDir],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        runGit(verifyDir, ['checkout', '--detach', run.headSha]);
+        const verifiedDiff = extractCanonicalGitDiff({
+          workdir: verifyDir,
+          baseSha: run.baseSha,
+          headSha: run.headSha,
+        });
+        if (run.diffSha && verifiedDiff.diffSha !== run.diffSha) {
+          throw new Error(
+            `Verifier recomputed diff_sha mismatch: ${verifiedDiff.diffSha} !== ${run.diffSha}`,
+          );
+        }
+
+        fs.chmodSync(scratchDir, 0o755);
+        makeTreeMode(verifyDir, false);
+        await emitWorkerLog(config, claimed, 'verifier_started');
+        activeHandle = await sandboxProvider.start({
+          attempt: {
+            orgId: run.orgId,
+            runId: run.id,
+            taskId: task.id,
+            generation: task.generation,
+            leaseEpoch: task.leaseEpoch,
+          },
+          input: { digest: verifiedDiff.diffSha, uri: `file://${verifyDir}` },
+          toolchain: { imageDigest: config.sandboxImage, language: 'node' },
+          network: 'none',
+          readOnlyWorkspace: true,
+          limits: {
+            cpuMillis: 1000,
+            memoryMiB: 512,
+            pidsLimit: 128,
+            timeoutSeconds: task.input.timeoutSeconds ?? 300,
+          },
+          command: [
+            'node',
+            '-e',
+            'process.exit(require("node:fs").existsSync(".git") ? 0 : 2)',
+          ],
+          env: { CI: 'true', NO_COLOR: '1', FORCE_COLOR: '0' },
+          deadline: new Date(Date.now() + (task.input.timeoutSeconds ?? 300) * 1000).toISOString(),
+        });
+
+        const offlineCheck = await sandboxProvider.observe(activeHandle);
+        activeHandle = null;
+        if (leaseLost) return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
+        if (offlineCheck.exitCode !== 0 || offlineCheck.timedOut) {
+          throw new Error(
+            `Offline lint_spec sandbox failed (exit=${offlineCheck.exitCode}, timedOut=${offlineCheck.timedOut})`,
+          );
+        }
+
+        const rawDiffZ = runGitBinary(verifyDir, [
+          'diff',
+          '--raw',
+          '-z',
+          `${run.baseSha}..${run.headSha}`,
+        ]).toString('utf8');
+        const issueSnapshot = resolveIssueSnapshot(claimed);
+        const upstreamInvestigateOutput = resolveUpstreamInvestigateOutput(claimed);
+        const report = await executeLintSpecVerification({
+          repoRoot: verifyDir,
+          reservedChangeKey: run.specChangeKey,
+          baseSha: run.baseSha,
+          headSha: run.headSha,
+          rawDiffZ,
+          rawIssueBody: rawIssueBodyFromInput({
+            issueSnapshot,
+            rawIssueBody: task.input.rawIssueBody,
+          }),
+          profile: resolveSpecSlopProfile(
+            {
+              issueSnapshot,
+              rawIssueBody: task.input.rawIssueBody,
+              profile: task.input.profile,
+              labels: task.input.labels,
+            },
+            upstreamInvestigateOutput,
+          ),
+          verificationCommands: task.input.commands ?? [],
+          allowedVerificationCommandPrefixes: task.input.allowedVerificationCommandPrefixes,
+          existingChangeKeys: task.input.existingChangeKeys ?? [],
+        });
+        await emitWorkerLog(config, claimed, 'verifier_completed');
+
+        const failedGates = report.gates
+          .filter((gate) => !gate.passed)
+          .map((gate) => gate.gate)
+          .join(',');
+        const output = {
+          lintSpec: report,
+          gates: report.gates,
+          violations: report.violations,
+          commands: task.input.commands ?? [],
+          logs: JSON.stringify(report),
+          toolchainImage: config.sandboxImage,
+          exitCode: report.exitCode,
+        };
+
+        await fetch(`${config.controlPlaneUrl}/api/v1/worker/complete`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            orgId: run.orgId,
+            runId: run.id,
+            taskId: task.id,
+            generation: task.generation,
+            leaseEpoch: task.leaseEpoch,
+            leaseOwner: config.workerId,
+            status: report.passed ? 'succeeded' : 'failed',
+            failureCode: report.passed
+              ? undefined
+              : `spec_slop_gate_failed:${failedGates || 'unknown'}`,
+            headSha: run.headSha,
+            diffSha: verifiedDiff.diffSha,
+            exitCode: report.exitCode,
+            output,
+          }),
+        });
+        return {
+          processed: true,
+          nodeKey: task.nodeKey,
+          status: report.passed ? 'succeeded' : 'failed',
+        };
+      }
+
       if (!candidateBundleUri || !candidateBundleUri.startsWith('file://') || !run.headSha) {
         throw new Error('Missing candidate bundle URI or headSha for verification');
       }
@@ -924,6 +1417,9 @@ export async function runWorkerOnce(options: {
     if (activeHandle) {
       await sandboxProvider.terminate(activeHandle).catch(() => undefined);
     }
+    execFileSync('chmod', ['-R', 'u+rwX', scratchDir], {
+      stdio: ['ignore', 'ignore', 'ignore'],
+    });
     fs.rmSync(scratchDir, { recursive: true, force: true });
   }
 }
