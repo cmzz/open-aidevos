@@ -23,6 +23,7 @@ import { useToast } from '../../components/ui/Toast';
 import { cn } from '../../lib/cn';
 import type { CompiledIssueDraft, OverlapPreview, SpecRevision } from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
+import { buildBatchDispatchPayload, supportsReviewerModelOverride } from './dispatch-payload';
 
 export function SpecsPage(): React.ReactElement {
   const {
@@ -48,6 +49,7 @@ export function SpecsPage(): React.ReactElement {
   const [selectedTemplate, setSelectedTemplate] = useState('standard-feature');
   const [backendOverride, setBackendOverride] = useState(defaultBackend);
   const [modelOverride, setModelOverride] = useState(defaultModel);
+  const [reviewerModelOverride, setReviewerModelOverride] = useState('');
   const [waveDrawerOpen, setWaveDrawerOpen] = useState(false);
   const [overlapPreview, setOverlapPreview] = useState<OverlapPreview | null>(null);
   const [dispatching, setDispatching] = useState(false);
@@ -135,13 +137,16 @@ export function SpecsPage(): React.ReactElement {
     if (!activeProjectId || selectedIds.length === 0) return;
     setDispatching(true);
     try {
-      await api.dispatchBatch({
-        projectId: activeProjectId,
-        specIds: selectedIds,
-        templateSlug: selectedTemplate,
-        backendOverride: backendOverride || undefined,
-        modelOverride: modelOverride.trim() || undefined,
-      });
+      await api.dispatchBatch(
+        buildBatchDispatchPayload({
+          projectId: activeProjectId,
+          specIds: selectedIds,
+          templateSlug: selectedTemplate,
+          backendOverride,
+          modelOverride,
+          reviewerModelOverride,
+        }),
+      );
       setSelectedIds([]);
       setWaveDrawerOpen(false);
       await queryClient.invalidateQueries({ queryKey: ['runs'] });
@@ -443,6 +448,15 @@ export function SpecsPage(): React.ReactElement {
               placeholder="Model override (optional)"
               className="w-[165px] h-7 text-[12px]"
             />
+            {supportsReviewerModelOverride(selectedTemplate) && (
+              <Input
+                value={reviewerModelOverride}
+                onChange={(e) => setReviewerModelOverride(e.target.value)}
+                aria-label="Reviewer Model Override"
+                placeholder="Reviewer model (e.g. auto/gpt-5.6-sol)"
+                className="w-[195px] h-7 text-[12px]"
+              />
+            )}
             <Button size="sm" variant="secondary" onClick={() => setWaveDrawerOpen(true)}>
               <Layers className="h-3.5 w-3.5" />
               Preview Waves

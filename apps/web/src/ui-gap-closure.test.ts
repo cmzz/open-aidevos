@@ -5,6 +5,10 @@ import {
   extractAuditorView,
   extractCriteriaVerdicts,
 } from './auditor-view';
+import {
+  buildBatchDispatchPayload,
+  supportsReviewerModelOverride,
+} from './features/specs/dispatch-payload';
 import { createApiClient } from './lib/api';
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -128,6 +132,67 @@ describe('issue and platform API gap closures', () => {
       agentBackend: 'codex',
       agentModel: '1zheai/mimo-v2.6-pro',
       reviewerModel: 'auto/gpt-5.6-sol',
+    });
+  });
+});
+
+describe('batch dispatch payload construction', () => {
+  it('supports reviewer model overrides only for cross-model hardening', () => {
+    expect(supportsReviewerModelOverride('cross-model-hardening')).toBe(true);
+    expect(supportsReviewerModelOverride('standard-feature')).toBe(false);
+  });
+
+  it('includes trimmed reviewer model overrides for cross-model hardening', () => {
+    expect(
+      buildBatchDispatchPayload({
+        projectId: 'project-1',
+        specIds: ['spec-1', 'spec-2'],
+        templateSlug: 'cross-model-hardening',
+        backendOverride: ' codex ',
+        modelOverride: ' 1zheai/mimo-v2.6-pro ',
+        reviewerModelOverride: ' auto/gpt-5.6-sol ',
+      }),
+    ).toStrictEqual({
+      projectId: 'project-1',
+      specIds: ['spec-1', 'spec-2'],
+      templateSlug: 'cross-model-hardening',
+      backendOverride: 'codex',
+      modelOverride: '1zheai/mimo-v2.6-pro',
+      reviewerModel: 'auto/gpt-5.6-sol',
+    });
+  });
+
+  it('omits blank overrides and strips unsupported reviewer models', () => {
+    expect(
+      buildBatchDispatchPayload({
+        projectId: 'project-1',
+        specIds: ['spec-1'],
+        templateSlug: 'cross-model-hardening',
+        backendOverride: '   ',
+        modelOverride: '\t',
+        reviewerModelOverride: ' ',
+      }),
+    ).toStrictEqual({
+      projectId: 'project-1',
+      specIds: ['spec-1'],
+      templateSlug: 'cross-model-hardening',
+    });
+
+    expect(
+      buildBatchDispatchPayload({
+        projectId: 'project-1',
+        specIds: ['spec-1'],
+        templateSlug: 'standard-feature',
+        backendOverride: 'codex',
+        modelOverride: '1zheai/mimo-v2.6-pro',
+        reviewerModelOverride: 'auto/gpt-5.6-sol',
+      }),
+    ).toStrictEqual({
+      projectId: 'project-1',
+      specIds: ['spec-1'],
+      templateSlug: 'standard-feature',
+      backendOverride: 'codex',
+      modelOverride: '1zheai/mimo-v2.6-pro',
     });
   });
 });

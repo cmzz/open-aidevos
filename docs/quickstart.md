@@ -49,6 +49,37 @@ curl http://127.0.0.1:${CONTROL_PLANE_HOST_PORT:-4100}/api/v1/capacity
 
 The response contains `quotaPolicies`, `activeRuns`, `queuedRuns`, and `activeLocks`. These are engineering resource limits and lock observability only.
 
+## Run the operator CLI full loop
+
+Inspect engineering capacity before dispatching work:
+
+```bash
+aidevos capacity
+```
+
+Dispatch one or more OpenSpecs with independent implementer and reviewer models:
+
+```bash
+aidevos dispatch <projectId> <specId...> \
+  --template cross-model-hardening \
+  --backend codex \
+  --model <implementer-model> \
+  --reviewer-model <reviewer-model>
+```
+
+After offline verification and review, approve the attested candidate and publish it, or reject it with an operator reason:
+
+```bash
+aidevos approve <runId> --publish
+aidevos reject <runId> <reason>
+```
+
+Validate the hardened Kubernetes manifests without applying them:
+
+```bash
+helm template aidevos-open deploy/k8s/helm/aidevos-open
+```
+
 ## Run the independent Spec Auditor workflow
 
 Use the `cross-model-hardening` workflow to implement, run offline verification, and then run a read-only heterogeneous `cross_review` before the human review gate:
