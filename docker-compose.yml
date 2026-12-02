@@ -155,6 +155,8 @@ services:
       CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-4-5}
       OPENCODE_MODEL: ${OPENCODE_MODEL:-auto/gpt-6.1-sol}
       DEFAULT_AGENT_MODEL: ${DEFAULT_AGENT_MODEL:-}
+      REVIEWER_AGENT_MODEL: ${REVIEWER_AGENT_MODEL:-auto/gpt-5.6-sol}
+      CROSS_REVIEW_MODEL: ${CROSS_REVIEW_MODEL:-}
       INTERNAL_CLI_CMD: ${INTERNAL_CLI_CMD:-}
       SANDBOX_GATEWAY_NETWORK: aidevos_gateway_only
       SANDBOX_SHARED_VOLUME: aidevos_sandbox_workspaces

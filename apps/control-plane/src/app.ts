@@ -1539,7 +1539,10 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       targetRef?: string;
       baseSha?: string;
       agentBackend?: CoderBackendName;
+      backendOverride?: CoderBackendName;
       agentModel?: string;
+      modelOverride?: string;
+      reviewerModel?: string;
     }>(request.body);
 
     const project = await specStore.getProject(orgId, body.projectId);
@@ -1565,13 +1568,16 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           : undefined;
       const effectiveBackend =
         body.agentBackend ??
+        body.backendOverride ??
         (template.slug !== 'compose-demo' && process.env.DEFAULT_AGENT_BACKEND
           ? (process.env.DEFAULT_AGENT_BACKEND as CoderBackendName)
           : undefined);
       const effectiveModel =
         body.agentModel?.trim() ||
+        body.modelOverride?.trim() ||
         (template.slug !== 'compose-demo' ? process.env.DEFAULT_AGENT_MODEL?.trim() : undefined) ||
         undefined;
+      const effectiveReviewerModel = body.reviewerModel?.trim() || undefined;
       const created = await orchestrator.createRun({
         orgId,
         projectId: project.id,
@@ -1589,8 +1595,12 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           verificationCommands: specVerificationCommands,
         },
         agentOverride:
-          effectiveBackend || effectiveModel
-            ? { backend: effectiveBackend, model: effectiveModel }
+          effectiveBackend || effectiveModel || effectiveReviewerModel
+            ? {
+                backend: effectiveBackend,
+                model: effectiveModel,
+                reviewerModel: effectiveReviewerModel,
+              }
             : undefined,
       });
       if (created.created) {
@@ -1614,7 +1624,10 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       baseSha?: string;
       enforceWaveBarrier?: boolean;
       agentBackend?: CoderBackendName;
+      backendOverride?: CoderBackendName;
       agentModel?: string;
+      modelOverride?: string;
+      reviewerModel?: string;
     }>(request.body);
 
     const project = await specStore.getProject(orgId, body.projectId);
@@ -1658,13 +1671,16 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           : undefined;
       const effectiveBackend =
         body.agentBackend ??
+        body.backendOverride ??
         (template.slug !== 'compose-demo' && process.env.DEFAULT_AGENT_BACKEND
           ? (process.env.DEFAULT_AGENT_BACKEND as CoderBackendName)
           : undefined);
       const effectiveModel =
         body.agentModel?.trim() ||
+        body.modelOverride?.trim() ||
         (template.slug !== 'compose-demo' ? process.env.DEFAULT_AGENT_MODEL?.trim() : undefined) ||
         undefined;
+      const effectiveReviewerModel = body.reviewerModel?.trim() || undefined;
       const created = await orchestrator.createRun({
         orgId,
         projectId: project.id,
@@ -1683,8 +1699,12 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           verificationCommands: specVerificationCommands,
         },
         agentOverride:
-          effectiveBackend || effectiveModel
-            ? { backend: effectiveBackend, model: effectiveModel }
+          effectiveBackend || effectiveModel || effectiveReviewerModel
+            ? {
+                backend: effectiveBackend,
+                model: effectiveModel,
+                reviewerModel: effectiveReviewerModel,
+              }
             : undefined,
       });
       metrics.runsDispatched += 1;

@@ -341,6 +341,12 @@ export function resolveReviewerModel(
   taskInput: { model?: string; modelRoute?: string },
   env: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
+  const logicalRouteAliases = new Set([
+    'review-independent',
+    'coding-primary',
+    'triage-primary',
+    'spec-authoring',
+  ]);
   const candidates = [
     taskInput.model,
     env.REVIEWER_AGENT_MODEL,
@@ -349,7 +355,7 @@ export function resolveReviewerModel(
   ];
   for (const candidate of candidates) {
     const resolved = candidate?.trim();
-    if (resolved) return resolved;
+    if (resolved && !logicalRouteAliases.has(resolved)) return resolved;
   }
   return undefined;
 }

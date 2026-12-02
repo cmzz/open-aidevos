@@ -226,11 +226,22 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
       templateSlug: string;
       backendOverride?: string;
       modelOverride?: string;
+      reviewerModel?: string;
     }): Promise<{ runs?: RunSummary[]; waves?: unknown[] }> => {
       return requestJson(
         '/api/v1/batches',
         getHeaders,
-        { method: 'POST', body: JSON.stringify(payload) },
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            projectId: payload.projectId,
+            specIds: payload.specIds,
+            templateSlug: payload.templateSlug,
+            agentBackend: payload.backendOverride,
+            agentModel: payload.modelOverride,
+            reviewerModel: payload.reviewerModel,
+          }),
+        },
         onUnauthorized,
       );
     },

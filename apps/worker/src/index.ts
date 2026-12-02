@@ -851,11 +851,11 @@ export async function runWorkerOnce(options: {
 
         const reviewerBackend: CoderBackendName = task.input.backend ?? 'codex';
         const implementerBackend: CoderBackendName = task.input.implementerBackend ?? 'claude-code';
-        const reviewerModel =
-          resolveReviewerModel(task.input, process.env) ??
-          process.env.CODEX_MODEL ??
-          process.env.DEFAULT_AGENT_MODEL ??
-          'auto/gpt-5.6-sol';
+        const reviewerModel = resolveReviewerModel(task.input, process.env) ?? 'auto/gpt-5.6-sol';
+        const implementerModel =
+          task.input.implementerModel?.trim() ||
+          process.env.DEFAULT_AGENT_MODEL?.trim() ||
+          process.env.CODEX_MODEL?.trim();
         const cliBackend =
           reviewerBackend === 'claude-code' || reviewerBackend === 'codex' || reviewerBackend === 'opencode'
             ? reviewerBackend
@@ -925,7 +925,7 @@ export async function runWorkerOnce(options: {
         const gate = evaluateCrossModelGate({
           implementerBackend,
           reviewerBackend,
-          implementerModelRoute: task.input.implementerModel,
+          implementerModelRoute: implementerModel,
           reviewerModelRoute: reviewerModel,
           requireHeterogeneousModel: true,
           report,

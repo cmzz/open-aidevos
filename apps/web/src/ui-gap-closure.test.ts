@@ -102,6 +102,34 @@ describe('issue and platform API gap closures', () => {
       edges: [],
     });
   });
+
+  it('serializes batch model and backend overrides as canonical dispatch fields', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ runs: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApiClient((extra) => ({ ...extra }));
+
+    await api.dispatchBatch({
+      projectId: 'project-1',
+      specIds: ['spec-1', 'spec-2'],
+      templateSlug: 'cross-model-hardening',
+      backendOverride: 'codex',
+      modelOverride: '1zheai/mimo-v2.6-pro',
+      reviewerModel: 'auto/gpt-5.6-sol',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/batches');
+    const init = fetchMock.mock.calls[0]?.[1] ?? {};
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({
+      projectId: 'project-1',
+      specIds: ['spec-1', 'spec-2'],
+      templateSlug: 'cross-model-hardening',
+      agentBackend: 'codex',
+      agentModel: '1zheai/mimo-v2.6-pro',
+      reviewerModel: 'auto/gpt-5.6-sol',
+    });
+  });
 });
 
 describe('auditor evidence extraction', () => {

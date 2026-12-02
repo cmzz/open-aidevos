@@ -161,7 +161,24 @@ describe('formatSpecAuditorFeedback', () => {
 });
 
 describe('resolveReviewerModel', () => {
-  it('uses task model, reviewer environment routes, then task model route in order', () => {
+  it('never resolves logical route aliases as concrete reviewer models', () => {
+    for (const modelRoute of [
+      'review-independent',
+      'coding-primary',
+      'triage-primary',
+      'spec-authoring',
+    ]) {
+      expect(resolveReviewerModel({ modelRoute }, {})).toBeUndefined();
+      expect(
+        resolveReviewerModel(
+          { modelRoute: 'auto/gpt-5.6-sol' },
+          { REVIEWER_AGENT_MODEL: modelRoute, CROSS_REVIEW_MODEL: 'coding-primary' },
+        ),
+      ).toBe('auto/gpt-5.6-sol');
+    }
+  });
+
+  it('uses task model, reviewer environment routes, then concrete task model route in order', () => {
     expect(
       resolveReviewerModel(
         { model: '1zheai/mimo-v2.6-pro', modelRoute: 'review-independent' },
@@ -180,9 +197,12 @@ describe('resolveReviewerModel', () => {
         { CROSS_REVIEW_MODEL: 'gpt-5.6-sol' },
       ),
     ).toBe('gpt-5.6-sol');
-    expect(resolveReviewerModel({ modelRoute: 'review-independent' }, {})).toBe(
-      'review-independent',
-    );
+    expect(
+      resolveReviewerModel(
+        { modelRoute: 'auto/gpt-5.6-sol' },
+        { REVIEWER_AGENT_MODEL: 'review-independent', CROSS_REVIEW_MODEL: 'coding-primary' },
+      ),
+    ).toBe('auto/gpt-5.6-sol');
     expect(resolveReviewerModel({}, {})).toBeUndefined();
   });
 });

@@ -49,6 +49,33 @@ type IssueRunLineage = {
   issueIntakeId?: string;
 };
 
+interface AgentOverride {
+  backend?: string;
+  model?: string;
+  reviewerModel?: string;
+}
+
+function applyAgentOverride(
+  task: {
+    nodeKey: string;
+    kind: TaskKind;
+    input: Record<string, unknown>;
+  },
+  agentOverride?: AgentOverride,
+): void {
+  if (!agentOverride || task.kind !== 'agent') return;
+
+  if (Boolean(task.input.readOnly)) {
+    const reviewerModel = agentOverride.reviewerModel?.trim();
+    if (reviewerModel) task.input.model = reviewerModel;
+    return;
+  }
+  if (task.nodeKey === 'cross_review') return;
+
+  if (agentOverride.backend) task.input.backend = agentOverride.backend;
+  if (agentOverride.model) task.input.model = agentOverride.model;
+}
+
 export interface OrchestratorTaskView {
   id: string;
   orgId: string;
@@ -287,6 +314,7 @@ export class ControlPlaneOrchestrator {
     agentOverride?: {
       backend?: string;
       model?: string;
+      reviewerModel?: string;
     };
   }): Promise<{ created: boolean; run: OrchestratorRunView }> {
     const runKind = input.runKind ?? 'implementation';
@@ -328,8 +356,7 @@ export class ControlPlaneOrchestrator {
             if (t.kind === 'agent') {
               if (input.specMeta?.title) t.input.specTitle = input.specMeta.title;
               if (input.specMeta?.targetPaths?.length) t.input.targetPaths = input.specMeta.targetPaths;
-              if (input.agentOverride?.backend && !t.input.readOnly) t.input.backend = input.agentOverride.backend;
-              if (input.agentOverride?.model && !t.input.readOnly) t.input.model = input.agentOverride.model;
+              applyAgentOverride(t, input.agentOverride);
             } else if (
               t.kind === 'script' &&
               (taskRole === undefined || taskRole === 'verify') &&
@@ -399,12 +426,14 @@ export class ControlPlaneOrchestrator {
       if (node.kind === 'agent') {
         if (input.specMeta?.title) enrichedInput.specTitle = input.specMeta.title;
         if (input.specMeta?.targetPaths?.length) enrichedInput.targetPaths = input.specMeta.targetPaths;
-        if (input.agentOverride?.backend && !node.readOnly) {
-          enrichedInput.backend = input.agentOverride.backend;
-        }
-        if (input.agentOverride?.model && !node.readOnly) {
-          enrichedInput.model = input.agentOverride.model;
-        }
+        applyAgentOverride(
+          {
+            nodeKey: node.key,
+            kind: node.kind,
+            input: enrichedInput,
+          },
+          input.agentOverride,
+        );
       }
       if (node.kind === 'script') {
         const taskRole = enrichedInput.role;
