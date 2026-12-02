@@ -645,7 +645,15 @@ describe('038a spec-authoring lifecycle engine', () => {
     expect(harness.issueIntakeRepository.transitionPhase).toHaveBeenCalledWith(
       expect.objectContaining({
         expectedPhase: 'triage_queued',
-        nextPhase: 'triage_posted',
+        nextPhase: 'awaiting_clarification',
+      }),
+    );
+    expect(harness.issueIntakeRepository.updateTriageState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          triageReport: makeTriageReport(),
+          triageCardPosted: true,
+        }),
       }),
     );
     expect(harness.orchestrator.completeTask).toHaveBeenCalledWith(

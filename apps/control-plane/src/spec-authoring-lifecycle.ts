@@ -9,6 +9,7 @@ import type {
   IssueIntakePhase,
   IssueIntakeRow,
   IssueIntakeTriageStateUpdate,
+  TransitionIssueIntakePhaseInput,
 } from '@aidevos-open/db';
 import {
   buildUntrustedIssueSnapshot,
@@ -28,7 +29,7 @@ import type {
   TrustedEvidenceAndPublisher,
 } from './publisher-service.js';
 
-export type SpecAuthoringIssueIntakePhase = IssueIntakePhase | 'triage_posted';
+export type SpecAuthoringIssueIntakePhase = IssueIntakePhase;
 
 export interface SpecAuthoringIssueSnapshot {
   issueNumber: string;
@@ -111,17 +112,12 @@ export interface SpecAuthoringIssueIntakeRepository {
   updateTriageState(
     input: IssueIntakeTriageStateUpdate,
   ): Promise<SpecAuthoringIssueIntakeRow | null>;
-  transitionPhase(input: {
-    orgId: string;
-    intakeId: string;
-    expectedPhase: SpecAuthoringIssueIntakePhase;
-    nextPhase: SpecAuthoringIssueIntakePhase;
-  }): Promise<SpecAuthoringIssueIntakeRow | null>;
+  transitionPhase(
+    input: TransitionIssueIntakePhaseInput,
+  ): Promise<SpecAuthoringIssueIntakeRow | null>;
 }
 
-export type SpecAuthoringIssueIntakeRow = Omit<IssueIntakeRow, 'phase'> & {
-  phase: SpecAuthoringIssueIntakePhase;
-};
+export type SpecAuthoringIssueIntakeRow = IssueIntakeRow;
 
 export type SpecAuthoringOrchestrator = Pick<
   ControlPlaneOrchestrator,
@@ -517,6 +513,7 @@ export async function executeSpecAuthoringSystemTask(
       metadata: {
         ...intake.metadata,
         triageReport,
+        ...(intake.phase === 'triage_queued' ? { triageCardPosted: true } : {}),
       },
     });
     if (!updated) {
@@ -565,12 +562,21 @@ export async function executeSpecAuthoringSystemTask(
       return { handled: true, action: 'unlocked_author_spec' };
     }
     if (intake.phase === 'triage_queued') {
-      await input.issueIntakeRepository.transitionPhase({
+      const transitioned = await input.issueIntakeRepository.transitionPhase({
         orgId: intake.orgId,
         intakeId: intake.id,
         expectedPhase: 'triage_queued',
-        nextPhase: 'triage_posted',
+        nextPhase: 'awaiting_clarification',
       });
+      if (!transitioned) {
+        await completeTaskOrThrow(
+          input,
+          claimed.task,
+          'failed',
+          'issue_intake_phase_update_failed',
+        );
+        return { handled: true, action: 'lifecycle_failed' };
+      }
       await completeTaskOrThrow(
         input,
         claimed.task,

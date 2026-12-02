@@ -96,6 +96,11 @@ import {
   type StoredSpecRevision,
 } from './spec-sync-service.js';
 import {
+  captureSanitizedIssueSnapshot,
+  enrichSpecAuthoringClaimContext,
+  executeSpecAuthoringSystemTask,
+} from './spec-authoring-lifecycle.js';
+import {
   registerTrackerRoutes,
   type TriageCapacityPolicyOverrides,
   type TrackerWebhookSecrets,
@@ -1016,6 +1021,36 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     return parsed.data;
   }
 
+  async function captureAndPersistIssueSnapshot(input: {
+    intake: IssueIntakeRow;
+    project: ProjectRecord;
+  }): Promise<IssueIntakeRow> {
+    const storedSnapshot = input.intake.metadata.issueSnapshot;
+    const issueSnapshot = await captureSanitizedIssueSnapshot({
+      intake: input.intake,
+      project: input.project,
+      adapter: forgeRegistry.get(input.project.forgeKind),
+    });
+    if (issueSnapshot === storedSnapshot) {
+      return input.intake;
+    }
+    const updated = await issueIntakeRepository.updateTriageState({
+      orgId: input.intake.orgId,
+      intakeId: input.intake.id,
+      metadata: {
+        ...input.intake.metadata,
+        issueSnapshot,
+      },
+    });
+    if (!updated) {
+      throw Object.assign(new Error('Issue snapshot could not be persisted'), {
+        statusCode: 409,
+        code: 'ISSUE_SNAPSHOT_UPDATE_FAILED',
+      });
+    }
+    return updated;
+  }
+
   async function enqueueSpecAuthoringRun(input: {
     intake: IssueIntakeRow;
     project: ProjectRecord;
@@ -1032,6 +1067,8 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
         code: 'TEMPLATE_NOT_FOUND',
       });
     }
+    const backend = process.env.DEFAULT_AGENT_BACKEND;
+    const model = process.env.DEFAULT_AGENT_MODEL?.trim() || undefined;
     const created = await orchestrator.createRun({
       orgId: input.intake.orgId,
       projectId: input.project.id,
@@ -1048,6 +1085,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       targetRef: `refs/heads/${input.project.defaultBranch}`,
       baseSha: input.baseSha,
       initiatedBy: input.actor,
+      agentOverride: backend || model ? { backend, model } : undefined,
       specMeta: {
         title: input.intake.title,
         targetPaths: ['openspec/changes/**'],
@@ -1260,11 +1298,16 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           reservedChangeKey: body?.reservedChangeKey?.trim() || undefined,
           metadata: body?.metadata,
         });
+        let intake = saved.intake;
         let specAuthoringRun: { created: boolean; runId: string } | undefined;
-        if (body?.enqueueSpecAuthoring) {
+        if (body?.enqueueSpecAuthoring === true) {
+          intake = await captureAndPersistIssueSnapshot({
+            intake: saved.intake,
+            project,
+          });
           const baseSha = await resolveIssueBaseSha(project, body.baseSha);
           specAuthoringRun = await enqueueSpecAuthoringRun({
-            intake: saved.intake,
+            intake,
             project,
             baseSha,
             actor,
@@ -1279,14 +1322,14 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           payload: {
             projectId: project.id,
             issueNumber: request.params.issueNumber,
-            intakeId: saved.intake.id,
-            phase: saved.intake.phase,
+            intakeId: intake.id,
+            phase: intake.phase,
             specAuthoringRun,
           },
         });
         return reply.code(saved.created ? 201 : 200).send({
-          intake: saved.intake,
-          specAuthoringRun,
+          intake,
+          ...(specAuthoringRun ? { specAuthoringRun } : {}),
         });
       } catch (err) {
         const status = (err as { statusCode?: number }).statusCode ?? 400;
@@ -1315,6 +1358,8 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
         labels?: string[];
         authoringReviewId?: string;
         authoringHeadSha?: string;
+        enqueueSpecAuthoring?: boolean;
+        baseSha?: string;
         metadata?: Record<string, unknown>;
       }>(request.body);
       if (body?.authoringHeadSha && !GitOidSchema.safeParse(body.authoringHeadSha).success) {
@@ -1348,20 +1393,40 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           reservedChangeKey,
           metadata,
         });
+        let intake = saved.intake;
+        let specAuthoringRun: { created: boolean; runId: string } | undefined;
+        if (body?.enqueueSpecAuthoring === true) {
+          intake = await captureAndPersistIssueSnapshot({
+            intake: saved.intake,
+            project,
+          });
+          const baseSha = await resolveIssueBaseSha(project, body.baseSha);
+          specAuthoringRun = await enqueueSpecAuthoringRun({
+            intake,
+            project,
+            baseSha,
+            actor,
+          });
+        }
         appendIssueIntakeAudit({
           orgId,
+          runId: specAuthoringRun?.runId,
           eventKey: `issue-rest-author-spec:${crypto.randomUUID()}`,
           eventType: 'issue_intake_spec_authoring',
           actorSubject: actor,
           payload: {
             projectId: project.id,
             issueNumber: request.params.issueNumber,
-            intakeId: saved.intake.id,
+            intakeId: intake.id,
             reservedChangeKey,
-            phase: saved.intake.phase,
+            phase: intake.phase,
+            specAuthoringRun,
           },
         });
-        return reply.code(saved.created ? 201 : 200).send({ intake: saved.intake });
+        return reply.code(saved.created ? 201 : 200).send({
+          intake,
+          ...(specAuthoringRun ? { specAuthoringRun } : {}),
+        });
       } catch (err) {
         const status = (err as { statusCode?: number }).statusCode ?? 400;
         return reply.code(status).send({
@@ -1989,6 +2054,41 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       claimed.run.generation,
     );
     const candidateEvidence = evidence.find((e) => e.kind === 'candidate');
+    const issueIntakeId = claimed.run.issueIntakeId;
+    let specAuthoringContext: ReturnType<
+      typeof enrichSpecAuthoringClaimContext
+    > | null = null;
+    if (claimed.run.runKind === 'spec_authoring' && issueIntakeId) {
+      const intake = await issueIntakeRepository.getIntake(
+        claimed.run.orgId,
+        issueIntakeId,
+      );
+      if (!intake) {
+        throw new Error('Spec authoring issue intake was not found');
+      }
+      const existingChangeKeys = (
+        await specStore.listSpecRevisions(
+          claimed.run.orgId,
+          claimed.run.projectId,
+          { latestOnly: true },
+        )
+      ).map((spec) => spec.changeKey);
+      specAuthoringContext = enrichSpecAuthoringClaimContext({
+        claimed,
+        intake,
+        evidence,
+        existingChangeKeys,
+      });
+    }
+    const lintInput =
+      specAuthoringContext &&
+      claimed.task.input.role === 'lint_spec' &&
+      !Object.prototype.hasOwnProperty.call(claimed.task.input, 'existingChangeKeys')
+        ? {
+            ...claimed.task.input,
+            existingChangeKeys: specAuthoringContext.existingChangeKeysForLint,
+          }
+        : claimed.task.input;
 
     // Rework feedback loop: on generation > 1, attach failed verification/review logs from g-1
     // so the fresh-context coding agent can fix the exact failing checks deterministically.
@@ -2030,8 +2130,19 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       claimed: {
         ...claimed,
         project,
+        task: {
+          ...claimed.task,
+          input: lintInput,
+        },
         candidateBundleUri: candidateEvidence?.objectUri ?? null,
         previousFailureFeedback,
+        ...(specAuthoringContext
+          ? {
+              issueSnapshot: specAuthoringContext.issueSnapshot,
+              triageReport: specAuthoringContext.triageReport,
+              upstreamOutputs: specAuthoringContext.upstreamOutputs,
+            }
+          : {}),
       },
     };
   });
@@ -2208,12 +2319,44 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       }
     }
 
+    let eventRunState = res.run.state;
+    let eventAction = res.action;
+    if (detail?.run.runKind === 'spec_authoring' && body.status === 'succeeded') {
+      const freshDetail = await orchestrator.getRun(body.orgId, body.runId);
+      if (!freshDetail) {
+        throw new Error('Spec authoring run disappeared before system task execution');
+      }
+      const project = await specStore.getProject(freshDetail.run.orgId, freshDetail.run.projectId);
+      if (!project) {
+        throw new Error('Spec authoring project was not found');
+      }
+      const systemTaskResult = await executeSpecAuthoringSystemTask({
+        orchestrator,
+        publisher,
+        issueIntakeRepository,
+        adapter: forgeRegistry.get(project.forgeKind),
+        project,
+        detail: freshDetail,
+        completedTaskOutput: body.output,
+        appendAudit: (entry) => publisher.appendAudit(entry),
+        emitOrgEvent,
+      });
+      const postSystemDetail = await orchestrator.getRun(body.orgId, body.runId);
+      if (!postSystemDetail) {
+        throw new Error('Spec authoring run disappeared after system task execution');
+      }
+      eventRunState = postSystemDetail.run.state;
+      if (systemTaskResult.handled) {
+        eventAction = systemTaskResult.action;
+      }
+    }
+
     emitOrgEvent(body.orgId, 'run_updated', {
       runId: body.runId,
       taskId: body.taskId,
       status: body.status,
-      action: res.action,
-      runState: res.run.state,
+      action: eventAction,
+      runState: eventRunState,
       generation: res.run.generation,
     });
 
