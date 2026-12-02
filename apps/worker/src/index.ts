@@ -571,10 +571,11 @@ export async function runWorkerOnce(options: {
         );
         runGit(workdir, ['checkout', '--detach', run.baseSha]);
         const issueSnapshot = resolveIssueSnapshot(claimed);
+        const shouldSkipHydrate = task.input.skipHydrate ?? true;
         stageIssueSnapshot(workdir, issueSnapshot);
-        makeTreeMode(workdir, false);
+        makeTreeMode(workdir, !shouldSkipHydrate);
 
-        if (task.input.skipHydrate === true) {
+        if (shouldSkipHydrate) {
           await emitWorkerLog(config, claimed, 'hydrate_skipped');
         } else {
           await emitWorkerLog(config, claimed, 'hydrate_started');
@@ -591,6 +592,7 @@ export async function runWorkerOnce(options: {
             registries: [],
             deadline: new Date(Date.now() + 300_000).toISOString(),
           });
+          makeTreeMode(workdir, false);
         }
 
         const missionPrompt = buildInvestigateMissionPrompt({
@@ -849,11 +851,15 @@ export async function runWorkerOnce(options: {
       );
       runGit(workdir, ['checkout', '--detach', run.baseSha]);
       const isAuthorSpec = task.input.role === 'author_spec';
+      const shouldSkipHydrate = isAuthorSpec
+        ? task.input.skipHydrate ?? true
+        : task.input.skipHydrate === true;
       const issueSnapshot = resolveIssueSnapshot(claimed);
+      let authorSpecDirectory: string | undefined;
       if (isAuthorSpec) {
-        const authorSpecDirectory = resolveAuthorSpecDirectory(workdir, run.specChangeKey);
+        authorSpecDirectory = resolveAuthorSpecDirectory(workdir, run.specChangeKey);
         stageIssueSnapshot(workdir, issueSnapshot);
-        makeTreeMode(workdir, false);
+        makeTreeMode(workdir, !shouldSkipHydrate);
         fs.mkdirSync(authorSpecDirectory, { recursive: true });
       } else {
         makeTreeMode(workdir, true);
@@ -872,15 +878,12 @@ export async function runWorkerOnce(options: {
             })
           : false;
 
-      if (isAuthorSpec) {
-        makeTreeMode(
-          resolveAuthorSpecDirectory(workdir, run.specChangeKey),
-          true,
-        );
+      if (authorSpecDirectory) {
+        makeTreeMode(authorSpecDirectory, true);
       }
 
       // Phase 1: Hydrate dependencies unless the role explicitly opts out.
-      if (task.input.skipHydrate === true) {
+      if (shouldSkipHydrate) {
         await emitWorkerLog(config, claimed, 'hydrate_skipped');
       } else {
         await emitWorkerLog(config, claimed, 'hydrate_started');
@@ -897,6 +900,10 @@ export async function runWorkerOnce(options: {
           registries: [],
           deadline: new Date(Date.now() + 300_000).toISOString(),
         });
+        if (authorSpecDirectory) {
+          makeTreeMode(workdir, false);
+          makeTreeMode(authorSpecDirectory, true);
+        }
       }
 
       const missionPrompt = isAuthorSpec

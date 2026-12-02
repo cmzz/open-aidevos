@@ -10,6 +10,7 @@ nodes:
     modelRoute: triage-primary
     network: gateway-only
     readOnly: true
+    skipHydrate: true
     timeoutSeconds: 600
   - key: post_triage
     kind: system
@@ -21,6 +22,7 @@ nodes:
     network: gateway-only
     allowedWriteGlobs:
       - openspec/changes/**
+    skipHydrate: true
     timeoutSeconds: 900
   - key: verify_spec
     kind: script
