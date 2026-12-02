@@ -34,6 +34,11 @@ import {
   type SpecSlopProfile,
   type WorkerIssueRole,
 } from './issue-roles.js';
+import {
+  buildSpecAuditorMissionPrompt,
+  formatSpecAuditorFeedback,
+  resolveReviewerModel,
+} from './spec-auditor.js';
 
 export {
   buildAuthorSpecMissionPrompt,
@@ -100,6 +105,7 @@ export interface ClaimedPayload {
       specTitle?: string;
       timeoutSeconds?: number;
       implementerBackend?: CoderBackendName;
+      implementerModel?: string;
       role?: WorkerIssueRole | 'repro' | 'implement' | 'verify' | 'cross_review';
       skipHydrate?: boolean;
       issueSnapshot?: unknown;
@@ -835,20 +841,33 @@ export async function runWorkerOnce(options: {
 
         const reviewerBackend: CoderBackendName = task.input.backend ?? 'codex';
         const implementerBackend: CoderBackendName = task.input.implementerBackend ?? 'claude-code';
+        const reviewerModel =
+          resolveReviewerModel(task.input, process.env) ??
+          process.env.CODEX_MODEL ??
+          process.env.DEFAULT_AGENT_MODEL ??
+          'auto/gpt-5.6-sol';
         const cliBackend =
           reviewerBackend === 'claude-code' || reviewerBackend === 'codex' || reviewerBackend === 'opencode'
             ? reviewerBackend
             : 'codex';
+        const missionPrompt = buildSpecAuditorMissionPrompt({
+          workdir: reviewDir,
+          specChangeKey: run.specChangeKey,
+          generation: run.generation,
+          baseSha: run.baseSha,
+          headSha: run.headSha,
+          declaredTargetPaths: task.input.targetPaths,
+        });
         const gateway = buildGatewaySettings(
           config,
           cliBackend,
-          task.input.modelRoute ?? 'review-independent',
+          reviewerModel,
           task.input.modelRoute,
         );
         const cliPlan = buildFreshContextCliPlan({
           backend: cliBackend,
-          prompt: `Review candidate diff for OpenSpec ${run.specChangeKey} against acceptance criteria. Output strict JSON with verdict ("approve"|"request_changes"), summary, findings.`,
-          model: task.input.modelRoute ?? 'review-independent',
+          prompt: missionPrompt,
+          model: reviewerModel,
           readOnly: true,
           baseEnv: { ...gateway.gatewayEnv, ...gateway.sentinelEnv },
           gatewayUrl: gateway.gatewayEndpoint,
@@ -896,8 +915,9 @@ export async function runWorkerOnce(options: {
         const gate = evaluateCrossModelGate({
           implementerBackend,
           reviewerBackend,
-          reviewerModelRoute: task.input.modelRoute,
-          requireDifferentBackend: true,
+          implementerModelRoute: task.input.implementerModel,
+          reviewerModelRoute: reviewerModel,
+          requireHeterogeneousModel: true,
           report,
         });
 
@@ -915,7 +935,11 @@ export async function runWorkerOnce(options: {
             failureCode: gate.passed ? undefined : gate.reason,
             headSha: run.headSha,
             diffSha: run.diffSha ?? undefined,
-            output: { crossModelReview: report, gate },
+            output: {
+              crossModelReview: report,
+              gate,
+              logs: formatSpecAuditorFeedback(report, gate),
+            },
           }),
         });
         return { processed: true, nodeKey: task.nodeKey, status: gate.passed ? 'succeeded' : 'failed' };

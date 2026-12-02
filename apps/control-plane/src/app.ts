@@ -128,6 +128,14 @@ export interface ControlPlaneOptions {
 }
 
 const DEFAULT_ORG_ID = '00000000-0000-0000-0000-000000000001';
+const DEFAULT_CAPACITY_POLICY = {
+  id: 'default',
+  scope: 'org',
+  maxConcurrentRuns: 10,
+  maxConcurrentTasks: 20,
+  maxReworkLoops: 2,
+  sandboxTimeoutSec: 900,
+} as const;
 
 export interface ReviewMergedRunCandidate {
   id: string;
@@ -1144,6 +1152,88 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     supported: forgeRegistry.listKinds(),
   }));
 
+  app.get('/api/v1/capacity', async (request) => {
+    const orgId = resolveOrgId(request);
+
+    if (!pgPool) {
+      const runs = await orchestrator.listRuns(orgId);
+      return {
+        quotaPolicies: [DEFAULT_CAPACITY_POLICY],
+        activeRuns: runs.filter((run) =>
+          run.state === 'running' ||
+          run.state === 'publishing' ||
+          run.state === 'awaiting_review',
+        ).length,
+        queuedRuns: runs.filter((run) => run.state === 'queued').length,
+        activeLocks: [],
+      };
+    }
+
+    return withOrgTransaction(pgPool, orgId, async (client) => {
+      const quotaResult = await client.query<{
+        org_id: string;
+        max_active_tasks: number;
+        max_run_seconds: number;
+      }>(
+        `SELECT org_id, max_active_tasks, max_run_seconds
+         FROM quota_policies
+         WHERE org_id = $1`,
+        [orgId],
+      );
+      const runCountResult = await client.query<{ state: string; count: string }>(
+        `SELECT state, COUNT(*)::integer AS count
+         FROM runs
+         WHERE org_id = $1
+           AND state IN ('running', 'publishing', 'awaiting_review', 'queued')
+         GROUP BY state`,
+        [orgId],
+      );
+      const lockResult = await client.query<{
+        lock_key: string;
+        run_id: string;
+        task_id: string;
+        lease_epoch: string;
+        lease_until: Date;
+      }>(
+        `SELECT lock_key, run_id, task_id, lease_epoch, lease_until
+         FROM resource_locks
+         WHERE org_id = $1
+           AND lease_until > now()
+         ORDER BY lock_key`,
+        [orgId],
+      );
+
+      const runCounts = new Map(
+        runCountResult.rows.map((row) => [row.state, Number(row.count)]),
+      );
+      return {
+        quotaPolicies: quotaResult.rows.length > 0
+          ? quotaResult.rows.map((row) => ({
+              id: row.org_id,
+              scope: 'org',
+              maxConcurrentTasks: row.max_active_tasks,
+              sandboxTimeoutSec: row.max_run_seconds,
+            }))
+          : [DEFAULT_CAPACITY_POLICY],
+        activeRuns:
+          (runCounts.get('running') ?? 0) +
+          (runCounts.get('publishing') ?? 0) +
+          (runCounts.get('awaiting_review') ?? 0),
+        queuedRuns: runCounts.get('queued') ?? 0,
+        activeLocks: lockResult.rows.map((row) => ({
+          lockKey: row.lock_key,
+          runId: row.run_id,
+          taskId: row.task_id,
+          leaseEpoch: Number(row.lease_epoch),
+          leaseUntil:
+            row.lease_until instanceof Date
+              ? row.lease_until.toISOString()
+              : String(row.lease_until),
+        })),
+      };
+    });
+  });
+
   app.get('/api/v1/templates', async (request) => {
     const orgId = resolveOrgId(request);
     return { templates: await orchestrator.listTemplates(orgId) };
@@ -2089,6 +2179,24 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
             existingChangeKeys: specAuthoringContext.existingChangeKeysForLint,
           }
         : claimed.task.input;
+    const isCrossReviewClaim =
+      claimed.task.nodeKey === 'cross_review' || Boolean(claimed.task.input.readOnly);
+    let reviewInput = lintInput;
+    if (isCrossReviewClaim) {
+      const detail = await orchestrator.getRun(claimed.run.orgId, claimed.run.id);
+      const implementTask = detail?.tasks.find((task) => task.nodeKey === 'implement');
+      const implementerBackend = implementTask?.input.backend;
+      const implementerModel = implementTask?.input.model;
+      reviewInput = {
+        ...lintInput,
+        ...(typeof implementerBackend === 'string'
+          ? { implementerBackend: implementerBackend as CoderBackendName }
+          : {}),
+        ...(typeof implementerModel === 'string'
+          ? { implementerModel }
+          : {}),
+      };
+    }
 
     // Rework feedback loop: on generation > 1, attach failed verification/review logs from g-1
     // so the fresh-context coding agent can fix the exact failing checks deterministically.
@@ -2132,7 +2240,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
         project,
         task: {
           ...claimed.task,
-          input: lintInput,
+          input: reviewInput,
         },
         candidateBundleUri: candidateEvidence?.objectUri ?? null,
         previousFailureFeedback,
