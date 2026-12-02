@@ -53,6 +53,50 @@ function restReviewPayload() {
   };
 }
 
+function gitLabIssuePayload() {
+  return {
+    id: 550,
+    iid: 55,
+    title: 'Broken verification',
+    description: 'Verification exits before checking the candidate.',
+    state: 'opened',
+    author: { username: 'reporter', id: 100 },
+    labels: ['bug', { title: 'triage' }],
+    web_url: 'https://gitlab.corp.internal/platform/core/-/issues/55',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-02T00:00:00Z',
+  };
+}
+
+function gitLabNotePayload(id: number, body: string) {
+  return {
+    id,
+    body,
+    author: { username: 'maintainer', id: 101 },
+    web_url: `https://gitlab.corp.internal/platform/core/-/issues/55#note_${id}`,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-02T00:00:00Z',
+  };
+}
+
+function gitLabReviewPayload() {
+  return {
+    id: 909,
+    iid: 9,
+    title: 'WIP: feat: ready',
+    description: 'proof',
+    state: 'opened',
+    work_in_progress: true,
+    author: { username: 'maintainer', id: 101 },
+    sha: 'a'.repeat(40),
+    source_branch: 'ai-delivery/o/r/g1',
+    target_branch: 'main',
+    web_url: 'https://gitlab.corp.internal/platform/core/-/merge_requests/9',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-02T00:00:00Z',
+  };
+}
+
 describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', () => {
   it('resolves GitHub.com, GitHub Enterprise (/api/v3), and Self-Managed GitLab (/api/v4)', () => {
     expect(
@@ -943,6 +987,397 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
           expectedHeadSha: 'b'.repeat(40),
         }),
       ).rejects.toThrow(/head SHA drift/);
+    }
+  });
+
+  it('implements all nine GitLab methods with exact REST semantics and idempotent comments', async () => {
+    let storedNote: ReturnType<typeof gitLabNotePayload> | null = null;
+    let postCount = 0;
+    let putNoteCount = 0;
+    const postedBodies: string[] = [];
+    const updatedBodies: string[] = [];
+    const issueUpdateBodies: unknown[] = [];
+    const reviewUpdateBodies: unknown[] = [];
+    const http: ForgeHttpClient = {
+      async request(request) {
+        if (request.method === 'GET' && request.url.endsWith('/issues/55')) {
+          return { status: 200, json: gitLabIssuePayload() };
+        }
+        if (request.method === 'GET' && request.url.includes('/issues/55/notes?')) {
+          return { status: 200, json: storedNote ? [storedNote] : [] };
+        }
+        if (request.method === 'POST' && request.url.endsWith('/issues/55/notes')) {
+          const body = JSON.parse(request.body ?? '{}') as { body?: string };
+          postCount += 1;
+          postedBodies.push(body.body ?? '');
+          storedNote = gitLabNotePayload(10, body.body ?? '');
+          return { status: 201, json: storedNote };
+        }
+        if (request.method === 'PUT' && request.url.endsWith('/issues/55/notes/10')) {
+          const body = JSON.parse(request.body ?? '{}') as { body?: string };
+          putNoteCount += 1;
+          updatedBodies.push(body.body ?? '');
+          storedNote = gitLabNotePayload(10, body.body ?? '');
+          return { status: 200, json: storedNote };
+        }
+        if (request.method === 'GET' && request.url.endsWith('/members/all/owner')) {
+          return {
+            status: 200,
+            json: { username: 'owner', id: 50, access_level: 50 },
+          };
+        }
+        if (request.method === 'PUT' && request.url.endsWith('/issues/55')) {
+          issueUpdateBodies.push(JSON.parse(request.body ?? '{}'));
+          return { status: 200, json: gitLabIssuePayload() };
+        }
+        if (request.method === 'GET' && request.url.endsWith('/merge_requests/9')) {
+          return { status: 200, json: gitLabReviewPayload() };
+        }
+        if (request.method === 'GET' && request.url.endsWith('/merge_requests/9/discussions')) {
+          return {
+            status: 200,
+            json: [
+              {
+                id: 'discussion-1',
+                resolved: true,
+                notes: [
+                  {
+                    id: 6000,
+                    body: 'changed the title',
+                    system: true,
+                    author: { username: 'maintainer', id: 101 },
+                  },
+                  {
+                    id: 6001,
+                    body: 'This branch needs a test',
+                    author: { username: 'reviewer', id: 401 },
+                    position: {
+                      new_path: 'src/index.ts',
+                      new_line: 8,
+                    },
+                    web_url: 'https://gitlab.corp.internal/platform/core/-/merge_requests/9#note_6001',
+                    created_at: '2026-12-01T00:00:00Z',
+                    updated_at: '2026-12-02T00:00:00Z',
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        if (request.method === 'PUT' && request.url.endsWith('/merge_requests/9')) {
+          reviewUpdateBodies.push(JSON.parse(request.body ?? '{}'));
+          return { status: 200, json: gitLabReviewPayload() };
+        }
+        throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+      },
+    };
+    const adapter = new GitLabForgeAdapter(async () => 'tok', http);
+    const repo = {
+      forgeKind: 'gitlab',
+      instance: 'gitlab.corp.internal',
+      id: 'platform/core',
+    } as const;
+
+    const issue = await adapter.readIssue(repo, '55');
+    const initialComments = await adapter.listIssueComments(repo, '55');
+    const ownerAccess = await adapter.readActorAccess(repo, 'owner');
+    const input = {
+      repo,
+      issueNumber: '55',
+      markerKey: 'triage-issue-55',
+      body: 'Triage card',
+    };
+    const createdComment = await adapter.upsertIssueComment(input);
+    const updatedComment = await adapter.upsertIssueComment(input);
+    const comments = await adapter.listIssueComments(repo, '55');
+    await adapter.setLabels({ repo, issueNumber: '55', labels: ['triage', 'bug'] });
+    const review = await adapter.readReview(repo, '9');
+    const threads = await adapter.listReviewThreads(repo, '9');
+    await adapter.closeReview({
+      repo,
+      reviewId: '9',
+      expectedHeadSha: 'a'.repeat(40),
+    });
+    await adapter.markReviewReady({
+      repo,
+      reviewId: '9',
+      expectedHeadSha: 'a'.repeat(40),
+    });
+
+    expect(initialComments).toEqual([]);
+    expect(issue).toMatchObject({
+      id: '550',
+      number: '55',
+      title: 'Broken verification',
+      body: 'Verification exits before checking the candidate.',
+      state: 'open',
+      author: { login: 'reporter', id: 100, actorType: 'human' },
+      labels: ['bug', 'triage'],
+    });
+    expect(ownerAccess).toEqual({
+      login: 'owner',
+      id: 50,
+      actorType: 'human',
+      permission: 'admin',
+    });
+    expect(createdComment.id).toBe('10');
+    expect(updatedComment.id).toBe('10');
+    expect(postCount).toBe(1);
+    expect(putNoteCount).toBe(1);
+    expect(postedBodies).toEqual([
+      'Triage card\n\n<!-- aidevos:marker:triage-issue-55 -->',
+    ]);
+    expect(updatedBodies).toEqual([
+      'Triage card\n\n<!-- aidevos:marker:triage-issue-55 -->',
+    ]);
+    expect(comments).toHaveLength(1);
+    expect(issueUpdateBodies).toEqual([{ labels: ['triage', 'bug'] }]);
+    expect(review).toMatchObject({
+      id: '9',
+      title: 'WIP: feat: ready',
+      state: 'open',
+      draft: true,
+      author: { login: 'maintainer', actorType: 'human' },
+      headSha: 'a'.repeat(40),
+      sourceRef: 'refs/heads/ai-delivery/o/r/g1',
+      targetRef: 'refs/heads/main',
+    });
+    expect(threads).toEqual([
+      {
+        id: '6001',
+        body: 'This branch needs a test',
+        author: { login: 'reviewer', id: 401, actorType: 'human' },
+        path: 'src/index.ts',
+        line: 8,
+        side: 'RIGHT',
+        resolved: true,
+        url: 'https://gitlab.corp.internal/platform/core/-/merge_requests/9#note_6001',
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-02T00:00:00Z',
+      },
+    ]);
+    expect(reviewUpdateBodies).toEqual([
+      { state_event: 'close' },
+      { title: 'feat: ready' },
+    ]);
+    await expect(
+      adapter.closeReview({
+        repo,
+        reviewId: '9',
+        expectedHeadSha: 'b'.repeat(40),
+      }),
+    ).rejects.toThrow(/head SHA drift/);
+    expect(reviewUpdateBodies).toHaveLength(2);
+  });
+
+  it('normalizes GitLab access levels and refuses bot privilege escalation', async () => {
+    const accessCases = [
+      { login: 'owner', accessLevel: 50, expected: 'admin', expectedActorType: 'human' },
+      { login: 'maintainer', accessLevel: 40, expected: 'maintain', expectedActorType: 'human' },
+      { login: 'developer', accessLevel: 30, expected: 'write', expectedActorType: 'human' },
+      { login: 'reporter', accessLevel: 20, expected: 'read', expectedActorType: 'human' },
+      { login: 'outsider', accessLevel: 10, expected: 'none', expectedActorType: 'human' },
+      { login: 'project_bot', accessLevel: 50, expected: 'read', expectedActorType: 'bot' },
+    ] as const;
+    const http: ForgeHttpClient = {
+      async request(request) {
+        const requestedLogin = request.url.split('/').at(-1) ?? '';
+        const accessCase = accessCases.find((candidate) => candidate.login === requestedLogin);
+        if (!accessCase) {
+          throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+        }
+        return {
+          status: 200,
+          json: {
+            username: accessCase.login,
+            id: accessCase.accessLevel,
+            access_level: accessCase.accessLevel,
+            bot: accessCase.expectedActorType === 'bot',
+          },
+        };
+      },
+    };
+    const adapter = new GitLabForgeAdapter(async () => 'tok', http);
+    const repo = {
+      forgeKind: 'gitlab',
+      instance: 'gitlab.corp.internal',
+      id: 'platform/core',
+    } as const;
+
+    for (const accessCase of accessCases) {
+      const access = await adapter.readActorAccess(repo, {
+        login: accessCase.login,
+        actorType: 'human',
+      });
+      expect(access).toMatchObject({
+        login: accessCase.login,
+        actorType: accessCase.expectedActorType,
+        permission: accessCase.expected,
+      });
+    }
+    expect(await adapter.capabilities(repo)).toEqual({
+      supportsMergeQueue: true,
+      supportsExactShaCheck: true,
+      supportsDraftReviews: true,
+      reviewTerm: 'MR',
+      supportsIssueAuthorAssociation: false,
+      supportsHeadBoundReviewApproval: false,
+      supportsProtectedLandingProof: true,
+    });
+  });
+
+  it('normalizes GitLab issue, note, and merge_request webhooks with actor and payload SHA', async () => {
+    const adapter = new GitLabForgeAdapter(async () => 'tok');
+    const project = {
+      path_with_namespace: 'platform/core',
+      web_url: 'https://gitlab.corp.internal/platform/core',
+    };
+    const webhookCases = [
+      {
+        name: 'issue opened',
+        payload: {
+          object_kind: 'issue',
+          user: { username: 'project_bot', id: 31, bot: true },
+          project,
+          object_attributes: { iid: 55, action: 'open' },
+        },
+        expected: {
+          type: 'issue_opened',
+          issueNumber: '55',
+          actor: { login: 'project_bot', id: 31, actorType: 'bot' },
+        },
+      },
+      {
+        name: 'issue labeled',
+        payload: {
+          object_kind: 'issue',
+          user: { username: 'maintainer', id: 41 },
+          project,
+          object_attributes: {
+            iid: 55,
+            action: 'update',
+            labels: [{ title: 'bug' }, { title: 'aidevos/triage' }],
+          },
+          changes: {
+            labels: {
+              previous: [{ title: 'bug' }],
+              current: [{ title: 'bug' }, { title: 'aidevos/triage' }],
+            },
+          },
+        },
+        expected: {
+          type: 'issue_labeled',
+          issueNumber: '55',
+          labelName: 'aidevos/triage',
+          actor: { login: 'maintainer', id: 41, actorType: 'human' },
+        },
+      },
+      {
+        name: 'issue note',
+        payload: {
+          object_kind: 'note',
+          user: { username: 'reporter', id: 51 },
+          project,
+          object_attributes: {
+            id: 9001,
+            note: 'Please clarify the failure.',
+            noteable_type: 'Issue',
+          },
+          issue: { iid: 55 },
+        },
+        expected: {
+          type: 'issue_comment_created',
+          issueNumber: '55',
+          commentId: '9001',
+          commentBody: 'Please clarify the failure.',
+          actor: { login: 'reporter', id: 51, actorType: 'human' },
+        },
+      },
+      {
+        name: 'merge request note',
+        payload: {
+          object_kind: 'note',
+          user: { username: 'reviewer', id: 61 },
+          project,
+          object_attributes: {
+            id: 9002,
+            note: 'Add a regression test.',
+            noteable_type: 'MergeRequest',
+          },
+          merge_request: { iid: 19 },
+        },
+        expected: {
+          type: 'review_comment_created',
+          reviewId: '19',
+          commentId: '9002',
+          commentBody: 'Add a regression test.',
+          actor: { login: 'reviewer', id: 61, actorType: 'human' },
+        },
+      },
+      {
+        name: 'merge request updated',
+        payload: {
+          object_kind: 'merge_request',
+          user: { username: 'maintainer', id: 41 },
+          project,
+          object_attributes: {
+            iid: 19,
+            action: 'update',
+            state: 'opened',
+            target_branch: 'main',
+            source_branch: 'ai-delivery/o/r/g1',
+            last_commit: { id: 'b'.repeat(40) },
+          },
+        },
+        expected: {
+          type: 'review_updated',
+          reviewId: '19',
+          headSha: 'b'.repeat(40),
+          targetRef: 'refs/heads/main',
+          actor: { login: 'maintainer', id: 41, actorType: 'human' },
+        },
+      },
+      {
+        name: 'merge request merged',
+        payload: {
+          object_kind: 'merge_request',
+          user: { username: 'maintainer', id: 41 },
+          project,
+          object_attributes: {
+            iid: 19,
+            action: 'merge',
+            state: 'merged',
+            target_branch: 'main',
+            last_commit: { id: 'c'.repeat(40) },
+          },
+        },
+        expected: {
+          type: 'review_merged',
+          reviewId: '19',
+          headSha: 'c'.repeat(40),
+          actor: { login: 'maintainer', id: 41, actorType: 'human' },
+        },
+      },
+    ];
+
+    for (const webhookCase of webhookCases) {
+      const rawBody = JSON.stringify(webhookCase.payload);
+      const event = await adapter.verifyAndNormalizeWebhook({
+        headers: {
+          'x-gitlab-token': 'gitlab-secret',
+          'x-gitlab-event-uuid': `delivery-${webhookCase.name}`,
+        },
+        rawBody,
+        secret: 'gitlab-secret',
+      });
+      expect(event, webhookCase.name).toMatchObject({
+        forgeKind: 'gitlab',
+        instance: 'gitlab.corp.internal',
+        repoId: 'platform/core',
+        deliveryId: `delivery-${webhookCase.name}`,
+        payloadSha: crypto.createHash('sha256').update(rawBody).digest('hex'),
+        ...webhookCase.expected,
+      });
     }
   });
 });
