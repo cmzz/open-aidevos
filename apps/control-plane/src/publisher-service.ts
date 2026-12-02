@@ -313,6 +313,7 @@ export class TrustedEvidenceAndPublisher {
     attestationPayload: AttestationPayload;
     adapter: GitForgeAdapter;
     actorSubject: string;
+    draft?: boolean;
   }): Promise<StoredPullRequest> {
     if (!input.attestationRecord.envelope) {
       throw new Error('Missing attestation signature envelope; fail-closed publish abort.');
@@ -421,6 +422,7 @@ export class TrustedEvidenceAndPublisher {
       expectedHeadSha: input.expectedHeadSha,
       title: input.title,
       body: proofBody,
+      draft: input.draft,
     });
 
     if (review.headSha !== input.expectedHeadSha) {
