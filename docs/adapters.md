@@ -1,26 +1,28 @@
-# Enterprise Pluggable Adapters
+# Adapters and execution boundaries
 
-All five enterprise integration boundaries are defined in `packages/contracts`:
+`aidevos-open` keeps protocol-specific code behind typed adapter interfaces.
 
-## 1. `GitForgeAdapter` (`packages/forge`)
-Supported Forge targets in v0.1:
-- **GitHub (`github`)** — `github.com` REST API + Merge Queue + Check Runs
-- **GitHub Enterprise (`ghe`)** — Custom `forge_instance` base URL (`/api/v3`), corporate CA, GitHub App / PAT via trusted broker
-- **GitLab (`gitlab`)** — GitLab SaaS & Self-Managed (`/api/v4`), Merge Requests, Commit Status, Merge Trains (`POST .../merge` / auto-merge)
-- **Gitea (`gitea`)** — Self-contained local quickstart Forge
+## Forge adapters and managed mirrors
 
-All adapters enforce:
-- Explicit expected-ref push (`pushExact`) with zero token leakage in CLI args or logs (`GIT_ASKPASS` + redaction)
-- Idempotent `upsertReview` keyed by `operationKey` and verified via read-back of remote `headSha`
+`GitForgeAdapter` supports:
 
-## 2. `CoderBackendAdapter` (`packages/coder`)
-Pluggable headless CLI / protocol adapters (`claude-code`, `codex`, `opencode`, `internal-cli`, `acp`, `demo`) with strict cross-backend credential environment stripping so one backend never inherits another backend's secrets.
+- **GitHub** (`github`) with checks, pull requests, and merge queues.
+- **GitHub Enterprise (GHE)** (`ghe`) with a configured enterprise API base URL and corporate CA.
+- **GitLab** (`gitlab`) for SaaS or self-managed instances, merge requests, statuses, and merge trains.
+- **Gitea** (`gitea`) for a self-contained local forge and demos.
 
-## 3. `LLMGatewayConfig` (`packages/llm-gateway`)
-Routes all model traffic through an enterprise gateway (`openai-compatible`, `anthropic-compatible`, `internal`) using OIDC workload identity, proxy-injected API keys, or custom headers. Supports custom CA bundle mounts, HTTP/HTTPS proxy + `noProxy`, and `air_gapped` mode (blocking public endpoints and CLI telemetry).
+The worker automatically maintains bare Git mirrors under `MIRROR_ROOT`, fetches pinned source revisions, and performs exact-ref operations without exposing write credentials to task sandboxes. Configure `ALLOWED_FORGE_INSTANCES` to restrict accepted forge hosts and prevent unintended credential routing. Push and review operations are idempotent and read back the remote SHA before publication.
 
-## 4. `SandboxProvider` (`packages/sandbox`)
-Two-phase interface (`hydrate`, `start`, `observe`, `listManaged`, `terminate`). v0.1 ships `DockerSandboxProvider` (non-root `10001:10001`, `CapDrop: ALL`, `no-new-privileges`, strict env allowlist); v1.0 swaps seamlessly to Kubernetes Jobs (`backoffLimit: 0`) / Kata / Firecracker.
+## Coder backends and feedback
 
-## 5. `Attestor` (`packages/evidence`)
-Signs and verifies canonical delivery payloads (`head_sha`, `diff_sha`, spec/template digests, gate reports, approval IDs) with `keyId` rotation. Supports local HMAC (env/FD) and enterprise KMS/HSM backends.
+The `CoderBackendAdapter` supports `codex`, `claude-code`, `opencode`, `internal-cli`, and `demo`. Set `INTERNAL_CLI_CMD` when using the internal CLI. Screen 2 allows a per-run Backend/Model override; the selected process receives only its own credential environment.
+
+Every agent receives the repository `WORKFLOW.md` policy. Verification failures are fed back into the next bounded attempt with the generation advancing from `g1` to `g2` (and so on); stale evidence and approvals are invalidated when generation changes.
+
+## Zero-secret LLM Gateway
+
+`deploy/compose/demo-gateway.mjs` is a reverse proxy for OpenAI-compatible and Anthropic-compatible upstreams. It keeps upstream keys outside agent containers, supports a keyless host-router bridge for local development, and accepts a model override while preserving the selected backend contract. Corporate deployments can add custom CA and proxy settings through the gateway configuration.
+
+## Two-phase sandboxes
+
+Hydration installs dependencies with lifecycle hooks disabled (`--ignore-scripts`) and records an immutable snapshot. The agent then runs in a restricted gateway-only network. The independent verifier runs in Docker or a Kubernetes/Kata job with `:ro` candidate input and `--network=none`; it builds an ephemeral `/tmp/verify-work` overlay for generated files, recomputes canonical `diff_sha`, and cannot reach PostgreSQL, Docker, a Forge, or the public network.
