@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { stripAnsiCodes } from './log-format';
 
 type Screen = 'intake' | 'batch' | 'tower' | 'cockpit';
 type TowerFilter = 'all' | 'awaiting_review' | 'failed' | 'running' | 'published';
@@ -134,6 +135,19 @@ export function App(): React.ReactElement {
     defaultBranch: 'main',
     localRepoPath: '',
   });
+
+  async function copyText(label: string, text: string): Promise<void> {
+    if (!navigator.clipboard) {
+      setBanner({ kind: 'err', text: 'Clipboard access is unavailable in this browser.' });
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setBanner({ kind: 'ok', text: `${label} copied to clipboard.` });
+    } catch {
+      setBanner({ kind: 'err', text: `Could not copy ${label.toLowerCase()}.` });
+    }
+  }
 
   function apiHeaders(extra: Record<string, string> = {}): Record<string, string> {
     const h: Record<string, string> = { ...extra };
@@ -600,6 +614,9 @@ export function App(): React.ReactElement {
                     <details key={filePath} open={filePath.endsWith('proposal.md')} style={{ marginBottom: 8, fontSize: 12 }}>
                       <summary style={{ cursor: 'pointer', marginBottom: 4 }}>
                         <code>{filePath}</code>
+                        <button className="btn" type="button" style={{ marginLeft: 8, padding: '3px 8px', fontSize: 11 }} onClick={(event) => { event.preventDefault(); void copyText(filePath, content); }}>
+                          Copy
+                        </button>
                       </summary>
                       <pre className="diff-box" style={{ padding: 10 }}>
                         {content}
@@ -900,6 +917,11 @@ export function App(): React.ReactElement {
                   <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>
                     <span className="badge ok">GEN g{evidenceView.run.generation}</span>{' '}
                     <span className="badge">HEAD {evidenceView.run.headSha?.slice(0, 12) ?? '—'}</span>{' '}
+                    {evidenceView.run.headSha && (
+                      <button className="btn" type="button" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => void copyText('HEAD SHA', evidenceView.run.headSha!)}>
+                        Copy
+                      </button>
+                    )}{' '}
                     <span className="badge">DIFF_SHA {evidenceView.run.diffSha?.slice(0, 16) ?? '—'}</span>
                     {evidenceView.evidence.find((e) => e.kind === 'attestation')?.envelope && (
                       <>
@@ -996,7 +1018,7 @@ export function App(): React.ReactElement {
                         Gate <code>{v.slot}</code> · exit={String(v.payload?.exitCode ?? '?')} · sha={(v.objectSha ?? '').slice(0, 12)}
                       </summary>
                       <pre className="diff-box" style={{ padding: 10 }}>
-                        {String(v.payload?.logs ?? 'No stdout captured')}
+                        {stripAnsiCodes(String(v.payload?.logs ?? 'No stdout captured'))}
                       </pre>
                     </details>
                   ))}
@@ -1017,7 +1039,7 @@ export function App(): React.ReactElement {
                           </span>
                         </summary>
                         <pre className="diff-box" style={{ padding: 10 }}>
-                          {JSON.stringify(rev.payload ?? {}, null, 2)}
+                          {stripAnsiCodes(JSON.stringify(rev.payload ?? {}, null, 2))}
                         </pre>
                       </details>
                     ))}
