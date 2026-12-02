@@ -9,6 +9,11 @@ This repository dogfoods `aidevos-open` using Repo-Native OpenSpec (`openspec/ch
 4. **Minimal 12-Table Schema**: Preserve the canonical 12 PostgreSQL tables with strict org-level RLS.
 5. **Forge-Agnostic Core**: Keep GitHub / GHE / GitLab / Gitea specifics inside `packages/forge`.
 
+## Code Quality & Maintainability Standards
+- Write clean, readable, properly indented multi-line TypeScript (never minify or compress tests/modules onto single lines).
+- Prefer ESM-safe path resolution (`fileURLToPath(import.meta.url)`) over CommonJS globals (`__dirname`).
+- Keep changes strictly minimal and scoped to declared Target Paths.
+
 ## Default Verification Commands
 - `pnpm typecheck`
 - `pnpm test`
