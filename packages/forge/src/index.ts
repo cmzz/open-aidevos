@@ -17,7 +17,7 @@ import { pushCandidateBundleExact } from './git-push.js';
 export interface ForgeHttpClient {
   request(input: {
     url: string;
-    method: 'GET' | 'POST' | 'PUT' | 'PATCH';
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     headers: Record<string, string>;
     body?: string;
   }): Promise<{ status: number; json: unknown }>;
@@ -67,6 +67,22 @@ function timingSafeHexEqual(a: string, b: string): boolean {
   const bufB = Buffer.from(b, 'utf8');
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function deterministicWebhookDeliveryId(
+  forgeKind: ForgeKind,
+  repoId: string,
+  eventHeader: string,
+  rawBody: string,
+): string {
+  return crypto
+    .createHash('sha256')
+    .update(`${forgeKind}:${repoId}:${eventHeader}:${rawBody}`)
+    .digest('hex');
+}
+
+function prefixDraftTitle(title: string, draft: boolean | undefined): string {
+  return draft === true && !title.startsWith('Draft: ') ? `Draft: ${title}` : title;
 }
 
 export class GitHubForgeAdapter implements GitForgeAdapter {
@@ -304,6 +320,7 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
     if (!timingSafeHexEqual(sig, expected)) {
       throw new Error('Invalid GitHub/GHE webhook signature');
     }
+    const eventHeader = raw.headers['x-github-event'] ?? '';
     const payload = JSON.parse(raw.rawBody) as {
       action?: string;
       ref?: string;
@@ -318,35 +335,46 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
       };
     };
     const pr = payload.pull_request;
-    const isPush = !pr && typeof payload.ref === 'string' && typeof payload.after === 'string';
     let type: ForgeEvent['type'] = 'unknown';
     let changedPaths: string[] | undefined;
 
-    if (pr) {
-      if (payload.action === 'closed' && pr.merged) type = 'review_merged';
-      else if (payload.action === 'closed') type = 'review_closed';
-      else type = 'review_updated';
-    } else if (isPush) {
-      type = 'push';
-      changedPaths = [
-        ...new Set(
-          (payload.commits ?? []).flatMap((c) => [
-            ...(c.added ?? []),
-            ...(c.modified ?? []),
-            ...(c.removed ?? []),
-          ]),
-        ),
-      ].sort();
+    switch (eventHeader) {
+      case 'pull_request':
+        if (pr) {
+          if (payload.action === 'closed' && pr.merged) type = 'review_merged';
+          else if (payload.action === 'closed') type = 'review_closed';
+          else type = 'review_updated';
+        }
+        break;
+      case 'push':
+        type = 'push';
+        changedPaths = [
+          ...new Set(
+            (payload.commits ?? []).flatMap((commit) => [
+              ...(commit.added ?? []),
+              ...(commit.modified ?? []),
+              ...(commit.removed ?? []),
+            ]),
+          ),
+        ].sort();
+        break;
     }
     return {
-      deliveryId: raw.headers['x-github-delivery'] ?? crypto.randomUUID(),
+      deliveryId:
+        raw.headers['x-github-delivery'] ??
+        deterministicWebhookDeliveryId(this.kind, payload.repository?.full_name ?? '', eventHeader, raw.rawBody),
       forgeKind: this.kind,
       instance: payload.repository?.html_url ? new URL(payload.repository.html_url).host : 'github.com',
       repoId: payload.repository?.full_name ?? '',
       type,
       reviewId: pr?.number ? String(pr.number) : undefined,
-      headSha: pr?.head?.sha ?? (isPush ? payload.after : undefined),
-      targetRef: pr?.base?.ref ? `refs/heads/${pr.base.ref}` : isPush ? payload.ref : undefined,
+      headSha: type === 'push' ? payload.after : pr?.head?.sha,
+      targetRef:
+        type === 'push'
+          ? payload.ref
+          : pr?.base?.ref
+            ? `refs/heads/${pr.base.ref}`
+            : undefined,
       changedPaths,
     };
   }
@@ -564,27 +592,40 @@ export class GitLabForgeAdapter implements GitForgeAdapter {
       };
     };
     const attrs = payload.object_attributes;
+    const eventHeader = payload.object_kind ?? '';
     let type: ForgeEvent['type'] = 'unknown';
     let changedPaths: string[] | undefined;
 
-    if (payload.object_kind === 'merge_request' && attrs) {
-      if (attrs.action === 'merge' || attrs.state === 'merged') type = 'review_merged';
-      else if (attrs.action === 'close' || attrs.state === 'closed') type = 'review_closed';
-      else type = 'review_updated';
-    } else if (payload.object_kind === 'push') {
-      type = 'push';
-      changedPaths = [
-        ...new Set(
-          (payload.commits ?? []).flatMap((c) => [
-            ...(c.added ?? []),
-            ...(c.modified ?? []),
-            ...(c.removed ?? []),
-          ]),
-        ),
-      ].sort();
+    switch (eventHeader) {
+      case 'merge_request':
+        if (attrs) {
+          if (attrs.action === 'merge' || attrs.state === 'merged') type = 'review_merged';
+          else if (attrs.action === 'close' || attrs.state === 'closed') type = 'review_closed';
+          else type = 'review_updated';
+        }
+        break;
+      case 'push':
+        type = 'push';
+        changedPaths = [
+          ...new Set(
+            (payload.commits ?? []).flatMap((commit) => [
+              ...(commit.added ?? []),
+              ...(commit.modified ?? []),
+              ...(commit.removed ?? []),
+            ]),
+          ),
+        ].sort();
+        break;
     }
     return {
-      deliveryId: raw.headers['x-gitlab-event-uuid'] ?? crypto.randomUUID(),
+      deliveryId:
+        raw.headers['x-gitlab-event-uuid'] ??
+        deterministicWebhookDeliveryId(
+          'gitlab',
+          payload.project?.path_with_namespace ?? '',
+          eventHeader,
+          raw.rawBody,
+        ),
       forgeKind: 'gitlab',
       instance: payload.project?.web_url ? new URL(payload.project.web_url).host : 'gitlab.local',
       repoId: payload.project?.path_with_namespace ?? '',
@@ -721,7 +762,7 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
         'content-type': 'application/json',
       },
       body: JSON.stringify({
-        title: intent.title,
+        title: prefixDraftTitle(intent.title, intent.draft),
         body: `${intent.body}\n\n<!-- aidevos-open:op=${intent.operationKey} -->`,
         head: branch,
         base,
@@ -777,27 +818,45 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
     if (!timingSafeHexEqual(sig, expected)) {
       throw new Error('Invalid Gitea webhook signature');
     }
+    const eventHeader = raw.headers['x-gitea-event'] ?? '';
     const payload = JSON.parse(raw.rawBody) as {
       action?: string;
       ref?: string;
       after?: string;
       commits?: Array<{ added?: string[]; modified?: string[]; removed?: string[] }>;
       repository?: { full_name?: string; html_url?: string };
-      pull_request?: { number?: number; merged?: boolean; head?: { sha?: string }; base?: { ref?: string } };
+      pull_request?: {
+        number?: number;
+        merged?: boolean;
+        head?: { sha?: string };
+        base?: { ref?: string };
+      };
     };
     const pr = payload.pull_request;
-    const isPush = !pr && typeof payload.ref === 'string' && typeof payload.after === 'string';
-    const changedPaths = isPush
-      ? [
+    let type: ForgeEvent['type'] = 'unknown';
+    let changedPaths: string[] | undefined;
+
+    switch (eventHeader) {
+      case 'pull_request':
+        if (pr) {
+          if (payload.action === 'closed' && pr.merged) type = 'review_merged';
+          else if (payload.action === 'closed') type = 'review_closed';
+          else type = 'review_updated';
+        }
+        break;
+      case 'push':
+        type = 'push';
+        changedPaths = [
           ...new Set(
-            (payload.commits ?? []).flatMap((c) => [
-              ...(c.added ?? []),
-              ...(c.modified ?? []),
-              ...(c.removed ?? []),
+            (payload.commits ?? []).flatMap((commit) => [
+              ...(commit.added ?? []),
+              ...(commit.modified ?? []),
+              ...(commit.removed ?? []),
             ]),
           ),
-        ].sort()
-      : undefined;
+        ].sort();
+        break;
+    }
     let instance = '127.0.0.1:3000';
     if (payload.repository?.html_url) {
       try {
@@ -807,14 +866,26 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
       }
     }
     return {
-      deliveryId: raw.headers['x-gitea-delivery'] ?? crypto.randomUUID(),
+      deliveryId:
+        raw.headers['x-gitea-delivery'] ??
+        deterministicWebhookDeliveryId(
+          'gitea',
+          payload.repository?.full_name ?? '',
+          eventHeader,
+          raw.rawBody,
+        ),
       forgeKind: 'gitea',
       instance,
       repoId: payload.repository?.full_name ?? '',
-      type: pr?.merged ? 'review_merged' : pr ? 'review_updated' : isPush ? 'push' : 'unknown',
+      type,
       reviewId: pr?.number ? String(pr.number) : undefined,
-      headSha: pr?.head?.sha ?? (isPush ? payload.after : undefined),
-      targetRef: pr?.base?.ref ? `refs/heads/${pr.base.ref}` : isPush ? payload.ref : undefined,
+      headSha: type === 'push' ? payload.after : pr?.head?.sha,
+      targetRef:
+        type === 'push'
+          ? payload.ref
+          : pr?.base?.ref
+            ? `refs/heads/${pr.base.ref}`
+            : undefined,
       changedPaths,
     };
   }
