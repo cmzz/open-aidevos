@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildAgentMissionPrompt, restorePreviousGenerationCandidate } from './index.js';
+import {
+  buildAgentMissionPrompt,
+  resolveAgentTimeoutSeconds,
+  restorePreviousGenerationCandidate,
+} from './index.js';
 
 const temporaryDirectories: string[] = [];
 
@@ -60,6 +64,25 @@ afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+describe('resolveAgentTimeoutSeconds', () => {
+  it('prefers the task timeout over the environment value', () => {
+    expect(resolveAgentTimeoutSeconds(120, '600')).toBe(120);
+  });
+
+  it('clamps task and environment timeouts to safe bounds', () => {
+    expect(resolveAgentTimeoutSeconds(20, '600')).toBe(60);
+    expect(resolveAgentTimeoutSeconds(5000, '600')).toBe(3600);
+    expect(resolveAgentTimeoutSeconds(undefined, '30')).toBe(60);
+    expect(resolveAgentTimeoutSeconds(undefined, '7200')).toBe(3600);
+  });
+
+  it('defaults to 900 for absent or invalid environment values', () => {
+    expect(resolveAgentTimeoutSeconds(undefined, undefined)).toBe(900);
+    expect(resolveAgentTimeoutSeconds(undefined, '')).toBe(900);
+    expect(resolveAgentTimeoutSeconds(undefined, 'invalid')).toBe(900);
+  });
 });
 
 describe('restorePreviousGenerationCandidate', () => {

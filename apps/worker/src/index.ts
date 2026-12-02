@@ -97,6 +97,15 @@ export type AgentImplementationHook = (ctx: {
   previousFailureFeedback?: PreviousFailureFeedback[];
 }) => Promise<void>;
 
+export function resolveAgentTimeoutSeconds(
+  taskTimeoutSeconds?: number,
+  envValue = process.env.AGENT_TIMEOUT_SECONDS,
+): number {
+  const requested = taskTimeoutSeconds ?? (envValue?.trim() ? Number(envValue) : Number.NaN);
+  if (!Number.isFinite(requested)) return 900;
+  return Math.min(3600, Math.max(60, Math.trunc(requested)));
+}
+
 const TEMP_JUNK_PATHS = ['.aidevos', 'TASK.md', '.aidevos-open'];
 
 function readBoundedFile(filePath: string, maxChars: number): string | null {
@@ -322,6 +331,43 @@ function makeScratchDir(config: WorkerRuntimeConfig): string {
   return dir;
 }
 
+function buildGatewaySettings(
+  config: WorkerRuntimeConfig,
+  backend: CoderBackendName,
+  model: string,
+  modelRoute?: string,
+) {
+  const gatewayEndpoint =
+    config.llmGatewayEndpoint && backend === 'claude-code'
+      ? config.llmGatewayEndpoint.replace(/\/v1\/?$/, '')
+      : config.llmGatewayEndpoint;
+  const gatewayEnv = gatewayEndpoint
+    ? buildGatewayRuntimeEnv(
+        {
+          endpoint: gatewayEndpoint,
+          protocol: backend === 'claude-code' ? 'anthropic-compatible' : 'openai-compatible',
+          models: { [modelRoute ?? 'coding-primary']: model },
+          auth: { kind: 'api_key', secretRef: 'gateway://managed' },
+          network: 'private',
+        },
+        modelRoute ?? 'coding-primary',
+      )
+    : {};
+  const sentinelEnv: Record<string, string> =
+    backend === 'claude-code'
+      ? { ANTHROPIC_API_KEY: GATEWAY_MANAGED_API_KEY_SENTINEL }
+      : backend === 'codex' || backend === 'opencode' || backend === 'internal-cli'
+        ? { OPENAI_API_KEY: GATEWAY_MANAGED_API_KEY_SENTINEL }
+        : {};
+
+  return {
+    gatewayEndpoint,
+    gatewayEnv,
+    sentinelEnv,
+    wireApi: process.env.CODEX_WIRE_API === 'chat' ? ('chat' as const) : ('responses' as const),
+  };
+}
+
 function makeTreeMode(rootDir: string, writable: boolean): void {
   try {
     execFileSync('chmod', ['-R', writable ? 'a+rwX' : 'a+rX', rootDir], {
@@ -419,12 +465,21 @@ export async function runWorkerOnce(options: {
           reviewerBackend === 'claude-code' || reviewerBackend === 'codex' || reviewerBackend === 'opencode'
             ? reviewerBackend
             : 'codex';
+        const gateway = buildGatewaySettings(
+          config,
+          cliBackend,
+          task.input.modelRoute ?? 'review-independent',
+          task.input.modelRoute,
+        );
         const cliPlan = buildFreshContextCliPlan({
           backend: cliBackend,
           prompt: `Review candidate diff for OpenSpec ${run.specChangeKey} against acceptance criteria. Output strict JSON with verdict ("approve"|"request_changes"), summary, findings.`,
           model: task.input.modelRoute ?? 'review-independent',
           readOnly: true,
-          baseEnv: {},
+          baseEnv: { ...gateway.gatewayEnv, ...gateway.sentinelEnv },
+          gatewayUrl: gateway.gatewayEndpoint,
+          wireApi: gateway.wireApi,
+          containerized: true,
         });
 
         const reviewCmd =
@@ -447,6 +502,7 @@ export async function runWorkerOnce(options: {
           input: { digest: run.diffSha ?? '0'.repeat(64), uri: `file://${reviewDir}` },
           toolchain: { imageDigest: config.sandboxImage, language: 'node' },
           network: 'gateway-only',
+          readOnlyWorkspace: true,
           limits: {
             cpuMillis: 1000,
             memoryMiB: 512,
@@ -567,44 +623,19 @@ export async function runWorkerOnce(options: {
             : backend === 'opencode'
               ? process.env.OPENCODE_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol'
               : process.env.CODEX_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol');
-        const gatewayEndpoint =
-          config.llmGatewayEndpoint && backend === 'claude-code'
-            ? config.llmGatewayEndpoint.replace(/\/v1\/?$/, '')
-            : config.llmGatewayEndpoint;
-        const gatewayEnv = gatewayEndpoint
-          ? buildGatewayRuntimeEnv(
-              {
-                endpoint: gatewayEndpoint,
-                protocol: backend === 'claude-code' ? 'anthropic-compatible' : 'openai-compatible',
-                models: { [task.input.modelRoute ?? 'coding-primary']: resolvedModel },
-                auth: { kind: 'api_key', secretRef: 'gateway://managed' },
-                network: 'private',
-              },
-              task.input.modelRoute ?? 'coding-primary',
-            )
-          : {};
-
-        // Inject ONLY non-secret gateway sentinel so CLIs talk to the internal LLM gateway (zero real API keys in sandbox)
-        const sentinelEnv: Record<string, string> =
-          backend === 'claude-code'
-            ? { ANTHROPIC_API_KEY: GATEWAY_MANAGED_API_KEY_SENTINEL }
-            : backend === 'codex' || backend === 'opencode' || backend === 'internal-cli'
-              ? { OPENAI_API_KEY: GATEWAY_MANAGED_API_KEY_SENTINEL }
-              : {};
-
         const cliBackend =
           backend === 'claude-code' || backend === 'codex' || backend === 'opencode' || backend === 'internal-cli'
             ? backend
             : 'codex';
-        const wireApi = process.env.CODEX_WIRE_API === 'chat' ? 'chat' : 'responses';
+        const gateway = buildGatewaySettings(config, backend, resolvedModel, task.input.modelRoute);
         const cliPlan = buildFreshContextCliPlan({
           backend: cliBackend,
           prompt: missionPrompt,
           model: resolvedModel,
           readOnly: false,
-          baseEnv: { ...gatewayEnv, ...sentinelEnv },
-          gatewayUrl: gatewayEndpoint,
-          wireApi,
+          baseEnv: { ...gateway.gatewayEnv, ...gateway.sentinelEnv },
+          gatewayUrl: gateway.gatewayEndpoint,
+          wireApi: gateway.wireApi,
           containerized: true,
           customCommandTemplate: process.env.INTERNAL_CLI_CMD,
         });
@@ -633,11 +664,11 @@ export async function runWorkerOnce(options: {
             cpuMillis: 2000,
             memoryMiB: 1024,
             pidsLimit: 256,
-            timeoutSeconds: task.input.timeoutSeconds ?? 900,
+            timeoutSeconds: resolveAgentTimeoutSeconds(task.input.timeoutSeconds),
           },
           command: sandboxCmd,
           env: { CI: 'true', ...cliPlan.env },
-          deadline: new Date(Date.now() + (task.input.timeoutSeconds ?? 900) * 1000).toISOString(),
+          deadline: new Date(Date.now() + resolveAgentTimeoutSeconds(task.input.timeoutSeconds) * 1000).toISOString(),
         });
 
         const agentRes = await sandboxProvider.observe(activeHandle);
