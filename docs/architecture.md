@@ -5,7 +5,7 @@
 ```text
 Repo-Native OpenSpec (openspec/changes/<id>/ in Source Git Repo @ source_sha)
   -> Git Sync / Webhook Discovery & Pre-Flight Linter
-  -> PostgreSQL State Machine (12 Tables + RLS)
+  -> PostgreSQL State Machine (13 Tables + RLS)
   -> Isolated Worker & Two-Phase Sandboxes
   -> Signed Evidence (head_sha + diff_sha)
   -> Exact-SHA PR/MR (GitHub / GHE / GitLab / Gitea)
@@ -28,13 +28,15 @@ OpenSpec artifacts cannot be authored accurately in isolation inside a web uploa
   - `agent`: Runs Coding CLI/ACP inside an ephemeral container with `network=gateway-only` and zero Postgres/Docker/Forge credentials.
   - `verifier`: Checks out the read-only candidate bundle inside a `--network=none` container, runs deterministic test/lint/security commands, and recomputes canonical `diff_sha`.
 
-## 2. Minimal 12-Table PostgreSQL Schema
+## 2. Minimal 13-Table PostgreSQL Schema
 
-Defined in `packages/db/migrations/0001_initial.sql`:
+Defined across `packages/db/migrations/0001_initial.sql` through `0003_issue_intake.sql`:
 - Multi-org isolation: `orgs`, `projects`, `quota_policies` (all org-scoped tables enforce Postgres RLS).
+- Upstream issue intake: `issue_intakes` (Forge issue / Jira / Linear identity, active change-key reservation, and `FORCE ROW LEVEL SECURITY`).
 - Specification & blueprints: `specs`, `workflow_templates`.
-- Execution state machine: `runs`, `tasks`, `task_edges`, `resource_locks`.
+- Execution state machine: `runs`, `tasks`, `task_edges`, `resource_locks`; `runs.run_kind` distinguishes `implementation` from `spec_authoring`.
 - Tamper-evident delivery truth: `artifacts_evidence` (append-only, `head_sha` and `diff_sha` explicitly separated), `pull_requests` (`intent -> reconciling -> open -> stale -> closed -> merged`), `audit_events` (append-only).
+- Issue lineage: frozen `specs` may link all-or-none `issue_intake_id`, `authoring_run_id`, and `authoring_generation` back to the originating intake and exact authoring PR generation.
 
 ## 3. Multi-Spec -> Multi-PR Concurrency Model
 
