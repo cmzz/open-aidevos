@@ -23,6 +23,7 @@ interface WebhookPayload {
   targetRef?: string;
   labelName?: string;
   commentBody?: string;
+  landingProof?: Record<string, unknown>;
   actorAccess: ForgeActorAccess;
 }
 
@@ -36,6 +37,9 @@ function createForgeHarness(): Harness {
   let activeAccess: ForgeActorAccess | undefined;
   const adapter = {
     kind: 'github',
+    async capabilities(): Promise<{ supportsProtectedLandingProof: boolean }> {
+      return { supportsProtectedLandingProof: true };
+    },
     async verifyAndNormalizeWebhook(raw: RawWebhook): Promise<ForgeEvent> {
       const payload = JSON.parse(raw.rawBody) as WebhookPayload;
       activeAccess = payload.actorAccess;
@@ -55,7 +59,8 @@ function createForgeHarness(): Harness {
           login: payload.actorAccess.login,
           actorType: payload.actorAccess.actorType,
         },
-      };
+        ...payload.landingProof ? { landingProof: payload.landingProof } : {},
+      } as ForgeEvent;
     },
     async readActorAccess(
       _repo: RepoRef,
@@ -63,6 +68,9 @@ function createForgeHarness(): Harness {
     ): Promise<ForgeActorAccess> {
       if (!activeAccess) throw new Error('missing active actor access');
       return activeAccess;
+    },
+    async readRef(): Promise<null> {
+      return null;
     },
     async readIssue(_repo: RepoRef, issueNumber: string): Promise<ForgeIssue> {
       const issue = issues.get(issueNumber);
@@ -412,6 +420,17 @@ describe('control-plane issue intake API and webhook handoff', () => {
             title,
             authoringReviewId: '777',
             authoringHeadSha: landingSha,
+          metadata: {
+            attestedLandingProof: {
+              attestedFiles: [
+                {
+                  path: `openspec/changes/${changeKey}/proposal.md`,
+                  sha256: 'a'.repeat(64),
+                },
+              ],
+              attestedBundleSha: 'c'.repeat(64),
+            },
+          },
           },
         });
         expect(authored.statusCode).toBe(201);
@@ -434,6 +453,15 @@ describe('control-plane issue intake API and webhook handoff', () => {
           reviewId: '777',
           headSha: landingSha,
           targetRef: 'refs/heads/main',
+          landingProof: {
+            landingFiles: [
+              {
+                path: `openspec/changes/${changeKey}/proposal.md`,
+                sha256: 'a'.repeat(64),
+              },
+            ],
+            landingBundleSha: 'c'.repeat(64),
+          },
           actorAccess: humanMaintainer(),
         });
         expect(merged.statusCode).toBe(200);
@@ -451,6 +479,15 @@ describe('control-plane issue intake API and webhook handoff', () => {
           reviewId: '777',
           headSha: landingSha,
           targetRef: 'refs/heads/main',
+          landingProof: {
+            landingFiles: [
+              {
+                path: `openspec/changes/${changeKey}/proposal.md`,
+                sha256: 'a'.repeat(64),
+              },
+            ],
+            landingBundleSha: 'c'.repeat(64),
+          },
           actorAccess: humanMaintainer(),
         });
         expect(replay.statusCode).toBe(200);
