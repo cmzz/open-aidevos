@@ -2,7 +2,7 @@
 
 **Open-source enterprise AI-native R&D delivery engine**
 
-Compile many deterministic `OpenSpec` contracts into verified, SHA-bound pull requests and merge requests across GitHub, GitHub Enterprise, GitLab, and Gitea. Licensed under [Apache-2.0](LICENSE), with engineering quotas only and no billing or pricing layer.
+Compile many deterministic `OpenSpec` contracts into verified, SHA-bound pull requests and merge requests across GitHub, GitHub Enterprise, GitLab, and Gitea. Licensed under [Apache-2.0](LICENSE). Zero commercialization (engineering capacity quotas only), enforced through `quota_policies`.
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
@@ -20,7 +20,11 @@ Compile many deterministic `OpenSpec` contracts into verified, SHA-bound pull re
 ![Attested Gitea pull request](docs/assets/gitea-attested-pr.png)
 *An exact-SHA attested pull request in the local Gitea demonstration forge.*
 
-The platform keeps specs in the source repository, runs isolated two-phase sandboxes, computes canonical `diff_sha` evidence, and publishes only when `(org_id, run_id, generation, head_sha, diff_sha)` checks pass.
+The platform keeps specs in the source repository, runs isolated two-phase sandboxes, computes canonical `diff_sha` evidence, and publishes only when `(org_id, run_id, generation, head_sha, diff_sha)` checks pass. Direct Repo-Native OpenSpec intake remains available alongside the upstream Issue-to-OpenSpec path:
+
+```text
+Issue (GitHub/GHE/GitLab/Gitea/Jira/Linear) -> Read-only Investigation & Idempotent Triage Card -> Path-locked Draft OpenSpec PR -> 6 Offline Anti-Slop Gates -> Maintainer Merge -> Verified Code PR
+```
 
 ## 52.4-second local quickstart
 
@@ -53,10 +57,14 @@ See the complete walkthrough in [docs/quickstart.md](docs/quickstart.md) and the
 
 Coder execution supports `codex`, `claude-code`, `opencode`, `internal-cli`, and `demo`. Select a backend and model per dispatch (including the Screen 2 Backend/Model override); traffic goes through the zero-secret LLM Gateway. Agents receive gateway access only, while independent verifiers run offline with `--network=none` against a read-only candidate bundle.
 
+The PostgreSQL state store uses a canonical 13-table schema with strict organization-level `FORCE ROW LEVEL SECURITY`, including `issue_intakes` and `runs.run_kind` mutual-exclusion constraints. Jira/Linear read-only connectors feed investigation without granting tracker write access, and `aidevos intakes <projectId>` exposes the resulting intake queue from the CLI.
+
 ```text
-Repo-native OpenSpec -> control plane and scheduler -> isolated worker sandboxes
-  -> canonical SHA evidence and attestation -> exact-SHA Forge PR/MR
+Repo-native OpenSpec -> control plane and scheduler -> isolated worker sandboxes -> canonical SHA evidence and attestation -> exact-SHA Forge PR/MR
+Issue (GitHub/GHE/GitLab/Gitea/Jira/Linear) -> Read-only Investigation & Idempotent Triage Card -> Path-locked Draft OpenSpec PR -> 6 Offline Anti-Slop Gates -> Maintainer Merge -> Verified Code PR
 ```
+
+Production resilience is exercised by 6 live multi-instance fault-injection gates with `pnpm verify:fault-gates-live`.
 
 Read [the architecture](docs/architecture.md), [adapter reference](docs/adapters.md), [enterprise deployment](docs/enterprise.md), and [operations guide](docs/operations.md).
 

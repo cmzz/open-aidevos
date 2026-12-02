@@ -44,3 +44,23 @@ pnpm dev:worker
 For a real GitHub or GitLab repository, configure its Forge connection in the trusted control-plane/worker integration, then dispatch its OpenSpec. In **Screen 2: Batch Dispatch**, use the **Backend/Model** selector to choose `codex`, `claude-code`, `opencode`, or `internal-cli`.
 
 Configure the zero-secret LLM gateway in the trusted deployment environment with `OPENAI_UPSTREAM_URL`, `OPENAI_API_KEY`, and `ANTHROPIC_API_KEY`. The gateway routes requests upstream while task sandboxes receive gateway access rather than raw upstream LLM API keys.
+
+## Trigger Issue-to-OpenSpec authoring
+
+The local state store uses the 13-table PostgreSQL schema, including `issue_intakes` with `FORCE ROW LEVEL SECURITY`. Trigger the upstream `Issue -> Triage Card -> Grounded Draft OpenSpec PR -> 6 Offline Anti-Slop Gates -> Maintainer Merge -> Verified Code PR` loop with `enqueueSpecAuthoring: true` in the request body:
+
+```http
+POST /api/v1/projects/:id/issue-intakes/:issueNumber/author-spec
+Content-Type: application/json
+
+{"enqueueSpecAuthoring": true}
+```
+
+Inspect project intakes through either CLI entry point:
+
+```bash
+pnpm cli intakes <projectId>
+node scripts/aidevos-cli.mjs intakes <projectId>
+```
+
+GitHub, GHE, GitLab, and Gitea issues use the same forge-neutral intake lifecycle; Jira/Linear read-only connectors provide investigation input without tracker write access.

@@ -7,13 +7,15 @@ All notable changes to `aidevos-open` are documented in this file. The format fo
 ### Added
 
 - Repo-Native OpenSpec intake with source-repository discovery, linting, sizing, overlap analysis, generation-aware execution, and archive synchronization.
-- A canonical 12-table PostgreSQL state store with strict organization-level RLS, append-only evidence and audit records, engineering quotas, resource locks, and fenced task leases.
+- A canonical **13-table** PostgreSQL state store with strict organization-level `FORCE ROW LEVEL SECURITY`, append-only evidence and audit records, engineering capacity quotas, resource locks, and fenced task leases. The upstream `issue_intakes` table enforces unique issue identity and active `reserved_change_key` isolation, while `runs.run_kind` mutual-exclusion constraints separate implementation runs from spec-authoring runs.
 - Parallel OpenSpec execution across GitHub, GitHub Enterprise, GitLab, and Gitea through the shared `GitForgeAdapter`, with exact-SHA pull request and merge request publication.
+- Multi-forge Issue/Comment/Actor/Review adapters across GitHub, GHE, GitLab, and Gitea.
+- The upstream Issue-to-OpenSpec lifecycle through `@aidevos-open/issue-intake`, worker `investigate` / `author_spec` / `lint_spec` roles, Control Plane `post_triage` & `publish_spec_pr` system actions, 6 deterministic offline Anti-Slop gates, interactive `/aidevos clarify-ok` & `/aidevos revise` supersession, landing-proof verification, Jira/Linear read-only connectors, and `1 -> N` Epic decomposition.
 - Two-phase sandbox execution with dependency hydration, isolated coding agents, and read-only offline verification across Docker Compose, Kubernetes, and Kata deployment paths.
 - Zero-secret agent access through the LLM Gateway, with `codex`, `claude-code`, `opencode`, `internal-cli`, and `demo` coder backends and per-dispatch backend/model selection.
 - SHA-bound evidence and attestation covering `org_id`, `run_id`, `generation`, `head_sha`, and `diff_sha`, with fail-closed release eligibility and publication checks.
-- The four-screen Fleet Console for Spec Intake, Batch Dispatch, Fleet Tower, and the PR Evidence Cockpit, plus live SSE events and bounded sandbox progress logs.
-- Operator tooling through `pnpm cli`, Prometheus metrics, publishing reconciliation, and live multi-instance verification commands.
+- The four-screen Fleet Console for Spec Intake, Batch Dispatch, Fleet Tower, and the PR Evidence Cockpit, including the Screen 1 `Issue Pipeline` view, `SPEC`/`IMPL` badges, a collapsible `Investigation Report`, live SSE events, and bounded sandbox progress logs.
+- Operator tooling through `pnpm cli`, the `aidevos intakes <projectId>` CLI subcommand, Prometheus metrics, publishing reconciliation, 6 live multi-instance fault-injection gates, and live multi-instance verification commands.
 
 ### Security
 
@@ -30,3 +32,20 @@ All notable changes to `aidevos-open` are documented in this file. The format fo
 - `025`: Improved worker rolling-restart resilience, unwrapped SSE log envelopes, and completed archive-sync integration coverage.
 - `026`: Scoped OpenSpec verification-command extraction to the declared verification section.
 - `027`: Added CLI run-status and live sandbox-log commands.
+- `028`: Built Issue intake kernel prerequisites and hardened sandbox/OpenSpec execution boundaries.
+- `029`: Added `issue_intakes` as the 13th RLS-protected table and landed multi-forge Issue/Comment/Actor/Review adapters.
+- `030`: Landed triage cards, grounded Draft OpenSpec PRs, 6 Anti-Slop gates, worker issue roles, and the `Issue Pipeline` UI.
+- `031`: Added interactive clarification and revision supersession plus landing-proof verification.
+- `032`: Added policy-bounded auto-triage, Jira/Linear read-only connectors, and `1 -> N` Epic decomposition.
+- `033`: Published community templates and refreshed the `v0.1.0` changelog and launch documentation.
+- `034`: Enabled worker incremental rework from the previous generation.
+- `035`: Polished live Fleet Console stage and log presentation.
+- `036`: Added worker environment timeout-floor overrides.
+- `037`: Preserved node verification commands in generated OpenSpecs.
+- `038`: Implemented and wired the Draft OpenSpec authoring lifecycle through the Control Plane.
+- `039`: Corrected issue-role hydration ordering and skip behavior.
+- `040`: Hardened triage JSON extraction and prompt contracts for coding CLI output.
+- `041`: Fixed containerized Codex read-only execution when nested `bwrap` sandboxing is unavailable.
+- `042`: Removed NUL bytes from lint-spec output before PostgreSQL `JSONB` persistence.
+- `043`: Blocked echoed prompt placeholder SHAs and standardized build-first verification ordering.
+- `issue-41`: Delivered the first live end-to-end `Issue -> Draft OpenSpec PR -> Verified Code PR` loop from `issue-41` through Draft OpenSpec PR `#43` to verified implementation PR `#44`.
