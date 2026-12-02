@@ -122,11 +122,19 @@ export function buildAgentMissionPrompt(input: {
   generation: number;
   targetPaths?: string[];
   previousFailureFeedback?: PreviousFailureFeedback[];
+  reworkBaseRestored?: boolean;
 }): string {
   const sections: string[] = [
     `Implement OpenSpec \`openspec/changes/${input.specChangeKey}/\` cleanly (generation g${input.generation}).`,
     `Strict rules: Stay strictly within declared Target Paths, never modify immutable CI/verification guard paths, never weaken tests, and leave zero temporary junk files.`,
   ];
+
+  if (input.reworkBaseRestored) {
+    sections.push(
+      `## Incremental Rework Workspace\n` +
+        `Previous generation changes are restored for incremental repair. The previous generation's edits are already restored in the workspace. Inspect \`git status\` / \`git diff\`, then apply only the minimal fix needed to pass verification. Do not reimplement from scratch.`,
+    );
+  }
 
   if (input.targetPaths && input.targetPaths.length > 0) {
     sections.push(`## Declared Target Paths\n${input.targetPaths.map((p) => `- \`${p}\``).join('\n')}`);
@@ -218,22 +226,92 @@ async function emitWorkerLog(
   }
 }
 
+function gitArgs(args: string[]): string[] {
+  return [
+    '-c',
+    'safe.directory=*',
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-c',
+    'user.name=aidevos-open',
+    '-c',
+    'user.email=bot@aidevos-open.local',
+    ...args,
+  ];
+}
+
 function runGit(cwd: string, args: string[]): string {
-  return execFileSync(
-    'git',
-    [
-      '-c',
-      'safe.directory=*',
-      '-c',
-      'core.hooksPath=/dev/null',
-      '-c',
-      'user.name=aidevos-open',
-      '-c',
-      'user.email=bot@aidevos-open.local',
-      ...args,
-    ],
-    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
-  ).trim();
+  return execFileSync('git', gitArgs(args), {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function runGitBinary(cwd: string, args: string[]): Buffer {
+  return execFileSync('git', gitArgs(args), {
+    cwd,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+export function restorePreviousGenerationCandidate(input: {
+  workdir: string;
+  objectStoreRoot: string;
+  runId: string;
+  generation: number;
+  baseSha: string;
+}): boolean {
+  if (input.generation <= 1) return false;
+
+  const bundlesDir = path.join(input.objectStoreRoot, 'bundles');
+  if (!fs.existsSync(bundlesDir)) return false;
+
+  const bundlePrefix = `${input.runId}-g${input.generation - 1}-e`;
+  const bundleSuffix = '.bundle';
+  const previousBundles = fs
+    .readdirSync(bundlesDir, { withFileTypes: true })
+    .flatMap((entry) => {
+      if (!entry.isFile() || !entry.name.startsWith(bundlePrefix) || !entry.name.endsWith(bundleSuffix)) {
+        return [];
+      }
+
+      const leaseEpochText = entry.name.slice(bundlePrefix.length, -bundleSuffix.length);
+      if (!/^\d+$/.test(leaseEpochText)) return [];
+
+      return [{ fileName: entry.name, leaseEpoch: Number(leaseEpochText) }];
+    })
+    .sort((left, right) => right.leaseEpoch - left.leaseEpoch);
+
+  const previousBundle = previousBundles[0];
+  if (!previousBundle) return false;
+
+  const bundlePath = path.join(bundlesDir, previousBundle.fileName);
+  runGit(input.workdir, ['fetch', bundlePath, 'HEAD']);
+  try {
+    runGit(input.workdir, ['merge-base', '--is-ancestor', input.baseSha, 'FETCH_HEAD']);
+  } catch (error) {
+    const exitStatus =
+      typeof error === 'object' && error !== null && 'status' in error
+        ? (error as { status?: unknown }).status
+        : undefined;
+    if (exitStatus === 1) return false;
+    throw error;
+  }
+
+  const previousCandidatePatch = runGitBinary(input.workdir, [
+    'diff',
+    '--binary',
+    input.baseSha,
+    'FETCH_HEAD',
+  ]);
+  execFileSync('git', gitArgs(['apply', '--whitespace=nowarn', '-']), {
+    cwd: input.workdir,
+    input: previousCandidatePatch,
+    stdio: ['pipe', 'ignore', 'pipe'],
+  });
+
+  return true;
 }
 
 function makeScratchDir(config: WorkerRuntimeConfig): string {
@@ -430,6 +508,19 @@ export async function runWorkerOnce(options: {
       runGit(workdir, ['checkout', '--detach', run.baseSha]);
       makeTreeMode(workdir, true);
 
+      const reworkBaseRestored =
+        run.generation > 1 &&
+        claimed.previousFailureFeedback !== undefined &&
+        claimed.previousFailureFeedback.length > 0
+          ? restorePreviousGenerationCandidate({
+              workdir,
+              objectStoreRoot: config.objectStoreRoot,
+              runId: run.id,
+              generation: run.generation,
+              baseSha: run.baseSha,
+            })
+          : false;
+
       // Phase 1: Hydrate dependencies (with --ignore-scripts when enabled)
       await emitWorkerLog(config, claimed, 'hydrate_started');
       await sandboxProvider.hydrate({
@@ -452,6 +543,7 @@ export async function runWorkerOnce(options: {
         generation: run.generation,
         targetPaths: task.input.targetPaths ?? task.input.allowedWriteGlobs,
         previousFailureFeedback: claimed.previousFailureFeedback,
+        reworkBaseRestored,
       });
 
       await emitWorkerLog(config, claimed, 'agent_started');
