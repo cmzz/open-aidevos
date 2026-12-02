@@ -28,6 +28,90 @@ export interface SpecLintReport {
   issues: SpecLintIssue[];
 }
 
+export interface VerificationCommandViolation {
+  command: string;
+  reason: string;
+}
+
+export interface VerificationCommandValidationResult {
+  valid: boolean;
+  violations: VerificationCommandViolation[];
+}
+
+function findUnsafeVerificationCommandToken(command: string): string | null {
+  if (/[\r\n]/.test(command)) {
+    return 'line break';
+  }
+  for (const token of ['&&', '||', ';', '&', '|', '`', '$', '>', '<']) {
+    if (command.includes(token)) {
+      return token;
+    }
+  }
+  return null;
+}
+
+function matchesAllowedVerificationCommandPrefix(
+  command: string,
+  allowedPrefixes: readonly string[],
+): boolean {
+  const normalizedCommand = command.trim();
+  return allowedPrefixes.some((rawPrefix) => {
+    const prefix = rawPrefix.trim();
+    if (prefix.length === 0) {
+      return false;
+    }
+    if (normalizedCommand === prefix) {
+      return true;
+    }
+    return (
+      normalizedCommand.startsWith(prefix) &&
+      /\s/.test(normalizedCommand[prefix.length] ?? '')
+    );
+  });
+}
+
+export function validateVerificationCommands(
+  commands: readonly string[],
+  allowedPrefixes?: readonly string[],
+): VerificationCommandValidationResult {
+  const violations: VerificationCommandViolation[] = [];
+  const enforceAllowlist = allowedPrefixes !== undefined && allowedPrefixes.length > 0;
+
+  for (const command of commands) {
+    if (command.trim().length === 0) {
+      violations.push({
+        command,
+        reason: 'Command must not be empty.',
+      });
+      continue;
+    }
+
+    const unsafeToken = findUnsafeVerificationCommandToken(command);
+    if (unsafeToken !== null) {
+      violations.push({
+        command,
+        reason: `Command contains forbidden shell metacharacter or chaining token "${unsafeToken}".`,
+      });
+      continue;
+    }
+
+    if (
+      enforceAllowlist &&
+      !matchesAllowedVerificationCommandPrefix(command, allowedPrefixes)
+    ) {
+      violations.push({
+        command,
+        reason: 'Command does not match a trusted allowed command prefix.',
+      });
+    }
+  }
+
+  return {
+    valid: violations.length === 0,
+    violations,
+  };
+}
+
 export function computeSpecBundleSha(spec: OpenSpecInput): string {
   const canonical = JSON.stringify({
     changeKey: spec.changeKey,
@@ -40,7 +124,10 @@ export function computeSpecBundleSha(spec: OpenSpecInput): string {
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 
-export function lintOpenSpec(spec: OpenSpecInput): SpecLintReport {
+export function lintOpenSpec(
+  spec: OpenSpecInput,
+  allowedVerificationCommandPrefixes?: readonly string[],
+): SpecLintReport {
   const issues: SpecLintIssue[] = [];
 
   if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(spec.changeKey)) {
@@ -62,6 +149,17 @@ export function lintOpenSpec(spec: OpenSpecInput): SpecLintReport {
       severity: 'error',
       code: 'MISSING_VERIFICATION_COMMANDS',
       message: 'At least one deterministic verification command is required.',
+    });
+  }
+  const commandValidation = validateVerificationCommands(
+    spec.verificationCommands,
+    allowedVerificationCommandPrefixes,
+  );
+  for (const violation of commandValidation.violations) {
+    issues.push({
+      severity: 'error',
+      code: 'UNSAFE_VERIFICATION_COMMAND',
+      message: `Verification command "${violation.command}" is invalid: ${violation.reason}`,
     });
   }
   if (spec.targetPaths.length === 0) {

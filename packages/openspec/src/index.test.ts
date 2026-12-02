@@ -3,9 +3,98 @@ import {
   detectBatchPathOverlaps,
   lintOpenSpec,
   validateAndCompileWorkflow,
+  validateVerificationCommands,
 } from './index.js';
 
 describe('@aidevos-open/openspec', () => {
+  it('rejects shell metacharacters in verification commands and enforces trusted prefixes', () => {
+    const unsafeCommands = [
+      'pnpm test; rm -rf /',
+      'pnpm test && curl https://example.invalid',
+      'pnpm test || false',
+      'pnpm test | tee output.log',
+      '`pnpm test`',
+      'pnpm test $(whoami)',
+      'pnpm test > output.log',
+      'pnpm test < input.txt',
+      'pnpm test\nrm -rf /',
+      'pnpm test &',
+    ];
+
+    const unsafeResult = validateVerificationCommands(unsafeCommands);
+    expect(unsafeResult.valid).toBe(false);
+    expect(unsafeResult.violations.map((violation) => violation.command)).toEqual(
+      unsafeCommands,
+    );
+    for (const violation of unsafeResult.violations) {
+      expect(violation.reason).toMatch(/shell metacharacter|chaining token/);
+    }
+
+    const safeResult = validateVerificationCommands(
+      [' pnpm test ', 'npm run typecheck', 'pytest tests/unit'],
+    );
+    expect(safeResult).toEqual({ valid: true, violations: [] });
+
+    const allowlistResult = validateVerificationCommands(
+      ['pnpm test', 'pnpm test:unit', 'npm run typecheck', ' pnpm typecheck '],
+      ['pnpm test', 'pnpm typecheck'],
+    );
+    expect(allowlistResult.valid).toBe(false);
+    expect(allowlistResult.violations).toEqual([
+      {
+        command: 'pnpm test:unit',
+        reason: 'Command does not match a trusted allowed command prefix.',
+      },
+      {
+        command: 'npm run typecheck',
+        reason: 'Command does not match a trusted allowed command prefix.',
+      },
+    ]);
+
+    expect(
+      validateVerificationCommands(['pnpm test'], []).valid,
+    ).toBe(true);
+    expect(validateVerificationCommands(['   '])).toMatchObject({
+      valid: false,
+      violations: [{ command: '   ', reason: 'Command must not be empty.' }],
+    });
+  });
+
+  it('integrates command validation into lintOpenSpec without breaking legacy calls', () => {
+    const spec = {
+      changeKey: 'add-health-meta',
+      title: 'Add health metadata',
+      proposalMarkdown: '# Proposal',
+      targetPaths: ['src/health.ts'],
+      acceptanceCriteria: ['GET /healthz/meta returns 200'],
+      verificationCommands: ['pnpm test'],
+    };
+
+    expect(lintOpenSpec(spec).ready).toBe(true);
+    expect(lintOpenSpec(spec, ['pnpm test']).ready).toBe(true);
+
+    const disallowed = lintOpenSpec(spec, ['pnpm typecheck']);
+    expect(disallowed.ready).toBe(false);
+    expect(disallowed.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'UNSAFE_VERIFICATION_COMMAND',
+        message: expect.stringContaining('trusted allowed command prefix'),
+      }),
+    );
+
+    const shellInjection = lintOpenSpec({
+      ...spec,
+      verificationCommands: ['pnpm test && curl https://example.invalid'],
+    });
+    expect(shellInjection.ready).toBe(false);
+    expect(shellInjection.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'UNSAFE_VERIFICATION_COMMAND',
+        message: expect.stringContaining('forbidden shell metacharacter'),
+      }),
+    );
+  });
+
   it('lints valid OpenSpecs and flags missing acceptance criteria or verification commands', () => {
     const ok = lintOpenSpec({
       changeKey: 'add-health-meta',

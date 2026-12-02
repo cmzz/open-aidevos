@@ -132,12 +132,29 @@ function extractScenarioCriteria(specFiles: readonly ScannedSpecFile[]): string[
   return [...new Set(criteria)];
 }
 
+const VERIFICATION_COMMAND_PATTERN =
+  /^(?:pnpm|npm|yarn|vitest|jest|pytest|go test|cargo test|mvn test|gradle test)\b/;
+
+function expandSafeCommandChain(token: string): string[] {
+  const commands = token.split(/\s+&&\s+/);
+  if (commands.length === 1) {
+    return commands;
+  }
+
+  const isSafeAtomicChain = commands.every(
+    (command) =>
+      VERIFICATION_COMMAND_PATTERN.test(command.trim()) &&
+      !/[;&|`$><\r\n]/.test(command),
+  );
+  return isSafeAtomicChain ? commands.map((command) => command.trim()) : [token];
+}
+
 function extractCommandsFromTasks(tasksMarkdown: string): string[] {
   const commands: string[] = [];
   const matches = [...tasksMarkdown.matchAll(/`([^`]+)`/g)].map((m) => m[1]!.trim());
   for (const token of matches) {
-    if (/^(?:pnpm|npm|yarn|vitest|jest|pytest|go test|cargo test|mvn test|gradle test)\b/.test(token)) {
-      commands.push(token);
+    if (VERIFICATION_COMMAND_PATTERN.test(token)) {
+      commands.push(...expandSafeCommandChain(token));
     }
   }
   return [...new Set(commands)];
