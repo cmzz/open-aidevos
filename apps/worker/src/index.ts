@@ -101,9 +101,16 @@ export function resolveAgentTimeoutSeconds(
   taskTimeoutSeconds?: number,
   envValue = process.env.AGENT_TIMEOUT_SECONDS,
 ): number {
-  const requested = taskTimeoutSeconds ?? (envValue?.trim() ? Number(envValue) : Number.NaN);
-  if (!Number.isFinite(requested)) return 900;
-  return Math.min(3600, Math.max(60, Math.trunc(requested)));
+  const clamp = (value: number): number => Math.min(3600, Math.max(60, Math.trunc(value)));
+  const taskValue =
+    taskTimeoutSeconds !== undefined && Number.isFinite(taskTimeoutSeconds)
+      ? clamp(taskTimeoutSeconds)
+      : undefined;
+  const parsedEnv = envValue?.trim() ? Number(envValue) : Number.NaN;
+  const envTimeout = Number.isFinite(parsedEnv) ? clamp(parsedEnv) : undefined;
+
+  if (taskValue !== undefined && envTimeout !== undefined) return Math.max(taskValue, envTimeout);
+  return taskValue ?? envTimeout ?? 900;
 }
 
 const TEMP_JUNK_PATHS = ['.aidevos', 'TASK.md', '.aidevos-open'];
