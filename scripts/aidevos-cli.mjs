@@ -22,6 +22,7 @@ if (!cmd || cmd === '--help' || cmd === '-h') {
 Usage:
   aidevos lint [repoPath]                     Scan & lint openspec/changes/* locally
   aidevos sync <projectId>                    Trigger repo-native OpenSpec sync
+  aidevos intakes <projectId>                 List project issue intakes
   aidevos dispatch <projectId> <specId...>    Dispatch batch wave runs
   aidevos watch                               List active Fleet runs
   aidevos status [runId]                     Show run status and task details
@@ -78,6 +79,19 @@ if (cmd === 'sync') {
     method: 'POST',
     headers: headers({ 'content-type': 'application/json' }),
     body: JSON.stringify({}),
+  });
+  console.log(JSON.stringify(await res.json(), null, 2));
+  process.exit(res.ok ? 0 : 1);
+}
+
+if (cmd === 'intakes') {
+  const projectId = args[0];
+  if (!projectId) {
+    console.error('Usage: aidevos intakes <projectId>');
+    process.exit(2);
+  }
+  const res = await fetch(`${baseUrl}/api/v1/projects/${projectId}/issue-intakes`, {
+    headers: headers(),
   });
   console.log(JSON.stringify(await res.json(), null, 2));
   process.exit(res.ok ? 0 : 1);
