@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,21 +44,29 @@ import {
 } from '@aidevos-open/forge';
 import {
   compileIssueToOpenSpecDraft,
+  computeBundleShaOverFiles,
   detectBatchPathOverlaps,
   lintOpenSpec,
   resolveRequiredApprovers,
   validateAndCompileWorkflow,
   type IssueCompileInput,
   type OpenSpecInput,
+  type ScannedSpecFile,
 } from '@aidevos-open/openspec';
 import {
   buildUntrustedIssueSnapshot,
+  evaluateClarificationResume,
   evaluateIssueIntakeAdmission,
+  evaluateRevisionRequest,
   ISSUE_TRIAGE_TO_SPEC_BUG_TEMPLATE,
   ISSUE_TRIAGE_TO_SPEC_FEATURE_TEMPLATE,
+  planSpecPrSupersession,
   reserveIssueChangeKey,
   selectIssueProfile,
+  verifySpecLandingProof,
   type IssueIntakeAction,
+  type LandingProofFile,
+  type VerifySpecLandingProofInput,
 } from '@aidevos-open/issue-intake';
 import {
   buildOpenSpecArchivePath,
@@ -84,6 +93,7 @@ import {
   SpecSyncService,
   type ProjectRecord,
   type SpecStore,
+  type StoredSpecRevision,
 } from './spec-sync-service.js';
 
 export interface ControlPlaneOptions {
@@ -165,6 +175,310 @@ export async function findReviewMergedMatch(input: {
   return matchingRun
     ? { runId: matchingRun.id, generation: matchingRun.generation }
     : null;
+}
+
+type LandingProofFields = {
+  targetRef?: string;
+  landingFiles?: LandingProofFile[];
+  attestedFiles?: LandingProofFile[];
+  landingBundleSha?: string;
+  attestedBundleSha?: string;
+};
+
+type SpecBundleFiles = {
+  files: LandingProofFile[];
+  scannedFiles: ScannedSpecFile[];
+  bundleSha: string;
+};
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function firstDefined(...values: unknown[]): unknown {
+  return values.find((value) => value !== undefined);
+}
+
+function normalizeLandingProofFiles(value: unknown): LandingProofFile[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.map((file) => {
+    const record = asRecord(file);
+    return {
+      path: typeof record?.path === 'string' ? record.path : '',
+      sha256: typeof record?.sha256 === 'string' ? record.sha256 : '',
+    };
+  });
+}
+
+function normalizeLandingProofFields(value: unknown): LandingProofFields {
+  const record = asRecord(value) ?? {};
+  const landingFiles = normalizeLandingProofFiles(record.landingFiles);
+  const attestedFiles = normalizeLandingProofFiles(record.attestedFiles);
+  return {
+    targetRef: typeof record.targetRef === 'string' ? record.targetRef : undefined,
+    ...(landingFiles ? { landingFiles } : {}),
+    ...(attestedFiles ? { attestedFiles } : {}),
+    landingBundleSha:
+      typeof record.landingBundleSha === 'string' ? record.landingBundleSha : undefined,
+    attestedBundleSha:
+      typeof record.attestedBundleSha === 'string' ? record.attestedBundleSha : undefined,
+  };
+}
+
+function normalizeLandingText(content: string): string {
+  return content.replace(/\r\n/g, '\n');
+}
+
+function sha256Text(content: string): string {
+  return crypto.createHash('sha256').update(content).digest('hex');
+}
+
+function toLandingProofFiles(
+  changeKey: string,
+  scannedFiles: readonly ScannedSpecFile[],
+): LandingProofFile[] {
+  const prefix = `openspec/changes/${changeKey}/`;
+  return scannedFiles.map((file) => ({
+    path: `${prefix}${file.relativePath}`,
+    sha256: sha256Text(file.content),
+  }));
+}
+
+function readStoredSpecBundleFiles(spec: {
+  changeKey: string;
+  bundleSha: string;
+  bundleUri: string;
+}): SpecBundleFiles | null {
+  if (!spec.bundleUri.startsWith('file://')) return null;
+  try {
+    const bundlePath = fileURLToPath(spec.bundleUri);
+    const parsed = asRecord(JSON.parse(fs.readFileSync(bundlePath, 'utf8')));
+    const rawFiles = parsed?.files;
+    if (!Array.isArray(rawFiles)) return null;
+    const scannedFiles: ScannedSpecFile[] = rawFiles.map((file) => {
+      const record = asRecord(file) ?? {};
+      const relativePath = typeof record.path === 'string' ? record.path : '';
+      const content = normalizeLandingText(
+        typeof record.content === 'string' ? record.content : '',
+      );
+      return {
+        relativePath,
+        content,
+        sizeBytes: Buffer.byteLength(content, 'utf8'),
+      };
+    });
+    return {
+      files: toLandingProofFiles(spec.changeKey, scannedFiles),
+      scannedFiles,
+      bundleSha: spec.bundleSha,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readGitSpecBundleFiles(
+  repoRoot: string | undefined,
+  commitSha: string,
+  changeKey: string,
+): SpecBundleFiles | null {
+  if (!repoRoot || !GitOidSchema.safeParse(commitSha).success) return null;
+  const prefix = `openspec/changes/${changeKey}/`;
+  try {
+    execFileSync('git', ['-C', repoRoot, 'cat-file', '-e', `${commitSha}^{commit}`], {
+      stdio: ['ignore', 'ignore', 'ignore'],
+    });
+    const paths = execFileSync(
+      'git',
+      ['-C', repoRoot, 'ls-tree', '-r', '-z', '--name-only', commitSha, '--', prefix],
+      { stdio: ['ignore', 'pipe', 'ignore'] },
+    )
+      .toString('utf8')
+      .split('\0')
+      .filter(Boolean);
+    const scannedFiles: ScannedSpecFile[] = paths.map((filePath) => {
+      const content = normalizeLandingText(
+        execFileSync('git', ['-C', repoRoot, 'show', `${commitSha}:${filePath}`], {
+          stdio: ['ignore', 'pipe', 'ignore'],
+          encoding: 'utf8',
+          maxBuffer: 6 * 1024 * 1024,
+        }),
+      );
+      return {
+        relativePath: filePath.slice(prefix.length),
+        content,
+        sizeBytes: Buffer.byteLength(content, 'utf8'),
+      };
+    });
+    return {
+      files: toLandingProofFiles(changeKey, scannedFiles),
+      scannedFiles,
+      bundleSha: computeBundleShaOverFiles(changeKey, scannedFiles),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function chooseSpecBundleFiles(
+  preferred: SpecBundleFiles | null,
+  fallback: SpecBundleFiles | null,
+): SpecBundleFiles | null {
+  if (preferred && preferred.files.length > 0) return preferred;
+  if (fallback && fallback.files.length > 0) return fallback;
+  return preferred ?? fallback;
+}
+
+async function resolveSpecLandingProofInput(input: {
+  event: ForgeEvent;
+  intake: IssueIntakeRow;
+  project: ProjectRecord;
+  adapter: GitForgeAdapter;
+  attestedSpec: StoredSpecRevision | null;
+  landingSpec: StoredSpecRevision;
+  rawWebhookPayload?: unknown;
+  attestedHeadSha?: string;
+}): Promise<{ proof: VerifySpecLandingProofInput; source: string }> {
+  const repo = {
+    forgeKind: input.event.forgeKind,
+    instance: input.event.instance,
+    id: input.event.repoId,
+  };
+  const rawPayload = asRecord(input.rawWebhookPayload) ?? {};
+  const eventRecord = input.event as unknown as Record<string, unknown>;
+  const eventProof = normalizeLandingProofFields(
+    firstDefined(
+      rawPayload.landingProof,
+      rawPayload.specLandingProof,
+      rawPayload.landingProofPayload,
+      eventRecord.landingProof,
+      eventRecord.specLandingProof,
+      eventRecord.landingProofPayload,
+    ),
+  );
+  const rawTopLevelProof = normalizeLandingProofFields(rawPayload);
+  const metadata = asRecord(input.intake.metadata) ?? {};
+  const metadataProof = normalizeLandingProofFields(
+    firstDefined(metadata.landingProof, metadata.specLandingProof),
+  );
+  const attestedProof = normalizeLandingProofFields(
+    firstDefined(metadata.attestedLandingProof, metadata.attestedProof),
+  );
+
+  const capabilities = typeof input.adapter.capabilities === 'function'
+    ? await input.adapter.capabilities(repo).catch(() => ({}))
+    : {};
+  const expectedTargetRef = `refs/heads/${input.project.defaultBranch}`;
+  const remoteLandingSha = typeof input.adapter.readRef === 'function'
+    ? await input.adapter.readRef(repo, expectedTargetRef).catch(() => null)
+    : null;
+  const landingCommitSha =
+    remoteLandingSha && GitOidSchema.safeParse(remoteLandingSha).success
+      ? remoteLandingSha
+      : input.event.headSha ?? input.event.targetRef ?? '';
+  const metadataAttestedHeadSha =
+    typeof metadata.authoringHeadSha === 'string'
+      ? metadata.authoringHeadSha
+      : undefined;
+  const attestedCommitSha =
+    input.attestedHeadSha ?? metadataAttestedHeadSha ?? landingCommitSha;
+
+  const gitAttested = readGitSpecBundleFiles(
+    input.project.localRepoPath,
+    attestedCommitSha,
+    input.intake.reservedChangeKey,
+  );
+  const storedAttested =
+    readStoredSpecBundleFiles(input.attestedSpec ?? input.landingSpec) ??
+    readStoredSpecBundleFiles(input.landingSpec);
+  const gitLanding = readGitSpecBundleFiles(
+    input.project.localRepoPath,
+    landingCommitSha,
+    input.intake.reservedChangeKey,
+  );
+  const storedLanding = readStoredSpecBundleFiles(input.landingSpec);
+  const attestedBundles = chooseSpecBundleFiles(gitAttested, storedAttested);
+  const landingBundles = chooseSpecBundleFiles(gitLanding, storedLanding);
+
+  const explicitLandingFiles = firstDefined(
+    eventProof.landingFiles,
+    rawTopLevelProof.landingFiles,
+    metadataProof.landingFiles,
+  );
+  const explicitAttestedFiles = firstDefined(
+    eventProof.attestedFiles,
+    rawTopLevelProof.attestedFiles,
+    attestedProof.attestedFiles,
+    metadataProof.attestedFiles,
+  );
+  const attestedFiles =
+    normalizeLandingProofFiles(explicitAttestedFiles) ??
+    attestedBundles?.files ??
+    [];
+  const landingFiles =
+    normalizeLandingProofFiles(explicitLandingFiles) ??
+    (firstDefined(
+      eventProof.landingBundleSha,
+      rawTopLevelProof.landingBundleSha,
+      metadataProof.landingBundleSha,
+    ) !== undefined
+      ? attestedFiles
+      : landingBundles?.files ?? attestedFiles);
+  const landingBundleSha =
+    firstDefined(
+      eventProof.landingBundleSha,
+      rawTopLevelProof.landingBundleSha,
+      metadataProof.landingBundleSha,
+    ) ??
+    landingBundles?.bundleSha ??
+    input.event.payloadSha ??
+    '';
+  const attestedBundleSha =
+    firstDefined(
+      eventProof.attestedBundleSha,
+      rawTopLevelProof.attestedBundleSha,
+      attestedProof.attestedBundleSha,
+      metadataProof.attestedBundleSha,
+    ) ??
+    attestedBundles?.bundleSha ??
+    '';
+
+  const source = [
+    explicitLandingFiles !== undefined || firstDefined(
+      eventProof.landingBundleSha,
+      rawTopLevelProof.landingBundleSha,
+      metadataProof.landingBundleSha,
+    ) !== undefined
+      ? 'webhook'
+      : null,
+    explicitAttestedFiles !== undefined || firstDefined(
+      eventProof.attestedBundleSha,
+      rawTopLevelProof.attestedBundleSha,
+      attestedProof.attestedBundleSha,
+      metadataProof.attestedBundleSha,
+    ) !== undefined
+      ? 'attestation'
+      : null,
+    gitLanding ? 'git' : null,
+    landingBundles ? 'bundle' : null,
+  ].filter(Boolean).join('+') || 'unavailable';
+
+  return {
+    proof: {
+      capabilities,
+      targetRef:
+        (input.event.targetRef ?? eventProof.targetRef ?? expectedTargetRef) as string,
+      defaultBranch: input.project.defaultBranch,
+      reservedChangeKey: input.intake.reservedChangeKey,
+      landingFiles,
+      attestedFiles,
+      landingBundleSha: String(landingBundleSha),
+      attestedBundleSha: String(attestedBundleSha),
+    },
+    source,
+  };
 }
 
 function timingSafeTokenEqual(provided: string, expected: string): boolean {
@@ -1957,6 +2271,103 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
             !['published', 'failed', 'cancelled'].includes(run.state),
         )
       : false;
+
+    if (
+      event.type === 'issue_comment_created' &&
+      existingIntake?.phase === 'awaiting_clarification'
+    ) {
+      const actorAccess = event.actor && adapter.readActorAccess
+        ? await adapter.readActorAccess(repo, event.actor).catch(() => undefined)
+        : undefined;
+      const resume = evaluateClarificationResume({
+        phase: existingIntake.phase,
+        clarificationsLeft: existingIntake.clarificationsLeft,
+        commentBody: event.commentBody,
+        actorAccess,
+      });
+      appendIssueIntakeAudit({
+        orgId: project.orgId,
+        eventKey: `issue-clarification:${input.deliveryEventKey}`,
+        eventType: resume.allowed
+          ? 'issue_clarification_resumed'
+          : 'issue_clarification_resume_denied',
+        actorSubject: actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+        payload: {
+          projectId: project.id,
+          issueNumber,
+          intakeId: existingIntake.id,
+          allowed: resume.allowed,
+          reason: resume.reason,
+          command: resume.command,
+          clarificationsLeft: resume.clarificationsLeft,
+          runsCreated: 0,
+        },
+      });
+      if (!resume.allowed) {
+        return {
+          accepted: false,
+          synced: false,
+          intakeId: existingIntake.id,
+          intakePhase: existingIntake.phase,
+          clarificationResume: resume,
+          runsCreated: 0,
+          error: 'clarification_resume_denied',
+        };
+      }
+
+      const updated = await issueIntakeRepository.updateTriageState({
+        orgId: project.orgId,
+        intakeId: existingIntake.id,
+        clarificationsLeft: resume.clarificationsLeft,
+        metadata: {
+          ...existingIntake.metadata,
+          clarificationResume: {
+            command: resume.command,
+            clarificationsLeft: resume.clarificationsLeft,
+            commentId: event.commentId,
+          },
+        },
+      });
+      const transitioned = updated
+        ? await issueIntakeRepository.transitionPhase({
+            orgId: project.orgId,
+            intakeId: existingIntake.id,
+            expectedPhase: 'awaiting_clarification',
+            nextPhase: 'spec_authoring',
+          })
+        : null;
+      if (!updated || !transitioned) {
+        appendIssueIntakeAudit({
+          orgId: project.orgId,
+          eventKey: `issue-clarification-conflict:${input.deliveryEventKey}`,
+          eventType: 'issue_clarification_resume_failed',
+          actorSubject: actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+          payload: {
+            intakeId: existingIntake.id,
+            reason: !updated ? 'intake_update_failed' : 'phase_conflict',
+            runsCreated: 0,
+          },
+        });
+        return {
+          accepted: false,
+          synced: false,
+          intakeId: existingIntake.id,
+          clarificationResume: resume,
+          runsCreated: 0,
+          error: 'issue_intake_phase_conflict',
+          statusCode: 409,
+        };
+      }
+      return {
+        accepted: true,
+        synced: false,
+        intakeId: transitioned.id,
+        intakePhase: transitioned.phase,
+        clarificationResume: resume,
+        runsCreated: 0,
+      };
+    }
+
     const admission = await evaluateIssueIntakeAdmission({
       event,
       repo,
@@ -2107,12 +2518,482 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     }
   }
 
+  async function processSpecRevisionWebhook(input: {
+    event: ForgeEvent;
+    project: ProjectRecord;
+    adapter: GitForgeAdapter;
+    deliveryEventKey: string;
+  }): Promise<Record<string, unknown>> {
+    const { event, project, adapter } = input;
+    const repo = {
+      forgeKind: event.forgeKind,
+      instance: event.instance,
+      id: event.repoId,
+    };
+    const projectIntakes = await issueIntakeRepository.listProjectIntakes(
+      project.orgId,
+      project.id,
+    );
+    const runs = await orchestrator.listRuns(project.orgId);
+    const matchingIntakes = new Set<IssueIntakeRow>();
+
+    for (const intake of projectIntakes) {
+      const metadata = asRecord(intake.metadata) ?? {};
+      const specPrMetadata = asRecord(metadata.specPr) ?? {};
+      const reviewIds = [
+        metadata.authoringReviewId,
+        metadata.specPrReviewId,
+        metadata.currentReviewId,
+        specPrMetadata.reviewId,
+        specPrMetadata.externalId,
+      ];
+      if (event.reviewId && reviewIds.includes(event.reviewId)) {
+        matchingIntakes.add(intake);
+      }
+      if (event.issueNumber && event.issueNumber === intake.issueNumber) {
+        matchingIntakes.add(intake);
+      }
+
+      const intakeRuns = runs.filter(
+        (run) =>
+          run.runKind === 'spec_authoring' &&
+          run.issueIntakeId === intake.id,
+      );
+      for (const run of intakeRuns) {
+        for (let generation = run.generation; generation >= 1; generation -= 1) {
+          const pullRequest = await publisher.getPullRequestDurable(
+            project.orgId,
+            run.id,
+            generation,
+          );
+          if (event.reviewId && pullRequest?.externalId === event.reviewId) {
+            matchingIntakes.add(intake);
+          }
+        }
+      }
+    }
+
+    const intake = [...matchingIntakes][0];
+    if (!intake || matchingIntakes.size > 1) {
+      appendIssueIntakeAudit({
+        orgId: project.orgId,
+        eventKey: `spec-revision-target:${input.deliveryEventKey}`,
+        eventType: 'spec_pr_revision_target_failed',
+        actorSubject: event.actor?.login ?? 'forge-webhook',
+        payload: {
+          projectId: project.id,
+          reviewId: event.reviewId,
+          reason: matchingIntakes.size > 1
+            ? 'ambiguous_spec_pr_intake'
+            : 'spec_pr_intake_not_found',
+          runsCreated: 0,
+        },
+      });
+      return {
+        accepted: false,
+        synced: false,
+        error: matchingIntakes.size > 1
+          ? 'ambiguous_spec_pr_intake'
+          : 'spec_pr_intake_not_found',
+        reviewId: event.reviewId ?? null,
+        runsCreated: 0,
+      };
+    }
+
+    const actorAccess = event.actor && adapter.readActorAccess
+      ? await adapter.readActorAccess(repo, event.actor).catch(() => undefined)
+      : undefined;
+    const metadata = asRecord(intake.metadata) ?? {};
+    const specPrMetadata = asRecord(metadata.specPr) ?? {};
+    const linkedRun = runs.find(
+      (run) =>
+        run.runKind === 'spec_authoring' &&
+        run.issueIntakeId === intake.id &&
+        run.generation ===
+          (typeof specPrMetadata.generation === 'number'
+            ? specPrMetadata.generation
+            : typeof metadata.generation === 'number'
+              ? metadata.generation
+              : run.generation),
+    ) ?? runs.find(
+      (run) =>
+        run.runKind === 'spec_authoring' &&
+        run.issueIntakeId === intake.id,
+    );
+    const generation =
+      typeof specPrMetadata.generation === 'number'
+        ? specPrMetadata.generation
+        : typeof metadata.generation === 'number'
+          ? metadata.generation
+          : linkedRun?.generation ?? 1;
+    const reworkLeft =
+      typeof specPrMetadata.reworkLeft === 'number'
+        ? specPrMetadata.reworkLeft
+        : typeof metadata.reworkLeft === 'number'
+          ? metadata.reworkLeft
+          : linkedRun?.reworkLeft ?? 2;
+    const revision = evaluateRevisionRequest({
+      phase: intake.phase,
+      reworkLeft,
+      maxRework: 2,
+      actorAccess,
+      commentBody: event.commentBody,
+      reviewState: event.reviewState,
+    });
+
+    if (!revision.allowed) {
+      appendIssueIntakeAudit({
+        orgId: project.orgId,
+        eventKey: `spec-revision-denied:${input.deliveryEventKey}`,
+        eventType: 'spec_pr_revision_denied',
+        actorSubject: actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+        payload: {
+          intakeId: intake.id,
+          reviewId: event.reviewId,
+          reason: revision.reason,
+          reworkLeft,
+          runsCreated: 0,
+        },
+      });
+      return {
+        accepted: false,
+        synced: false,
+        intakeId: intake.id,
+        intakePhase: intake.phase,
+        revision,
+        runsCreated: 0,
+        error: 'spec_pr_revision_denied',
+      };
+    }
+
+    if (!adapter.readReview || !event.reviewId) {
+      appendIssueIntakeAudit({
+        orgId: project.orgId,
+        eventKey: `spec-revision-state:${input.deliveryEventKey}`,
+        eventType: 'spec_pr_supersession_denied',
+        actorSubject: actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+        payload: {
+          intakeId: intake.id,
+          reviewId: event.reviewId,
+          reason: 'review_state_unavailable',
+          runsCreated: 0,
+        },
+      });
+      return {
+        accepted: false,
+        synced: false,
+        intakeId: intake.id,
+        intakePhase: intake.phase,
+        reason: 'review_state_unavailable',
+        runsCreated: 0,
+        error: 'review_state_unavailable',
+      };
+    }
+
+    const review = await adapter.readReview(repo, event.reviewId).catch(() => null);
+    if (!review) {
+      appendIssueIntakeAudit({
+        orgId: project.orgId,
+        eventKey: `spec-revision-state:${input.deliveryEventKey}`,
+        eventType: 'spec_pr_supersession_denied',
+        actorSubject: actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+        payload: {
+          intakeId: intake.id,
+          reviewId: event.reviewId,
+          reason: 'review_state_unavailable',
+          runsCreated: 0,
+        },
+      });
+      return {
+        accepted: false,
+        synced: false,
+        intakeId: intake.id,
+        intakePhase: intake.phase,
+        reason: 'review_state_unavailable',
+        runsCreated: 0,
+        error: 'review_state_unavailable',
+      };
+    }
+    if (event.headSha && event.headSha !== review.headSha) {
+      appendIssueIntakeAudit({
+        orgId: project.orgId,
+        eventKey: `spec-revision-head:${input.deliveryEventKey}`,
+        eventType: 'spec_pr_revision_denied',
+        actorSubject: actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+        payload: {
+          intakeId: intake.id,
+          reviewId: event.reviewId,
+          reason: 'spec_pr_head_sha_mismatch',
+          expected: review.headSha,
+          actual: event.headSha,
+          runsCreated: 0,
+        },
+      });
+      return {
+        accepted: false,
+        synced: false,
+        intakeId: intake.id,
+        intakePhase: intake.phase,
+        reason: 'spec_pr_head_sha_mismatch',
+        runsCreated: 0,
+        error: 'spec_pr_head_sha_mismatch',
+      };
+    }
+
+    const reviewThreads = adapter.listReviewThreads
+      ? await adapter.listReviewThreads(repo, event.reviewId).catch(() => null)
+      : [];
+    if (reviewThreads === null) {
+      appendIssueIntakeAudit({
+        orgId: project.orgId,
+        eventKey: `spec-revision-feedback:${input.deliveryEventKey}`,
+        eventType: 'spec_pr_supersession_denied',
+        actorSubject: actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+        payload: {
+          intakeId: intake.id,
+          reviewId: event.reviewId,
+          reason: 'review_threads_unavailable',
+          runsCreated: 0,
+        },
+      });
+      return {
+        accepted: false,
+        synced: false,
+        intakeId: intake.id,
+        intakePhase: intake.phase,
+        reason: 'review_threads_unavailable',
+        runsCreated: 0,
+        error: 'review_threads_unavailable',
+      };
+    }
+
+    const plan = planSpecPrSupersession({
+      currentReviewState: review.state,
+      generation,
+      reworkLeft,
+      reviewThreads,
+    });
+    if (!plan.allowed) {
+      appendIssueIntakeAudit({
+        orgId: project.orgId,
+        eventKey: `spec-supersession:${input.deliveryEventKey}`,
+        eventType: plan.reason === 'close_merge_race_detected'
+          ? 'spec_pr_close_merge_race_detected'
+          : 'spec_pr_supersession_denied',
+        actorSubject: actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+        payload: {
+          intakeId: intake.id,
+          reviewId: event.reviewId,
+          generation,
+          reason: plan.reason,
+          currentReviewState: review.state,
+          runsCreated: 0,
+        },
+      });
+      return {
+        accepted: false,
+        synced: false,
+        intakeId: intake.id,
+        intakePhase: intake.phase,
+        generation,
+        reason: plan.reason,
+        currentReviewState: review.state,
+        runsCreated: 0,
+        error: plan.reason,
+      };
+    }
+
+    let reviewClosed = false;
+    if (adapter.closeReview) {
+      try {
+        await adapter.closeReview({
+          repo,
+          reviewId: event.reviewId,
+          expectedHeadSha: review.headSha,
+        });
+        reviewClosed = true;
+      } catch (err) {
+        const currentReview = await adapter.readReview(repo, event.reviewId).catch(() => null);
+        const reason = currentReview?.state === 'merged'
+          ? 'close_merge_race_detected'
+          : 'review_close_failed';
+        appendIssueIntakeAudit({
+          orgId: project.orgId,
+          eventKey: `spec-supersession-close:${input.deliveryEventKey}`,
+          eventType: reason === 'close_merge_race_detected'
+            ? 'spec_pr_close_merge_race_detected'
+            : 'spec_pr_supersession_denied',
+          actorSubject: actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+          payload: {
+            intakeId: intake.id,
+            reviewId: event.reviewId,
+            generation,
+            reason,
+            error: err instanceof Error ? err.message : String(err),
+            runsCreated: 0,
+          },
+        });
+        return {
+          accepted: false,
+          synced: false,
+          intakeId: intake.id,
+          intakePhase: intake.phase,
+          generation,
+          reason,
+          currentReviewState: currentReview?.state ?? review.state,
+          runsCreated: 0,
+          error: reason,
+        };
+      }
+    }
+
+    if (linkedRun && linkedRun.generation === generation) {
+      const rebased = await orchestrator
+        .rebaseRun(project.orgId, linkedRun.id, linkedRun.baseSha)
+        .catch(() => null);
+      if (!rebased || !rebased.ok || rebased.run.generation !== plan.nextGeneration) {
+        appendIssueIntakeAudit({
+          orgId: project.orgId,
+          runId: linkedRun.id,
+          eventKey: `spec-supersession-generation:${input.deliveryEventKey}`,
+          eventType: 'spec_pr_supersession_failed',
+          actorSubject: actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+          payload: {
+            intakeId: intake.id,
+            reviewId: event.reviewId,
+            generation,
+            nextGeneration: plan.nextGeneration,
+            reason: 'generation_advance_failed',
+            runsCreated: 0,
+          },
+        });
+        return {
+          accepted: false,
+          synced: false,
+          intakeId: intake.id,
+          intakePhase: intake.phase,
+          generation,
+          nextGeneration: plan.nextGeneration,
+          reason: 'generation_advance_failed',
+          runsCreated: 0,
+          error: 'generation_advance_failed',
+        };
+      }
+    }
+    await publisher.markPullRequestState(
+      project.orgId,
+      linkedRun?.id ?? intake.id,
+      generation,
+      'stale',
+    );
+
+    const nextMetadata = {
+      ...metadata,
+      reworkLeft: plan.reworkLeft,
+      nextGeneration: plan.nextGeneration,
+      feedbackSummary: plan.feedbackSummary,
+      reviewThreads: plan.reviewThreads,
+      feedbackTruncated: plan.feedbackTruncated,
+      priorPullRequestState: 'stale',
+      specPr: {
+        ...specPrMetadata,
+        reviewId: event.reviewId,
+        generation,
+        nextGeneration: plan.nextGeneration,
+        reworkLeft: plan.reworkLeft,
+        feedbackSummary: plan.feedbackSummary,
+        reviewThreads: plan.reviewThreads,
+        feedbackTruncated: plan.feedbackTruncated,
+        previousPullRequestState: 'stale',
+      },
+    };
+    const updated = await issueIntakeRepository.updateTriageState({
+      orgId: project.orgId,
+      intakeId: intake.id,
+      metadata: nextMetadata,
+    });
+    const transitioned = updated
+      ? await issueIntakeRepository.transitionPhase({
+          orgId: project.orgId,
+          intakeId: intake.id,
+          expectedPhase: 'spec_pr_open',
+          nextPhase: 'superseding',
+        })
+      : null;
+    if (!updated || !transitioned) {
+      appendIssueIntakeAudit({
+        orgId: project.orgId,
+        runId: linkedRun?.id,
+        eventKey: `spec-supersession-conflict:${input.deliveryEventKey}`,
+        eventType: 'spec_pr_supersession_failed',
+        actorSubject: actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+        payload: {
+          intakeId: intake.id,
+          reviewId: event.reviewId,
+          reason: !updated ? 'intake_update_failed' : 'phase_conflict',
+          runsCreated: 0,
+        },
+      });
+      return {
+        accepted: false,
+        synced: true,
+        intakeId: intake.id,
+        reason: !updated ? 'intake_update_failed' : 'phase_conflict',
+        runsCreated: 0,
+        error: 'issue_intake_phase_conflict',
+        statusCode: 409,
+      };
+    }
+
+    appendIssueIntakeAudit({
+      orgId: project.orgId,
+      runId: linkedRun?.id,
+      eventKey: `spec-supersession:${input.deliveryEventKey}`,
+      eventType: 'spec_pr_supersession_planned',
+      actorSubject: actorAccess?.login ?? event.actor?.login ?? 'forge-webhook',
+      payload: {
+        intakeId: transitioned.id,
+        reviewId: event.reviewId,
+        trigger: revision.trigger,
+        generation,
+        nextGeneration: plan.nextGeneration,
+        reworkLeft: plan.reworkLeft,
+        feedbackTruncated: plan.feedbackTruncated,
+        reviewThreadCount: plan.reviewThreads.length,
+        priorPullRequestState: 'stale',
+        reviewClosed,
+        runsCreated: 0,
+      },
+    });
+    return {
+      accepted: true,
+      synced: false,
+      intakeId: transitioned.id,
+      intakePhase: transitioned.phase,
+      revision,
+      supersession: {
+        reason: plan.reason,
+        generation,
+        nextGeneration: plan.nextGeneration,
+        reworkLeft: plan.reworkLeft,
+        feedbackSummary: plan.feedbackSummary,
+        reviewThreads: plan.reviewThreads,
+        feedbackTruncated: plan.feedbackTruncated,
+      },
+      priorPullRequestState: 'stale',
+      reviewClosed,
+      runsCreated: 0,
+    };
+  }
+
   async function executeSpecMergeHandoff(input: {
     event: ForgeEvent;
     project: ProjectRecord;
+    adapter: GitForgeAdapter;
     intake: IssueIntakeRow;
     matchingRunId?: string;
     deliveryEventKey: string;
+    rawWebhookPayload?: unknown;
   }): Promise<Record<string, unknown>> {
     const landingSha = GitOidSchema.safeParse(input.event.headSha);
     const expectedTargetRef = `refs/heads/${input.project.defaultBranch}`;
@@ -2127,6 +3008,11 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     }
 
     try {
+      const attestedSpec = await specStore.getLatestSpecRevision(
+        input.project.orgId,
+        input.project.id,
+        input.intake.reservedChangeKey,
+      );
       const summary = await specSync.syncProjectSpecs({
         orgId: input.project.orgId,
         projectId: input.project.id,
@@ -2170,6 +3056,70 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           statusCode: 404,
         };
       }
+      const updatedProject =
+        (await specStore.getProject(input.project.orgId, input.project.id)) ?? input.project;
+      const resolvedProof = await resolveSpecLandingProofInput({
+        event: input.event,
+        intake,
+        project: updatedProject,
+        adapter: input.adapter,
+        attestedSpec,
+        landingSpec: frozenSpec,
+        rawWebhookPayload: input.rawWebhookPayload,
+      });
+      const landingProof = verifySpecLandingProof(resolvedProof.proof);
+      if (!landingProof.verified) {
+        appendIssueIntakeAudit({
+          orgId: input.project.orgId,
+          runId: input.matchingRunId,
+          eventKey: `spec-landing-proof:${input.deliveryEventKey}`,
+          eventType: 'spec_landing_proof_failed',
+          actorSubject: 'forge-webhook',
+          payload: {
+            intakeId: intake.id,
+            reservedChangeKey: intake.reservedChangeKey,
+            landingSha: landingSha.data,
+            reason: landingProof.reason,
+            violations: landingProof.violations,
+            proofSource: resolvedProof.source,
+            phase: intake.phase,
+            runsCreated: 0,
+          },
+        });
+        return {
+          accepted: false,
+          synced: false,
+          error: 'spec_landing_proof_failed',
+          reason: landingProof.reason,
+          landingProof: {
+            verified: false,
+            reason: landingProof.reason,
+            violations: landingProof.violations,
+            source: resolvedProof.source,
+          },
+          intakeId: intake.id,
+          intakePhase: intake.phase,
+          landingSha: landingSha.data,
+          statusCode: 412,
+        };
+      }
+      appendIssueIntakeAudit({
+        orgId: input.project.orgId,
+        runId: input.matchingRunId,
+        eventKey: `spec-landing-proof:${input.deliveryEventKey}`,
+        eventType: 'spec_landing_proof_verified',
+        actorSubject: 'forge-webhook',
+        payload: {
+          intakeId: intake.id,
+          reservedChangeKey: intake.reservedChangeKey,
+          landingSha: landingSha.data,
+          landingBundleSha: resolvedProof.proof.landingBundleSha,
+          attestedBundleSha: resolvedProof.proof.attestedBundleSha,
+          landingFileCount: resolvedProof.proof.landingFiles.length,
+          attestedFileCount: resolvedProof.proof.attestedFiles.length,
+          proofSource: resolvedProof.source,
+        },
+      });
       if (intake.phase === 'spec_authoring' || intake.phase === 'spec_pr_open') {
         const transitioned = await issueIntakeRepository.transitionPhase({
           orgId: input.project.orgId,
@@ -2222,6 +3172,11 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           intakeId: intake.id,
           intakePhase: intake.phase,
           landingSha: landingSha.data,
+          landingProof: {
+            verified: true,
+            reason: landingProof.reason,
+            source: resolvedProof.source,
+          },
           handoff: { path: 'default', specId: frozenSpec.id },
         };
       }
@@ -2295,6 +3250,11 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
         intakeId: intake.id,
         intakePhase: intake.phase,
         landingSha: landingSha.data,
+        landingProof: {
+          verified: true,
+          reason: landingProof.reason,
+          source: resolvedProof.source,
+        },
         handoff: {
           path: 'auto_impl',
           specId: frozenSpec.id,
@@ -2445,6 +3405,22 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
             : response;
         }
 
+        if (
+          event.type === 'review_comment_created' ||
+          event.type === 'review_submitted'
+        ) {
+          const result = await processSpecRevisionWebhook({
+            event,
+            project,
+            adapter,
+            deliveryEventKey,
+          });
+          const { statusCode, ...response } = result;
+          return typeof statusCode === 'number'
+            ? reply.code(statusCode).send(response)
+            : response;
+        }
+
         if (event.type === 'push' && event.targetRef !== `refs/heads/${project.defaultBranch}`) {
           return {
             accepted: true,
@@ -2512,9 +3488,11 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
             const handoff = await executeSpecMergeHandoff({
               event,
               project,
+              adapter,
               intake: specIntake,
               matchingRunId: matchingRun?.id,
               deliveryEventKey,
+              rawWebhookPayload: unwrapBody<Record<string, unknown>>(request.body),
             });
             const { statusCode, ...handoffResponse } = handoff;
             if (handoff.accepted !== true) {
