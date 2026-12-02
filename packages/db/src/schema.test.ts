@@ -4,13 +4,18 @@ import { describe, expect, it } from 'vitest';
 import { getMigrationsDir, listMigrationFiles } from './index.js';
 
 describe('@aidevos-open/db greenfield schema invariants', () => {
-  it('maintains exactly 12 domain tables, zero billing tables, FORCE RLS, and stale-safe PR uniqueness', () => {
+  it('maintains exactly 13 domain tables, zero billing tables, FORCE RLS, and issue lineage', () => {
     const files = listMigrationFiles();
-    expect(files).toEqual(['0001_initial.sql', '0002_runtime_hardening.sql']);
+    expect(files).toEqual([
+      '0001_initial.sql',
+      '0002_runtime_hardening.sql',
+      '0003_issue_intake.sql',
+    ]);
 
     const sql1 = fs.readFileSync(path.join(getMigrationsDir(), '0001_initial.sql'), 'utf8');
     const sql2 = fs.readFileSync(path.join(getMigrationsDir(), '0002_runtime_hardening.sql'), 'utf8');
-    const combinedSql = `${sql1}\n${sql2}`;
+    const sql3 = fs.readFileSync(path.join(getMigrationsDir(), '0003_issue_intake.sql'), 'utf8');
+    const combinedSql = `${sql1}\n${sql2}\n${sql3}`;
 
     const createdTables = [...combinedSql.matchAll(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?([a-z_]+)\s*\(/g)].map(
       (m) => m[1],
@@ -30,6 +35,7 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       'audit_events',
       'quota_policies',
       'resource_locks',
+      'issue_intakes',
     ]);
 
     expect(combinedSql).not.toMatch(/billing_|payment_intents|delivery_packages|delivery_reservations/i);
@@ -38,5 +44,23 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
     expect(sql2).toMatch(/FORCE ROW LEVEL SECURITY/);
     expect(sql2).toMatch(/WHERE state IN \('intent', 'reconciling', 'open'\)/);
     expect(sql2).toMatch(/resolve_project_by_forge_repo/);
+    expect(sql3).toMatch(/CREATE TABLE issue_intakes \(/);
+    expect(sql3).toMatch(/UNIQUE \(org_id, project_id, source_kind, external_issue_id\)/);
+    expect(sql3).toMatch(
+      /CREATE UNIQUE INDEX issue_intakes_active_change_key\s+ON issue_intakes \(org_id, project_id, reserved_change_key\)\s+WHERE phase <> 'closed'/,
+    );
+    expect(sql3).toMatch(/ALTER TABLE issue_intakes ENABLE ROW LEVEL SECURITY/);
+    expect(sql3).toMatch(/ALTER TABLE issue_intakes FORCE ROW LEVEL SECURITY/);
+    expect(sql3).toMatch(/CREATE POLICY org_isolation_issue_intakes ON issue_intakes/);
+    expect(sql3).toMatch(/ALTER TABLE runs ALTER COLUMN spec_id DROP NOT NULL/);
+    expect(sql3).toMatch(
+      /\(run_kind = 'implementation' AND spec_id IS NOT NULL\)\s+OR\s+\(run_kind = 'spec_authoring' AND spec_id IS NULL AND issue_intake_id IS NOT NULL\)/,
+    );
+    expect(sql3).toMatch(
+      /CREATE UNIQUE INDEX runs_one_active_spec_authoring\s+ON runs \(org_id, issue_intake_id\)\s+WHERE run_kind = 'spec_authoring'\s+AND state NOT IN \('published', 'failed', 'cancelled'\)/,
+    );
+    expect(sql3).toMatch(/UNIQUE \(org_id, project_id, run_id, generation\)/);
+    expect(sql3).toMatch(/FOREIGN KEY \(org_id, project_id, authoring_run_id, authoring_generation\)/);
+    expect(sql3).toMatch(/CHECK \(state <> 'frozen' OR source_sha IS NOT NULL\)/);
   });
 });

@@ -26,9 +26,11 @@
    - `aidevos-open` NEVER treats detached manual web uploads as canonical specs. Instead, it discovers, lints, and freezes `openspec/changes/*` directly from GitHub / GHE / GitLab / Gitea pinned to exact `source_sha`, then iterates continuously via Git push/webhook triggers.
    - `aidevos-open` itself dogfoods this exact loop through its own [`openspec/`](openspec/) directory and [`ROADMAP.md`](ROADMAP.md).
 
-1. **Minimal 12-Table PostgreSQL Schema (`packages/db/migrations/0001_initial.sql`)**:
-   - `orgs`, `projects`, `specs`, `workflow_templates`, `runs`, `tasks`, `task_edges`, `artifacts_evidence`, `pull_requests`, `audit_events`, `quota_policies`, `resource_locks`.
-   - Strict org-level Row-Level Security (RLS), append-only triggers on `artifacts_evidence` and `audit_events`, and zero DB credentials inside task sandboxes.
+1. **Minimal 13-Table PostgreSQL Schema (`packages/db/migrations/0001_initial.sql` through `0003_issue_intake.sql`)**:
+   - Delivery core: `orgs`, `projects`, `specs`, `workflow_templates`, `runs`, `tasks`, `task_edges`, `artifacts_evidence`, `pull_requests`, `audit_events`, `quota_policies`, `resource_locks`.
+   - Upstream intake: `issue_intakes`, with strict org-level `FORCE ROW LEVEL SECURITY`, unique external issue identity, and active `reserved_change_key` isolation.
+   - Typed `runs.run_kind` separates implementation runs from spec-authoring runs, while `specs` retains exact issue and authoring-PR lineage.
+   - Append-only triggers remain on `artifacts_evidence` and `audit_events`, and task sandboxes receive zero DB credentials.
 2. **Non-Turing-Complete SOP State Machine**:
    - 4 node kinds: `agent`, `script`, `human_gate`, `system`.
    - 2 edge kinds: `success` (acyclic, verified via Kahn's algorithm) and `failure_loop` (explicitly bounded `max_loops` + run-level `rework_left`).
@@ -55,7 +57,7 @@
 - `apps/worker` — Trusted worker pool, lease heartbeat loop, sandbox lifecycle runner
 - `apps/web` — 4-Screen Fleet Console (`Spec Intake`, `Batch Dispatch`, `Fleet Tower`, `PR Evidence Cockpit`)
 - `packages/contracts` — TypeScript + Zod domain schemas & 5 pluggable enterprise adapter interfaces
-- `packages/db` — 12-table greenfield Postgres migration & migration runner
+- `packages/db` — 13-table greenfield Postgres migration & migration runner
 - `packages/openspec` — OpenSpec loader, pre-flight linter/sizing, blast-radius overlap detector, SOP DAG compiler
 - `packages/orchestration` — State machine, lease fencing, failure classification, fair quota admission, idempotency keys
 - `packages/forge` — `GitHub`, `GitHub Enterprise (GHE)`, `GitLab`, and `Gitea` adapters + contract tests
@@ -68,6 +70,6 @@
 
 ## 4. Roadmap & Hard Acceptance Gates
 
-- **v0.1 (Day 1–30)**: Clean greenfield kernel, 12-table schema, GitHub / GHE / GitLab / Gitea adapters, Docker two-phase sandbox, SHA-bound attestation, 10-minute `docker compose up` demo, Wave 1 internal pilot (`Test Backfill` / `Mechanical Migration` / `Targeted Bugfix`, ≥ 30 merged PRs, 0 fake-pass / 0 secret leaks).
+- **v0.1 (Day 1–30)**: Clean greenfield kernel, 13-table schema (12-table delivery core plus org-isolated issue intake), GitHub / GHE / GitLab / Gitea adapters, Docker two-phase sandbox, SHA-bound attestation, 10-minute `docker compose up` demo, Wave 1 internal pilot (`Test Backfill` / `Mechanical Migration` / `Targeted Bugfix`, ≥ 30 merged PRs, 0 fake-pass / 0 secret leaks).
 - **v0.2 (Day 31–60)**: 10–20 concurrent Fleet Tower UX, batch dispatch with path-overlap wave planning, cross-model adversarial review, Issue→OpenSpec compiler, OIDC + corporate LLM gateway + private mirrors, ≥ 65% first-pass merge rate.
 - **v1.0 (Day 61–90)**: Kubernetes Job / Kata provider (50–100 concurrent runs), KMS/HSM attestation, Helm chart, full 5-scenario fault-injection gate GREEN, ≥ 75% first-pass merge rate across multi-team rollouts.
