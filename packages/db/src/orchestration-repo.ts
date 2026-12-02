@@ -13,6 +13,28 @@ import {
 } from '@aidevos-open/contracts';
 import { withOrgTransaction } from './index.js';
 
+function stripNulCharacters(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value.replace(/\0/g, '');
+  }
+  if (Array.isArray(value)) {
+    return value.map(stripNulCharacters);
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, nestedValue]) => [
+        key.replace(/\0/g, ''),
+        stripNulCharacters(nestedValue),
+      ]),
+    );
+  }
+  return value;
+}
+
+export function serializePgJsonb(value: unknown): string {
+  return JSON.stringify(stripNulCharacters(value)) ?? 'null';
+}
+
 export interface TaskEdgeConnection {
   fromTask: string;
   toTask: string;
@@ -255,7 +277,14 @@ export class PgOrchestrationRepository {
            SET definition = EXCLUDED.definition,
                definition_sha = EXCLUDED.definition_sha
          RETURNING id, slug, version, definition, definition_sha`,
-        [tpl.orgId, tpl.id, tpl.slug, tpl.version, JSON.stringify(tpl.definition), tpl.definitionSha],
+        [
+          tpl.orgId,
+          tpl.id,
+          tpl.slug,
+          tpl.version,
+          serializePgJsonb(tpl.definition),
+          tpl.definitionSha,
+        ],
       );
       const r = res.rows[0]!;
       return {
@@ -336,7 +365,7 @@ export class PgOrchestrationRepository {
           run.diffSha ?? null,
           run.generation,
           run.state,
-          JSON.stringify(run.policySnapshot),
+          serializePgJsonb(run.policySnapshot),
           run.reworkLeft,
           run.deadlineAt,
         ],
@@ -357,8 +386,8 @@ export class PgOrchestrationRepository {
             t.generation,
             t.kind,
             t.state,
-            JSON.stringify(t.input),
-            t.output ? JSON.stringify(t.output) : null,
+            serializePgJsonb(t.input),
+            t.output ? serializePgJsonb(t.output) : null,
             t.failureCode,
             t.availableAt,
             t.leaseEpoch,
@@ -668,7 +697,12 @@ export class PgOrchestrationRepository {
                lease_owner = NULL,
                lease_until = NULL
            WHERE org_id = $1 AND run_id = $2 AND id = $3`,
-          [input.orgId, input.runId, input.taskId, input.output ? JSON.stringify(input.output) : null],
+          [
+            input.orgId,
+            input.runId,
+            input.taskId,
+            input.output ? serializePgJsonb(input.output) : null,
+          ],
         );
 
         // Advance downstream nodes whose success predecessors are all succeeded
@@ -738,7 +772,13 @@ export class PgOrchestrationRepository {
              lease_owner = NULL,
              lease_until = NULL
          WHERE org_id = $1 AND run_id = $2 AND id = $3`,
-        [input.orgId, input.runId, input.taskId, failureCode, input.output ? JSON.stringify(input.output) : null],
+        [
+          input.orgId,
+          input.runId,
+          input.taskId,
+          failureCode,
+          input.output ? serializePgJsonb(input.output) : null,
+        ],
       );
 
       if (failureClass === 'policy_denied') {
@@ -876,7 +916,12 @@ export class PgOrchestrationRepository {
       } else {
         await client.query(
           `UPDATE tasks SET state = 'succeeded', output = $4 WHERE org_id = $1 AND run_id = $2 AND id = $3`,
-          [input.orgId, input.runId, gate.id, JSON.stringify({ approvedBy: input.actor })],
+          [
+            input.orgId,
+            input.runId,
+            gate.id,
+            serializePgJsonb({ approvedBy: input.actor }),
+          ],
         );
         await client.query(
           `UPDATE tasks SET state = 'ready', available_at = now()
@@ -926,7 +971,7 @@ export class PgOrchestrationRepository {
           record.diffSha,
           record.objectSha,
           record.objectUri,
-          record.envelope ? JSON.stringify(record.envelope) : null,
+          record.envelope ? serializePgJsonb(record.envelope) : null,
         ],
       );
       const row = res.rows[0];
@@ -1314,7 +1359,7 @@ export class PgOrchestrationRepository {
           input.eventKey ?? crypto.randomUUID(),
           input.eventType,
           input.actorSubject,
-          JSON.stringify(input.payload ?? {}),
+          serializePgJsonb(input.payload ?? {}),
         ],
       );
     });

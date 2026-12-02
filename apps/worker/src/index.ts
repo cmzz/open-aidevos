@@ -1203,12 +1203,18 @@ export async function runWorkerOnce(options: {
           .filter((gate) => !gate.passed)
           .map((gate) => gate.gate)
           .join(',');
+        const lintSpec = {
+          passed: report.passed,
+          exitCode: report.exitCode,
+          gates: report.gates,
+          violations: report.violations,
+        };
         const output = {
-          lintSpec: report,
+          lintSpec,
           gates: report.gates,
           violations: report.violations,
           commands: task.input.commands ?? [],
-          logs: JSON.stringify(report),
+          logs: JSON.stringify(lintSpec),
           toolchainImage: config.sandboxImage,
           exitCode: report.exitCode,
         };
