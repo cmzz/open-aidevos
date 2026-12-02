@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  type ForgeHttpClient,
   GitForgeRegistry,
   GiteaForgeAdapter,
   GitHubForgeAdapter,
@@ -9,6 +10,18 @@ import {
   resolveGitHubApiBase,
   resolveGitLabApiBase,
 } from './index.js';
+
+function expectedDeliveryId(
+  forgeKind: string,
+  repoId: string,
+  eventHeader: string,
+  rawBody: string,
+): string {
+  return crypto
+    .createHash('sha256')
+    .update(`${forgeKind}:${repoId}:${eventHeader}:${rawBody}`)
+    .digest('hex');
+}
 
 describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', () => {
   it('resolves GitHub.com, GitHub Enterprise (/api/v3), and Self-Managed GitLab (/api/v4)', () => {
@@ -37,7 +50,11 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
     });
     const ghSig = `sha256=${crypto.createHmac('sha256', 'wh-secret').update(ghBody).digest('hex')}`;
     const ghEvent = await ghe.verifyAndNormalizeWebhook({
-      headers: { 'x-hub-signature-256': ghSig, 'x-github-delivery': 'del-1' },
+      headers: {
+        'x-hub-signature-256': ghSig,
+        'x-github-delivery': 'del-1',
+        'x-github-event': 'pull_request',
+      },
       rawBody: ghBody,
       secret: 'wh-secret',
     });
@@ -102,7 +119,7 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
     });
     const ghSig = `sha256=${crypto.createHmac('sha256', 's1').update(ghPush).digest('hex')}`;
     const ghEvent = await gh.verifyAndNormalizeWebhook({
-      headers: { 'x-hub-signature-256': ghSig },
+      headers: { 'x-hub-signature-256': ghSig, 'x-github-event': 'push' },
       rawBody: ghPush,
       secret: 's1',
     });
@@ -203,10 +220,262 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
     });
     const sig = crypto.createHmac('sha256', 'gitea-sec').update(giteaPush).digest('hex');
     const giteaEvt = await gitea.verifyAndNormalizeWebhook({
-      headers: { 'x-gitea-signature': sig },
+      headers: { 'x-gitea-signature': sig, 'x-gitea-event': 'push' },
       rawBody: giteaPush,
       secret: 'gitea-sec',
     });
-    expect(giteaEvt.instance).toBe('gitea.corp.internal:3000');
+    expect(giteaEvt).toMatchObject({
+      instance: 'gitea.corp.internal:3000',
+      type: 'push',
+      changedPaths: ['openspec/changes/010-demo/proposal.md'],
+    });
+  });
+
+  it('routes GitHub and Gitea comment webhooks strictly by their event headers', async () => {
+    const github = new GitHubForgeAdapter('github', async () => 'tok');
+    const githubCases = [
+      {
+        eventName: 'pull_request_review',
+        payload: {
+          action: 'submitted',
+          repository: { full_name: 'core/payments', html_url: 'https://github.com/core/payments' },
+          pull_request: {
+            number: 42,
+            head: { sha: 'a'.repeat(40) },
+            base: { ref: 'main' },
+          },
+        },
+      },
+      {
+        eventName: 'pull_request_review_comment',
+        payload: {
+          action: 'created',
+          repository: { full_name: 'core/payments', html_url: 'https://github.com/core/payments' },
+          pull_request: {
+            number: 42,
+            head: { sha: 'a'.repeat(40) },
+            base: { ref: 'main' },
+          },
+        },
+      },
+      {
+        eventName: 'issue_comment',
+        payload: {
+          action: 'created',
+          repository: { full_name: 'core/payments', html_url: 'https://github.com/core/payments' },
+          issue: { number: 42, pull_request: {} },
+        },
+      },
+    ];
+
+    for (const webhookCase of githubCases) {
+      const rawBody = JSON.stringify(webhookCase.payload);
+      const signature = `sha256=${crypto
+        .createHmac('sha256', 'github-secret')
+        .update(rawBody)
+        .digest('hex')}`;
+      const event = await github.verifyAndNormalizeWebhook({
+        headers: {
+          'x-hub-signature-256': signature,
+          'x-github-event': webhookCase.eventName,
+        },
+        rawBody,
+        secret: 'github-secret',
+      });
+      expect(event.type).toBe('unknown');
+    }
+
+    const gitea = new GiteaForgeAdapter(async () => 'tok');
+    const giteaCases = [
+      {
+        eventName: 'pull_request_review',
+        payload: {
+          action: 'submitted',
+          repository: { full_name: 'demo/app', html_url: 'http://gitea.corp.internal/demo/app' },
+          pull_request: {
+            number: 7,
+            head: { sha: 'a'.repeat(40) },
+            base: { ref: 'main' },
+          },
+        },
+      },
+      {
+        eventName: 'pull_request_review_comment',
+        payload: {
+          action: 'created',
+          repository: { full_name: 'demo/app', html_url: 'http://gitea.corp.internal/demo/app' },
+          pull_request: {
+            number: 7,
+            head: { sha: 'a'.repeat(40) },
+            base: { ref: 'main' },
+          },
+        },
+      },
+      {
+        eventName: 'issue_comment',
+        payload: {
+          action: 'created',
+          repository: { full_name: 'demo/app', html_url: 'http://gitea.corp.internal/demo/app' },
+          issue: { number: 7, pull_request: {} },
+        },
+      },
+    ];
+
+    for (const webhookCase of giteaCases) {
+      const rawBody = JSON.stringify(webhookCase.payload);
+      const signature = crypto
+        .createHmac('sha256', 'gitea-secret')
+        .update(rawBody)
+        .digest('hex');
+      const event = await gitea.verifyAndNormalizeWebhook({
+        headers: {
+          'x-gitea-signature': signature,
+          'x-gitea-event': webhookCase.eventName,
+        },
+        rawBody,
+        secret: 'gitea-secret',
+      });
+      expect(event.type).toBe('unknown');
+    }
+  });
+
+  it('uses exact deterministic SHA-256 delivery IDs when delivery headers are absent', async () => {
+    const githubBody = JSON.stringify({
+      ref: 'refs/heads/main',
+      after: 'a'.repeat(40),
+      repository: { full_name: 'core/payments', html_url: 'https://github.com/core/payments' },
+    });
+    const githubSignature = `sha256=${crypto
+      .createHmac('sha256', 'github-secret')
+      .update(githubBody)
+      .digest('hex')}`;
+    const github = new GitHubForgeAdapter('github', async () => 'tok');
+    const githubEvent = await github.verifyAndNormalizeWebhook({
+      headers: {
+        'x-hub-signature-256': githubSignature,
+        'x-github-event': 'push',
+      },
+      rawBody: githubBody,
+      secret: 'github-secret',
+    });
+    expect(githubEvent.deliveryId).toBe(
+      expectedDeliveryId('github', 'core/payments', 'push', githubBody),
+    );
+
+    const gheBody = JSON.stringify({
+      ref: 'refs/heads/main',
+      after: 'b'.repeat(40),
+      repository: { full_name: 'core/orders', html_url: 'https://git.corp.internal/core/orders' },
+    });
+    const gheSignature = `sha256=${crypto
+      .createHmac('sha256', 'ghe-secret')
+      .update(gheBody)
+      .digest('hex')}`;
+    const ghe = new GitHubForgeAdapter('ghe', async () => 'tok');
+    const gheEvent = await ghe.verifyAndNormalizeWebhook({
+      headers: {
+        'x-hub-signature-256': gheSignature,
+        'x-github-event': 'push',
+      },
+      rawBody: gheBody,
+      secret: 'ghe-secret',
+    });
+    expect(gheEvent.deliveryId).toBe(
+      expectedDeliveryId('ghe', 'core/orders', 'push', gheBody),
+    );
+
+    const gitlabBody = JSON.stringify({
+      object_kind: 'push',
+      ref: 'refs/heads/main',
+      after: 'c'.repeat(40),
+      project: {
+        path_with_namespace: 'platform/orders',
+        web_url: 'https://gitlab.corp.internal/platform/orders',
+      },
+    });
+    const gitlab = new GitLabForgeAdapter(async () => 'tok');
+    const gitlabEvent = await gitlab.verifyAndNormalizeWebhook({
+      headers: { 'x-gitlab-token': 'gitlab-secret' },
+      rawBody: gitlabBody,
+      secret: 'gitlab-secret',
+    });
+    expect(gitlabEvent.deliveryId).toBe(
+      expectedDeliveryId('gitlab', 'platform/orders', 'push', gitlabBody),
+    );
+
+    const giteaBody = JSON.stringify({
+      ref: 'refs/heads/main',
+      after: 'd'.repeat(40),
+      repository: {
+        full_name: 'demo/app',
+        html_url: 'http://gitea.corp.internal/demo/app',
+      },
+    });
+    const giteaSignature = crypto
+      .createHmac('sha256', 'gitea-secret')
+      .update(giteaBody)
+      .digest('hex');
+    const gitea = new GiteaForgeAdapter(async () => 'tok');
+    const giteaEvent = await gitea.verifyAndNormalizeWebhook({
+      headers: {
+        'x-gitea-signature': giteaSignature,
+        'x-gitea-event': 'push',
+      },
+      rawBody: giteaBody,
+      secret: 'gitea-secret',
+    });
+    expect(giteaEvent.deliveryId).toBe(
+      expectedDeliveryId('gitea', 'demo/app', 'push', giteaBody),
+    );
+  });
+
+  it('allows DELETE in ForgeHttpClient request typing', () => {
+    const deleteRequest: Parameters<ForgeHttpClient['request']>[0] = {
+      url: 'https://forge.example/api/resource/1',
+      method: 'DELETE',
+      headers: {},
+    };
+    expect(deleteRequest.method).toBe('DELETE');
+  });
+
+  it('prefixes Gitea draft PR titles exactly once', async () => {
+    const createdTitles: string[] = [];
+    const gitea = new GiteaForgeAdapter(async () => 'tok', {
+      async request(request) {
+        if (request.method === 'GET') {
+          return { status: 200, json: [] };
+        }
+        if (request.method === 'POST' && request.url.endsWith('/pulls')) {
+          const body = JSON.parse(request.body ?? '{}') as { title?: string };
+          createdTitles.push(body.title ?? '');
+          return {
+            status: 201,
+            json: {
+              number: 8,
+              html_url: 'http://gitea.corp.internal/demo/app/pulls/8',
+              head: { sha: 'a'.repeat(40) },
+            },
+          };
+        }
+        throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+      },
+    });
+    const intent = {
+      operationKey: 'op-draft',
+      repo: { forgeKind: 'gitea' as const, instance: 'gitea.corp.internal', id: 'demo/app' },
+      sourceRef: 'refs/heads/ai-delivery/o1/r1/g1',
+      targetRef: 'refs/heads/main',
+      expectedHeadSha: 'a'.repeat(40),
+      body: 'proof',
+      draft: true,
+    };
+
+    await gitea.upsertReview({ ...intent, title: 'feat: draft support' });
+    await gitea.upsertReview({ ...intent, title: 'Draft: feat: draft support' });
+
+    expect(createdTitles).toEqual([
+      'Draft: feat: draft support',
+      'Draft: feat: draft support',
+    ]);
   });
 });
