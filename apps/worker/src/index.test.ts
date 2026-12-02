@@ -65,17 +65,25 @@ afterEach(() => {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
-
 describe('resolveAgentTimeoutSeconds', () => {
-  it('prefers the task timeout over the environment value', () => {
-    expect(resolveAgentTimeoutSeconds(120, '600')).toBe(120);
+  it('uses the environment value when it raises the task timeout floor', () => {
+    expect(resolveAgentTimeoutSeconds(120, '600')).toBe(600);
+    expect(resolveAgentTimeoutSeconds(900, '1500')).toBe(1500);
+  });
+
+  it('keeps the longer task timeout when it exceeds the environment value', () => {
+    expect(resolveAgentTimeoutSeconds(1200, '600')).toBe(1200);
+    expect(resolveAgentTimeoutSeconds(1800, '1500')).toBe(1800);
   });
 
   it('clamps task and environment timeouts to safe bounds', () => {
-    expect(resolveAgentTimeoutSeconds(20, '600')).toBe(60);
+    expect(resolveAgentTimeoutSeconds(20, '600')).toBe(600);
+    expect(resolveAgentTimeoutSeconds(20, undefined)).toBe(60);
     expect(resolveAgentTimeoutSeconds(5000, '600')).toBe(3600);
     expect(resolveAgentTimeoutSeconds(undefined, '30')).toBe(60);
     expect(resolveAgentTimeoutSeconds(undefined, '7200')).toBe(3600);
+    expect(resolveAgentTimeoutSeconds(30, '7200')).toBe(3600);
+    expect(resolveAgentTimeoutSeconds(5000, '30')).toBe(3600);
   });
 
   it('defaults to 900 for absent or invalid environment values', () => {
@@ -84,7 +92,6 @@ describe('resolveAgentTimeoutSeconds', () => {
     expect(resolveAgentTimeoutSeconds(undefined, 'invalid')).toBe(900);
   });
 });
-
 describe('restorePreviousGenerationCandidate', () => {
   it('restores the highest-epoch same-base g1 bundle as g2 working-tree changes', () => {
     const temporaryRoot = makeTemporaryDirectory();
