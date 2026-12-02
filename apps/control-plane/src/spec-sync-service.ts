@@ -46,6 +46,7 @@ export interface SpecSyncSummary {
   created: StoredSpecRevision[];
   unchanged: StoredSpecRevision[];
   rejected: RejectedOpenSpecChange[];
+  archived: string[];
   hasInRepoWorkflowPolicy: boolean;
 }
 
@@ -64,6 +65,7 @@ export interface SpecStore {
     changeKey: string,
   ): Promise<StoredSpecRevision | null>;
   insertSpecRevision(spec: StoredSpecRevision): Promise<StoredSpecRevision>;
+  archiveSpecChange(orgId: string, projectId: string, changeKey: string): Promise<boolean>;
   listSpecRevisions(
     orgId: string,
     projectId: string,
@@ -119,6 +121,12 @@ export class InMemorySpecStore implements SpecStore {
   async insertSpecRevision(spec: StoredSpecRevision): Promise<StoredSpecRevision> {
     this.specs.push(spec);
     return spec;
+  }
+
+  async archiveSpecChange(orgId: string, projectId: string, changeKey: string): Promise<boolean> {
+    let changed = false;
+    for (const spec of this.specs) if (spec.orgId === orgId && spec.projectId === projectId && spec.changeKey === changeKey && spec.state !== 'archived') { spec.state = 'archived'; changed = true; }
+    return changed;
   }
 
   async listSpecRevisions(
@@ -271,6 +279,9 @@ export class SpecSyncService {
     })();
     const created: StoredSpecRevision[] = [];
     const unchanged: StoredSpecRevision[] = [];
+    const archived: string[] = [];
+    const active = new Set([...scan.discovered.map((c) => c.changeKey), ...scan.rejected.map((c) => c.changeKey)]);
+    for (const revision of await this.store.listSpecRevisions(input.orgId, project.id, { latestOnly: true })) if (revision.state !== 'archived' && !active.has(revision.changeKey) && await this.store.archiveSpecChange(input.orgId, project.id, revision.changeKey)) archived.push(revision.changeKey);
 
     for (const change of scan.discovered) {
       const latest = await this.store.getLatestSpecRevision(
@@ -317,6 +328,7 @@ export class SpecSyncService {
       created,
       unchanged,
       rejected: scan.rejected,
+      archived,
       hasInRepoWorkflowPolicy: scan.hasInRepoWorkflowPolicy,
     };
   }
