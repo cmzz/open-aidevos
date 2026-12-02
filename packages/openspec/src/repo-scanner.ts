@@ -143,6 +143,17 @@ function extractCommandsFromTasks(tasksMarkdown: string): string[] {
   return [...new Set(commands)];
 }
 
+function extractCommandsFromMarkdown(markdown: string): string[] {
+  const tokens = [...normalizeText(markdown).matchAll(/`([^`]+)`/g)].map((m) => m[1]!.trim());
+  return [
+    ...new Set(
+      tokens.filter((token) =>
+        /^(?:pnpm|npm|yarn|vitest|jest|pytest|go test|cargo test|mvn test|gradle test)\b/.test(token),
+      ),
+    ),
+  ];
+}
+
 export function computeBundleShaOverFiles(
   changeKey: string,
   files: readonly ScannedSpecFile[],
@@ -249,9 +260,13 @@ export function scanOpenSpecChangesFromDir(repoRoot: string): RepoSpecScanResult
     const scenarioCriteria = extractScenarioCriteria(files);
     const acceptanceCriteria = [...new Set([...proposalCriteria, ...scenarioCriteria])];
 
-    const proposalCommands = extractBacktickTokens(
-      extractMarkdownSection(proposal.content, /^verification commands$/i),
+    const proposalVerificationSection = extractMarkdownSection(
+      proposal.content,
+      /^verification(?: commands)?$/i,
     );
+    const proposalCommands = proposalVerificationSection.length > 0
+      ? extractCommandsFromMarkdown(proposalVerificationSection.join('\n'))
+      : extractCommandsFromMarkdown(proposal.content);
     const taskCommands = tasks ? extractCommandsFromTasks(tasks.content) : [];
     const verificationCommands = [...new Set([...proposalCommands, ...taskCommands])];
 
