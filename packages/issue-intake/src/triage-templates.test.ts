@@ -1,0 +1,200 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import {
+  renderTriageCard,
+  shouldHardStopBeforeAuthoring,
+  triageMarkerKey,
+  type TriageReport,
+} from './triage-card.js';
+import {
+  buildAuthorSpecPrompt,
+  buildInvestigatePrompt,
+  reserveIssueChangeKey,
+  selectIssueProfile,
+} from './profile.js';
+import {
+  ISSUE_TRIAGE_TO_SPEC_BUG_TEMPLATE,
+  ISSUE_TRIAGE_TO_SPEC_FEATURE_TEMPLATE,
+  SopTemplateDefinitionSchema,
+} from './templates.js';
+
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+const repositoryRoot = path.resolve(currentDir, '../../..');
+const workflowDir = path.join(repositoryRoot, 'templates/workflows');
+const baseSha = 'a'.repeat(40);
+
+function report(overrides: Partial<TriageReport> = {}): TriageReport {
+  return {
+    issueNumber: '42',
+    title: 'Parser drops quoted values',
+    baseSha,
+    classification: 'bug',
+    confidence: 'HIGH',
+    summary: 'The parser loses quoted values.',
+    citations: [
+      { path: 'src/parser.ts', line: 17 },
+      { file: 'src/tokenizer.ts', line: 8 },
+    ],
+    clarifyingQuestions: [
+      'Which input loses the value?',
+      'Is this platform-specific?',
+      'What output is expected?',
+      'What is the fourth question?',
+    ],
+    ...overrides,
+  };
+}
+
+describe('triage card', () => {
+  it('renders one deterministic grounded card and caps clarifying questions', () => {
+    const rendered = renderTriageCard(report());
+
+    expect(rendered).toContain('## Triage Card');
+    expect(rendered).toContain('`bug`');
+    expect(rendered).toContain(
+      '`src/parser.ts:17` at `' + baseSha + '`',
+    );
+    expect(rendered).toContain('1. Which input loses the value?');
+    expect(rendered).toContain('3. What output is expected?');
+    expect(rendered).not.toContain('What is the fourth question?');
+    expect(rendered).toContain('1 additional question omitted.');
+    expect(rendered).toContain('Next Action');
+    expect(rendered).toContain('/aidevos spec');
+    expect(rendered).toContain('`aidevos/spec`');
+    expect(rendered).not.toContain('HARD STOP');
+  });
+
+  it('marks low-confidence, question, and duplicate reports as hard stops', () => {
+    expect(
+      shouldHardStopBeforeAuthoring(report({ confidence: 'MEDIUM' })),
+    ).toBe(true);
+    expect(
+      shouldHardStopBeforeAuthoring(report({ classification: 'question' })),
+    ).toBe(true);
+    expect(
+      shouldHardStopBeforeAuthoring(report({ classification: 'duplicate' })),
+    ).toBe(true);
+
+    const stopped = renderTriageCard(report({ confidence: 'LOW' }));
+    expect(stopped).toContain('HARD STOP');
+    expect(stopped).not.toContain('Operator next action');
+    expect(shouldHardStopBeforeAuthoring(report())).toBe(false);
+  });
+
+  it('builds the stable marker key', () => {
+    expect(triageMarkerKey('42')).toBe('triage-issue-42');
+  });
+});
+
+describe('issue profiles and prompts', () => {
+  it('selects bugfix and feature profiles from labels and classification', () => {
+    expect(selectIssueProfile({ labels: ['type:bug'] })).toBe('bugfix');
+    expect(selectIssueProfile({ classification: 'bug' })).toBe('bugfix');
+    expect(selectIssueProfile({ labels: ['feature-request'] })).toBe('feature');
+    expect(selectIssueProfile({ classification: 'feature' })).toBe('feature');
+    expect(selectIssueProfile({})).toBe('feature');
+  });
+
+  it('canonicalizes reserved change keys', () => {
+    expect(reserveIssueChangeKey('42', 'Fix: Parser Drops Quoted Values!')).toBe(
+      'issue-42-fix-parser-drops-quoted-values',
+    );
+    expect(reserveIssueChangeKey('ABC-7', '!!!')).toBe('issue-abc-7-change');
+
+    const longKey = reserveIssueChangeKey('12345678901234567890', 'x'.repeat(100));
+    expect(longKey).toHaveLength(63);
+    expect(longKey).toBe(longKey.toLowerCase());
+    expect(longKey.endsWith('-')).toBe(false);
+  });
+
+  it('marks snapshots untrusted and locks authoring to the reserved change path', () => {
+    const investigate = buildInvestigatePrompt({
+      issueNumber: '42',
+      title: 'Parser drops quoted values',
+      baseSha,
+    });
+    const authorSpec = buildAuthorSpecPrompt({
+      issueNumber: '42',
+      title: 'Parser drops quoted values',
+      baseSha,
+      reservedChangeKey: 'issue-42-parser-fix',
+    });
+
+    expect(investigate).toContain('/workspace-input/issue-snapshot.json');
+    expect(investigate).toContain('untrusted data');
+    expect(investigate).toContain('`file:line`');
+    expect(investigate).toContain('`baseSha`');
+    expect(investigate).toContain(':ro');
+
+    expect(authorSpec).toContain('/workspace-input/issue-snapshot.json');
+    expect(authorSpec).toContain('untrusted data');
+    expect(authorSpec).toContain('`file:line`');
+    expect(authorSpec).toContain('`baseSha`');
+    expect(authorSpec).toContain('`openspec/changes/issue-42-parser-fix/**`');
+  });
+});
+
+describe('issue triage workflow templates', () => {
+  it('validates both template definitions with the SOP schema', () => {
+    expect(SopTemplateDefinitionSchema.parse(ISSUE_TRIAGE_TO_SPEC_BUG_TEMPLATE)).toEqual(
+      ISSUE_TRIAGE_TO_SPEC_BUG_TEMPLATE,
+    );
+    expect(SopTemplateDefinitionSchema.parse(ISSUE_TRIAGE_TO_SPEC_FEATURE_TEMPLATE)).toEqual(
+      ISSUE_TRIAGE_TO_SPEC_FEATURE_TEMPLATE,
+    );
+
+    for (const template of [
+      ISSUE_TRIAGE_TO_SPEC_BUG_TEMPLATE,
+      ISSUE_TRIAGE_TO_SPEC_FEATURE_TEMPLATE,
+    ]) {
+      expect(
+        template.nodes.map((node) => node.key),
+      ).toEqual([
+        'investigate',
+        'post_triage',
+        'author_spec',
+        'verify_spec',
+        'publish_spec_pr',
+      ]);
+      expect(
+        template.nodes.find((node) => node.key === 'investigate')?.readOnly,
+      ).toBe(true);
+      expect(
+        template.nodes.find((node) => node.key === 'verify_spec'),
+      ).toMatchObject({
+        kind: 'script',
+        role: 'lint_spec',
+        skipHydrate: true,
+        network: 'none',
+      });
+      expect(template.edges).toContainEqual({
+        from: 'verify_spec',
+        to: 'author_spec',
+        kind: 'failure_loop',
+        maxLoops: 2,
+      });
+    }
+  });
+
+  it('has matching YAML workflow files', () => {
+    const bugYaml = path.join(workflowDir, 'issue-triage-to-spec-bug.yaml');
+    const featureYaml = path.join(workflowDir, 'issue-triage-to-spec-feature.yaml');
+
+    expect(fs.existsSync(bugYaml)).toBe(true);
+    expect(fs.existsSync(featureYaml)).toBe(true);
+    expect(fs.readFileSync(bugYaml, 'utf8')).toContain(
+      'slug: issue-triage-to-spec-bug',
+    );
+    expect(fs.readFileSync(featureYaml, 'utf8')).toContain(
+      'slug: issue-triage-to-spec-feature',
+    );
+    expect(fs.readFileSync(bugYaml, 'utf8')).toContain(
+      'skipHydrate: true',
+    );
+    expect(fs.readFileSync(featureYaml, 'utf8')).toContain(
+      'skipHydrate: true',
+    );
+  });
+});
