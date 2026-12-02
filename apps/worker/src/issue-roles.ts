@@ -213,6 +213,81 @@ function validateTriageReport(value: unknown): TriageReport {
   return value as TriageReport;
 }
 
+type JsonParseResult =
+  | { ok: true; value: unknown }
+  | { ok: false };
+
+function parseJsonCandidate(candidate: string): JsonParseResult {
+  try {
+    return { ok: true, value: JSON.parse(candidate) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function extractFencedJsonBlocks(output: string): string[] {
+  const blocks: string[] = [];
+  const fencedBlockPattern = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = fencedBlockPattern.exec(output)) !== null) {
+    const block = match[1];
+    if (block !== undefined) {
+      blocks.push(block.trim());
+    }
+  }
+
+  return blocks.reverse();
+}
+
+function extractBalancedJsonObjects(output: string): string[] {
+  const objectStarts: number[] = [];
+  const objects: string[] = [];
+  let insideString = false;
+  let escaped = false;
+
+  for (let index = 0; index < output.length; index += 1) {
+    const character = output.charAt(index);
+
+    if (insideString) {
+      if (escaped) {
+        escaped = false;
+      } else if (character === '\\') {
+        escaped = true;
+      } else if (character === '"') {
+        insideString = false;
+      }
+      continue;
+    }
+
+    if (character === '"') {
+      insideString = true;
+    } else if (character === '{') {
+      objectStarts.push(index);
+    } else if (character === '}') {
+      const start = objectStarts.pop();
+      if (start !== undefined) {
+        objects.push(output.slice(start, index + 1));
+      }
+    }
+  }
+
+  return objects.reverse();
+}
+
+function validateTriageReportCandidate(
+  value: unknown,
+  expectedBaseSha?: string,
+): TriageReport {
+  const report = validateTriageReport(value);
+  if (expectedBaseSha !== undefined && report.baseSha !== expectedBaseSha) {
+    throw new Error(
+      `Malformed TriageReport output: baseSha ${report.baseSha} does not match ${expectedBaseSha}`,
+    );
+  }
+  return report;
+}
+
 export function parseTriageReportOutput(
   output: string,
   expectedBaseSha?: string,
@@ -222,22 +297,30 @@ export function parseTriageReportOutput(
     throw new Error('Malformed TriageReport output: output is empty');
   }
 
-  const fenced = trimmed.match(/^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i);
-  const jsonText = fenced?.[1] ?? trimmed;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(jsonText);
-  } catch {
-    throw new Error('Malformed TriageReport output: output is not valid JSON');
+  const candidateTexts = Array.from(
+    new Set([
+      trimmed,
+      ...extractFencedJsonBlocks(trimmed),
+      ...extractBalancedJsonObjects(trimmed),
+    ]),
+  ).filter((candidate) => candidate.length > 0);
+  let firstValidationError: unknown;
+
+  for (const candidateText of candidateTexts) {
+    const parsedCandidate = parseJsonCandidate(candidateText);
+    if (!parsedCandidate.ok) continue;
+
+    try {
+      return validateTriageReportCandidate(parsedCandidate.value, expectedBaseSha);
+    } catch (error) {
+      firstValidationError ??= error;
+    }
   }
 
-  const report = validateTriageReport(parsed);
-  if (expectedBaseSha !== undefined && report.baseSha !== expectedBaseSha) {
-    throw new Error(
-      `Malformed TriageReport output: baseSha ${report.baseSha} does not match ${expectedBaseSha}`,
-    );
+  if (firstValidationError instanceof Error) {
+    throw firstValidationError;
   }
-  return report;
+  throw new Error('Malformed TriageReport output: output is not valid JSON');
 }
 
 function rewriteSnapshotPath(prompt: string): string {
