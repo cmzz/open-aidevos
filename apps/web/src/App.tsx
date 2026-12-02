@@ -105,6 +105,8 @@ export function App(): React.ReactElement {
   const [specs, setSpecs] = useState<SpecRevision[]>([]);
   const [templates, setTemplates] = useState<WorkflowTemplate[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<string>('standard-feature');
+  const [selectedBackend, setSelectedBackend] = useState<string>('');
+  const [selectedModel, setSelectedModel] = useState<string>('');
   const [selectedSpecIds, setSelectedSpecIds] = useState<string[]>([]);
   const [overlapPreview, setOverlapPreview] = useState<OverlapPreview | null>(null);
   const [runs, setRuns] = useState<RunSummary[]>([]);
@@ -304,6 +306,8 @@ export function App(): React.ReactElement {
         specIds: selectedSpecIds,
         templateSlug: selectedTemplate,
         enforceWaveBarrier: true,
+        agentBackend: selectedBackend || undefined,
+        agentModel: selectedModel.trim() || undefined,
       }),
     });
     const data = await res.json();
@@ -685,7 +689,7 @@ export function App(): React.ReactElement {
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
               <h2 style={{ margin: 0, fontSize: 16 }}>Batch Wave Dispatch (Enforced Overlap Barrier)</h2>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <button
                   className="btn"
                   onClick={() =>
@@ -705,6 +709,26 @@ export function App(): React.ReactElement {
                     </option>
                   ))}
                 </select>
+                <select
+                  className="input"
+                  aria-label="Agent Backend Override"
+                  value={selectedBackend}
+                  onChange={(e) => setSelectedBackend(e.target.value)}
+                >
+                  <option value="">Backend: Template Default</option>
+                  <option value="codex">Backend: codex</option>
+                  <option value="claude-code">Backend: claude-code</option>
+                  <option value="opencode">Backend: opencode</option>
+                  <option value="internal-cli">Backend: internal-cli</option>
+                  <option value="demo">Backend: demo</option>
+                </select>
+                <input
+                  className="input"
+                  style={{ width: 210 }}
+                  placeholder="Model (e.g. auto/gpt-6.1-sol, 1zheai/mimo-v2.6-pro)"
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                />
                 <button
                   className="btn btn-primary"
                   disabled={selectedSpecIds.length === 0}

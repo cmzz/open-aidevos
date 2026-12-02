@@ -270,6 +270,10 @@ export class ControlPlaneOrchestrator {
       targetPaths?: string[];
       verificationCommands?: string[];
     };
+    agentOverride?: {
+      backend?: string;
+      model?: string;
+    };
   }): Promise<{ created: boolean; run: OrchestratorRunView }> {
     const waveMeta =
       input.waveMeta ??
@@ -288,14 +292,16 @@ export class ControlPlaneOrchestrator {
         targetRef: input.targetRef,
         baseSha: input.baseSha,
       });
-      if (res.created && input.specMeta) {
+      if (res.created && (input.specMeta || input.agentOverride)) {
         const memDetail = this.mem.getRun(input.orgId, res.run.id);
         if (memDetail) {
           for (const t of memDetail.tasks) {
             if (t.kind === 'agent') {
-              if (input.specMeta.title) t.input.specTitle = input.specMeta.title;
-              if (input.specMeta.targetPaths?.length) t.input.targetPaths = input.specMeta.targetPaths;
-            } else if (t.kind === 'script' && input.specMeta.verificationCommands?.length) {
+              if (input.specMeta?.title) t.input.specTitle = input.specMeta.title;
+              if (input.specMeta?.targetPaths?.length) t.input.targetPaths = input.specMeta.targetPaths;
+              if (input.agentOverride?.backend && !t.input.readOnly) t.input.backend = input.agentOverride.backend;
+              if (input.agentOverride?.model && !t.input.readOnly) t.input.model = input.agentOverride.model;
+            } else if (t.kind === 'script' && input.specMeta?.verificationCommands?.length) {
               t.input.commands = input.specMeta.verificationCommands;
             }
           }
@@ -352,9 +358,15 @@ export class ControlPlaneOrchestrator {
           ? 'ready'
           : 'waiting';
       const enrichedInput: Record<string, unknown> = { ...(node as unknown as Record<string, unknown>) };
-      if (node.kind === 'agent' && input.specMeta) {
-        if (input.specMeta.title) enrichedInput.specTitle = input.specMeta.title;
-        if (input.specMeta.targetPaths?.length) enrichedInput.targetPaths = input.specMeta.targetPaths;
+      if (node.kind === 'agent') {
+        if (input.specMeta?.title) enrichedInput.specTitle = input.specMeta.title;
+        if (input.specMeta?.targetPaths?.length) enrichedInput.targetPaths = input.specMeta.targetPaths;
+        if (input.agentOverride?.backend && !node.readOnly) {
+          enrichedInput.backend = input.agentOverride.backend;
+        }
+        if (input.agentOverride?.model && !node.readOnly) {
+          enrichedInput.model = input.agentOverride.model;
+        }
       }
       if (node.kind === 'script') {
         if (input.specMeta?.verificationCommands?.length) {

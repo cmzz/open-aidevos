@@ -47,12 +47,17 @@ services:
       - ./deploy/compose:/app/deploy/compose:ro
     environment:
       DEMO_GATEWAY_PORT: "4199"
-      # Optional: provide real upstream LLM keys ONLY to this isolated gateway container.
+      # Optional: provide real upstream LLM keys or host router URL ONLY to this isolated gateway container.
       # Task sandboxes NEVER see these keys; they send requests through aidevos_gateway_only.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_UPSTREAM_URL: ${OPENAI_UPSTREAM_URL:-https://api.openai.com}
+      OPENAI_PROXY_ALLOW_KEYLESS: ${OPENAI_PROXY_ALLOW_KEYLESS:-false}
+      OPENAI_MODEL_OVERRIDE: ${OPENAI_MODEL_OVERRIDE:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ANTHROPIC_UPSTREAM_URL: ${ANTHROPIC_UPSTREAM_URL:-https://api.anthropic.com}
+      ANTHROPIC_PROXY_ALLOW_KEYLESS: ${ANTHROPIC_PROXY_ALLOW_KEYLESS:-false}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - internal
       - gateway_only
@@ -113,6 +118,8 @@ services:
       GHE_TOKEN: ${GHE_TOKEN:-}
       GITLAB_TOKEN: ${GITLAB_TOKEN:-}
       GITEA_TOKEN: ${GITEA_TOKEN:-}
+      DEFAULT_AGENT_BACKEND: ${DEFAULT_AGENT_BACKEND:-}
+      DEFAULT_AGENT_MODEL: ${DEFAULT_AGENT_MODEL:-}
     networks:
       - internal
 
@@ -137,8 +144,12 @@ services:
       WORKER_CONCURRENCY: "2"
       SANDBOX_IMAGE: ${SANDBOX_IMAGE:-node:22-alpine}
       ENABLE_CONTAINER_HYDRATE: ${ENABLE_CONTAINER_HYDRATE:-false}
-      CODEX_MODEL: ${CODEX_MODEL:-gpt-5-codex}
+      CODEX_MODEL: ${CODEX_MODEL:-auto/gpt-6.1-sol}
+      CODEX_WIRE_API: ${CODEX_WIRE_API:-responses}
       CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-4-5}
+      OPENCODE_MODEL: ${OPENCODE_MODEL:-auto/gpt-6.1-sol}
+      DEFAULT_AGENT_MODEL: ${DEFAULT_AGENT_MODEL:-}
+      INTERNAL_CLI_CMD: ${INTERNAL_CLI_CMD:-}
       SANDBOX_GATEWAY_NETWORK: aidevos_gateway_only
       SANDBOX_SHARED_VOLUME: aidevos_sandbox_workspaces
       SANDBOX_WORKSPACE_ROOT: /var/lib/aidevos/workspaces

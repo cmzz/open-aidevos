@@ -4,8 +4,33 @@ import { Readable } from 'node:stream';
 const port = Number(process.env.DEMO_GATEWAY_PORT ?? 4199);
 const OPENAI_UPSTREAM = (process.env.OPENAI_UPSTREAM_URL ?? 'https://api.openai.com').replace(/\/+$/, '');
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY ?? '';
+const OPENAI_PROXY_ALLOW_KEYLESS = process.env.OPENAI_PROXY_ALLOW_KEYLESS === 'true';
+const OPENAI_MODEL_OVERRIDE = process.env.OPENAI_MODEL_OVERRIDE ?? '';
 const ANTHROPIC_UPSTREAM = (process.env.ANTHROPIC_UPSTREAM_URL ?? 'https://api.anthropic.com').replace(/\/+$/, '');
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY ?? '';
+const ANTHROPIC_PROXY_ALLOW_KEYLESS = process.env.ANTHROPIC_PROXY_ALLOW_KEYLESS === 'true';
+
+function joinUpstreamUrl(base, urlPath) {
+  // Avoid duplicating /v1 when upstream base already includes /v1 (e.g. MiMo, GLM, local routers)
+  if (base.endsWith('/v1') && urlPath.startsWith('/v1/')) {
+    return `${base}${urlPath.slice(3)}`;
+  }
+  return `${base}${urlPath}`;
+}
+
+function maybeRewriteModel(rawBody) {
+  if (!OPENAI_MODEL_OVERRIDE || !rawBody || rawBody.length === 0) return rawBody;
+  try {
+    const parsed = JSON.parse(rawBody.toString('utf8'));
+    if (parsed && typeof parsed === 'object' && 'model' in parsed) {
+      parsed.model = OPENAI_MODEL_OVERRIDE;
+      return Buffer.from(JSON.stringify(parsed), 'utf8');
+    }
+  } catch {
+    // non-JSON body; forward unmodified
+  }
+  return rawBody;
+}
 
 function collectBody(req) {
   return new Promise((resolve, reject) => {
@@ -16,10 +41,11 @@ function collectBody(req) {
   });
 }
 
-async function proxyUpstream(req, res, targetBase, authHeaders) {
+async function proxyUpstream(req, res, targetBase, authHeaders, rewriteModel = false) {
   const urlPath = req.url ?? '/';
-  const targetUrl = `${targetBase}${urlPath}`;
-  const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await collectBody(req);
+  const targetUrl = joinUpstreamUrl(targetBase, urlPath);
+  const collected = req.method === 'GET' || req.method === 'HEAD' ? undefined : await collectBody(req);
+  const body = rewriteModel && collected ? maybeRewriteModel(collected) : collected;
 
   const forwardHeaders = {};
   for (const [k, v] of Object.entries(req.headers)) {
@@ -71,16 +97,19 @@ async function proxyUpstream(req, res, targetBase, authHeaders) {
 
 const server = http.createServer(async (req, res) => {
   const url = req.url ?? '/';
+  const openaiLive = Boolean(OPENAI_API_KEY || OPENAI_PROXY_ALLOW_KEYLESS);
+  const anthropicLive = Boolean(ANTHROPIC_API_KEY || ANTHROPIC_PROXY_ALLOW_KEYLESS);
+
   if (url === '/healthz') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(
       JSON.stringify({
         status: 'ok',
         service: 'aidevos-open-llm-gateway',
-        mode: OPENAI_API_KEY || ANTHROPIC_API_KEY ? 'live-proxy' : 'offline-demo',
+        mode: openaiLive || anthropicLive ? 'live-proxy' : 'offline-demo',
         providers: {
-          openai: Boolean(OPENAI_API_KEY),
-          anthropic: Boolean(ANTHROPIC_API_KEY),
+          openai: openaiLive,
+          anthropic: anthropicLive,
         },
       }),
     );
@@ -88,19 +117,18 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Real Anthropic proxy (zero-secret: real x-api-key stays ONLY inside this gateway container)
-  if (ANTHROPIC_API_KEY && url.startsWith('/v1/messages')) {
-    await proxyUpstream(req, res, ANTHROPIC_UPSTREAM, {
-      'x-api-key': ANTHROPIC_API_KEY,
-      'anthropic-version': req.headers['anthropic-version'] ?? '2023-06-01',
-    });
+  if (anthropicLive && url.startsWith('/v1/messages')) {
+    const headers = { 'anthropic-version': req.headers['anthropic-version'] ?? '2023-06-01' };
+    if (ANTHROPIC_API_KEY) headers['x-api-key'] = ANTHROPIC_API_KEY;
+    await proxyUpstream(req, res, ANTHROPIC_UPSTREAM, headers);
     return;
   }
 
   // Real OpenAI / OpenAI-compatible proxy (supports /v1/responses, /v1/chat/completions, /v1/models)
-  if (OPENAI_API_KEY && url.startsWith('/v1/')) {
-    await proxyUpstream(req, res, OPENAI_UPSTREAM, {
-      authorization: `Bearer ${OPENAI_API_KEY}`,
-    });
+  if (openaiLive && url.startsWith('/v1/')) {
+    const headers = {};
+    if (OPENAI_API_KEY) headers.authorization = `Bearer ${OPENAI_API_KEY}`;
+    await proxyUpstream(req, res, OPENAI_UPSTREAM, headers, true);
     return;
   }
 

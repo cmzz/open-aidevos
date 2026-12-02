@@ -65,6 +65,7 @@ export interface ClaimedPayload {
     leaseEpoch: number;
     input: {
       backend?: CoderBackendName;
+      model?: string;
       modelRoute?: string;
       readOnly?: boolean;
       commands?: string[];
@@ -440,9 +441,12 @@ export async function runWorkerOnce(options: {
         // Phase 2: Execute Coding CLI inside isolated gateway-only container (zero DB/Docker/Forge secrets)
         const backend: CoderBackendName = task.input.backend ?? 'demo';
         const resolvedModel =
-          backend === 'claude-code'
+          task.input.model?.trim() ||
+          (backend === 'claude-code'
             ? process.env.CLAUDE_MODEL ?? 'claude-sonnet-4-5'
-            : process.env.CODEX_MODEL ?? 'gpt-5-codex';
+            : backend === 'opencode'
+              ? process.env.OPENCODE_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol'
+              : process.env.CODEX_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol');
         const gatewayEndpoint =
           config.llmGatewayEndpoint && backend === 'claude-code'
             ? config.llmGatewayEndpoint.replace(/\/v1\/?$/, '')
@@ -464,20 +468,25 @@ export async function runWorkerOnce(options: {
         const sentinelEnv: Record<string, string> =
           backend === 'claude-code'
             ? { ANTHROPIC_API_KEY: GATEWAY_MANAGED_API_KEY_SENTINEL }
-            : backend === 'codex' || backend === 'opencode'
+            : backend === 'codex' || backend === 'opencode' || backend === 'internal-cli'
               ? { OPENAI_API_KEY: GATEWAY_MANAGED_API_KEY_SENTINEL }
               : {};
 
         const cliBackend =
-          backend === 'claude-code' || backend === 'codex' || backend === 'opencode'
+          backend === 'claude-code' || backend === 'codex' || backend === 'opencode' || backend === 'internal-cli'
             ? backend
             : 'codex';
+        const wireApi = process.env.CODEX_WIRE_API === 'chat' ? 'chat' : 'responses';
         const cliPlan = buildFreshContextCliPlan({
           backend: cliBackend,
           prompt: missionPrompt,
           model: resolvedModel,
           readOnly: false,
           baseEnv: { ...gatewayEnv, ...sentinelEnv },
+          gatewayUrl: gatewayEndpoint,
+          wireApi,
+          containerized: true,
+          customCommandTemplate: process.env.INTERNAL_CLI_CMD,
         });
 
         const sandboxCmd =
