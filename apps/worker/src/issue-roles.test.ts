@@ -9,6 +9,7 @@ import type {
   SandboxResult,
 } from '@aidevos-open/contracts';
 import { extractCanonicalGitDiff } from '@aidevos-open/evidence';
+import { buildInvestigatePrompt } from '@aidevos-open/issue-intake';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildAuthorSpecMissionPrompt,
@@ -315,6 +316,19 @@ describe('parseTriageReportOutput', () => {
     ].join('\n');
 
     expect(parseTriageReportOutput(stdout, 'abc123')).toEqual(report);
+  });
+
+  it('fails closed when echoed investigate prompt has no final report', () => {
+    const prompt = buildInvestigatePrompt({
+      issueNumber: '42',
+      title: 'Parser drops quoted values',
+      baseSha: 'abc123',
+    });
+    const stdout = `${prompt}\nNo final TriageReport was produced.`;
+
+    expect(() => parseTriageReportOutput(stdout, 'abc123')).toThrow(
+      /baseSha <40-hex-base-sha> does not match abc123/,
+    );
   });
 
   it('extracts an unfenced balanced JSON object while ignoring braces in strings', () => {
