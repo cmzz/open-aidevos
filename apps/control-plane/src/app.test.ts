@@ -520,6 +520,60 @@ describe('@aidevos-open/control-plane API & repo-native OpenSpec sync', () => {
     }
   });
 
+  it('archives an OpenSpec when its change directory moves under archive on re-sync', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-cp-archive-'));
+    const repoDir = path.join(tmpDir, 'repo');
+    const objectsDir = path.join(tmpDir, 'objects');
+    const changeDir = path.join(repoDir, 'openspec', 'changes', '025-archive-sync');
+    fs.mkdirSync(changeDir, { recursive: true });
+    fs.writeFileSync(path.join(changeDir, 'proposal.md'), '# Archive sync\n\n## Target Paths\n- `src/a.ts`\n');
+    const app = buildControlPlaneApp({ authMode: 'dev', objectStoreRoot: objectsDir });
+    try {
+      const projectRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/projects',
+        payload: {
+          forgeKind: 'github',
+          forgeInstance: 'github.com',
+          forgeRepoId: 'cmzz/archive',
+          localRepoPath: repoDir,
+        },
+      });
+      expect(projectRes.statusCode).toBe(201);
+      const project = projectRes.json();
+      const first = await app.inject({
+        method: 'POST',
+        url: `/api/v1/projects/${project.id}/sync-specs`,
+        payload: { sourceSha: 'a'.repeat(40) },
+      });
+      expect(first.statusCode).toBe(200);
+      expect(first.json().created[0].changeKey).toBe('025-archive-sync');
+      fs.mkdirSync(path.join(repoDir, 'openspec', 'changes', 'archive'), { recursive: true });
+      fs.renameSync(changeDir, path.join(repoDir, 'openspec', 'changes', 'archive', '025-archive-sync'));
+      const second = await app.inject({
+        method: 'POST',
+        url: `/api/v1/projects/${project.id}/sync-specs`,
+        payload: { sourceSha: 'b'.repeat(40) },
+      });
+      expect(second.statusCode).toBe(200);
+      expect(second.json().archived).toContain('025-archive-sync');
+      const specs = await app.inject({
+        method: 'GET',
+        url: `/api/v1/projects/${project.id}/specs`,
+      });
+      expect(specs.statusCode).toBe(200);
+      expect(specs.json().specs).toHaveLength(1);
+      expect(specs.json().specs[0]).toMatchObject({
+        id: first.json().created[0].id,
+        changeKey: '025-archive-sync',
+        state: 'archived',
+      });
+    } finally {
+      await app.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('overrides verifier commands from OpenSpec and feeds g1 failure logs back to g2 rework claim', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-rework-fb-'));
     const changeDir = path.join(tmpDir, 'openspec', 'changes', '019-polyglot-rework');

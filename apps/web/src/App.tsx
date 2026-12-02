@@ -223,9 +223,16 @@ export function App(): React.ReactElement {
       es.addEventListener('batch_dispatched', () => void refreshAll());
       es.addEventListener('task_log', (event) => {
         try {
-          const entry = JSON.parse((event as MessageEvent<string>).data) as LiveLogEntry;
+          const parsed = JSON.parse((event as MessageEvent<string>).data);
+          const entry = (parsed?.payload ?? parsed) as LiveLogEntry;
           if (entry.runId === activeRunId) {
-            setLiveLogs((current) => [...current, entry].slice(-200));
+            setLiveLogs((current) => {
+              if (current.some((item) =>
+                item.runId === entry.runId && item.stage === entry.stage &&
+                item.timestamp === entry.timestamp && item.chunk === entry.chunk
+              )) return current;
+              return [...current, entry].slice(-200);
+            });
           }
         } catch {
           // Ignore malformed events.

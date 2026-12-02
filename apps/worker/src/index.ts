@@ -832,9 +832,17 @@ export async function startWorker(): Promise<void> {
   setInterval(() => {
     if (inFlight >= config.concurrency) return;
     inFlight += 1;
-    void runWorkerOnce({ config, sandboxProvider: provider }).finally(() => {
-      inFlight = Math.max(0, inFlight - 1);
-    });
+    void runWorkerOnce({ config, sandboxProvider: provider })
+      .catch(async (err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `[worker:${config.workerId}] poll failed; retrying in ${config.pollIntervalMs}ms: ${message}`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, config.pollIntervalMs));
+      })
+      .finally(() => {
+        inFlight = Math.max(0, inFlight - 1);
+      });
   }, config.pollIntervalMs);
 }
 
