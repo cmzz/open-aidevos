@@ -13,6 +13,7 @@ nodes:
     kind: script
     network: none
     commands:
+      - pnpm build
       - pnpm typecheck
       - pnpm test
     timeoutSeconds: 300
@@ -22,7 +23,7 @@ nodes:
     modelRoute: review-independent
     network: gateway-only
     readOnly: true
-    timeoutSeconds: 300
+    timeoutSeconds: 600
   - key: review_gate
     kind: human_gate
     approverPolicy: codeowners_or_operator
@@ -43,7 +44,7 @@ edges:
   - from: cross_review
     to: implement
     kind: failure_loop
-    maxLoops: 1
+    maxLoops: 2
   - from: cross_review
     to: review_gate
     kind: success
