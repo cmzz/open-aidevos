@@ -266,6 +266,13 @@ export class PgSpecStore implements SpecStore {
     });
   }
 
+  async archiveSpecChange(orgId: string, projectId: string, changeKey: string): Promise<boolean> {
+    return withOrgTransaction(this.pool, orgId, async (client) => {
+      const result = await client.query("UPDATE specs SET state = 'archived' WHERE org_id = $1 AND project_id = $2 AND change_key = $3 AND state <> 'archived'", [orgId, projectId, changeKey]);
+      return (result.rowCount ?? 0) > 0;
+    });
+  }
+
   async listSpecRevisions(
     orgId: string,
     projectId: string,
