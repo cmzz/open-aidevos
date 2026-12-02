@@ -16,10 +16,11 @@ open http://127.0.0.1:4100
 
 Walkthrough:
 1. Open **Spec Intake** and inspect the pre-seeded `first-change` OpenSpec + pre-flight linter status.
-2. Switch to **Batch Dispatch**, pick `standard-feature`, and launch the run.
+2. Switch to **Batch Dispatch**, pick **`compose-demo`** (the zero-API-key local Gitea loop), and launch the run.
 3. Monitor execution in **Fleet Control Tower**.
 4. Open **PR Evidence Cockpit**, inspect the canonical unified diff, offline test exit code, and `Verified Commit SHA`, then click **Approve & Publish PR**.
 5. Open the created PR in local Gitea (`http://127.0.0.1:3000`) and verify the remote `head_sha` matches the attested SHA.
+If host ports conflict, override them before starting Compose: `POSTGRES_HOST_PORT`, `GITEA_HOST_PORT`, and `CONTROL_PLANE_HOST_PORT` (for example, `POSTGRES_HOST_PORT=15432 GITEA_HOST_PORT=13000 CONTROL_PLANE_HOST_PORT=14100 docker compose up -d`).
 
 ## Option B: Local Monorepo Development
 
@@ -37,3 +38,9 @@ pnpm dev:control-plane   # http://127.0.0.1:4100
 pnpm dev:web             # http://127.0.0.1:5173
 pnpm dev:worker
 ```
+
+## Connect a real repository and coding CLI
+
+For a real GitHub or GitLab repository, configure its Forge connection in the trusted control-plane/worker integration, then dispatch its OpenSpec. In **Screen 2: Batch Dispatch**, use the **Backend/Model** selector to choose `codex`, `claude-code`, `opencode`, or `internal-cli`.
+
+Configure the zero-secret LLM gateway in the trusted deployment environment with `OPENAI_UPSTREAM_URL`, `OPENAI_API_KEY`, and `ANTHROPIC_API_KEY`. The gateway routes requests upstream while task sandboxes receive gateway access rather than raw upstream LLM API keys.
