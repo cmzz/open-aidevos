@@ -23,6 +23,36 @@ function expectedDeliveryId(
     .digest('hex');
 }
 
+function restIssueComment(id: number, body: string) {
+  return {
+    id,
+    body,
+    user: { login: 'maintainer', id: 101, type: 'User' },
+    html_url: `https://forge.example/issues/comments/${id}`,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-02T00:00:00Z',
+    author_association: 'MEMBER',
+  };
+}
+
+function restReviewPayload() {
+  return {
+    id: 909,
+    number: 9,
+    title: 'Draft: feat: ready',
+    body: 'proof',
+    state: 'open',
+    merged: false,
+    draft: true,
+    user: { login: 'maintainer', id: 101, type: 'User' },
+    head: { sha: 'a'.repeat(40), ref: 'ai-delivery/o/r/g1' },
+    base: { ref: 'main' },
+    html_url: 'https://forge.example/pulls/9',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-02T00:00:00Z',
+  };
+}
+
 describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', () => {
   it('resolves GitHub.com, GitHub Enterprise (/api/v3), and Self-Managed GitLab (/api/v4)', () => {
     expect(
@@ -236,34 +266,54 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
     const githubCases = [
       {
         eventName: 'pull_request_review',
+        expectedType: 'review_submitted',
         payload: {
           action: 'submitted',
+          sender: { login: 'reviewer', id: 11, type: 'User' },
           repository: { full_name: 'core/payments', html_url: 'https://github.com/core/payments' },
           pull_request: {
             number: 42,
             head: { sha: 'a'.repeat(40) },
             base: { ref: 'main' },
           },
+          review: { state: 'approved', user: { login: 'reviewer', type: 'User' } },
         },
       },
       {
         eventName: 'pull_request_review_comment',
+        expectedType: 'review_comment_created',
         payload: {
           action: 'created',
+          sender: { login: 'reviewer', id: 11, type: 'User' },
           repository: { full_name: 'core/payments', html_url: 'https://github.com/core/payments' },
           pull_request: {
             number: 42,
             head: { sha: 'a'.repeat(40) },
             base: { ref: 'main' },
           },
+          comment: { id: 9001, body: 'Please fix this line', user: { login: 'reviewer', type: 'User' } },
         },
       },
       {
         eventName: 'issue_comment',
+        expectedType: 'review_comment_created',
         payload: {
           action: 'created',
+          sender: { login: 'reviewer', id: 11, type: 'User' },
           repository: { full_name: 'core/payments', html_url: 'https://github.com/core/payments' },
           issue: { number: 42, pull_request: {} },
+          comment: { id: 9002, body: 'Review conversation', user: { login: 'reviewer', type: 'User' } },
+        },
+      },
+      {
+        eventName: 'issue_comment',
+        expectedType: 'issue_comment_created',
+        payload: {
+          action: 'created',
+          sender: { login: 'reporter', id: 12, type: 'User' },
+          repository: { full_name: 'core/payments', html_url: 'https://github.com/core/payments' },
+          issue: { number: 43 },
+          comment: { id: 9003, body: 'Issue conversation', user: { login: 'reporter', type: 'User' } },
         },
       },
     ];
@@ -282,41 +332,72 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
         rawBody,
         secret: 'github-secret',
       });
-      expect(event.type).toBe('unknown');
+      expect(event).toMatchObject({
+        type: webhookCase.expectedType,
+        actor: { login: webhookCase.payload.sender.login, actorType: 'human' },
+        payloadSha: crypto.createHash('sha256').update(rawBody).digest('hex'),
+      });
+      if (webhookCase.eventName === 'pull_request_review') {
+        expect(event.reviewState).toBe('approved');
+      }
+      if (webhookCase.payload.comment) {
+        expect(event.commentId).toBe(String(webhookCase.payload.comment.id));
+        expect(event.commentBody).toBe(webhookCase.payload.comment.body);
+      }
     }
 
     const gitea = new GiteaForgeAdapter(async () => 'tok');
     const giteaCases = [
       {
         eventName: 'pull_request_review',
+        expectedType: 'review_submitted',
         payload: {
           action: 'submitted',
+          sender: { login: 'reviewer', id: 21, type: 'User' },
           repository: { full_name: 'demo/app', html_url: 'http://gitea.corp.internal/demo/app' },
           pull_request: {
             number: 7,
             head: { sha: 'a'.repeat(40) },
             base: { ref: 'main' },
           },
+          review: { state: 'changes_requested', user: { login: 'reviewer', type: 'User' } },
         },
       },
       {
         eventName: 'pull_request_review_comment',
+        expectedType: 'review_comment_created',
         payload: {
           action: 'created',
+          sender: { login: 'reviewer', id: 21, type: 'User' },
           repository: { full_name: 'demo/app', html_url: 'http://gitea.corp.internal/demo/app' },
           pull_request: {
             number: 7,
             head: { sha: 'a'.repeat(40) },
             base: { ref: 'main' },
           },
+          comment: { id: 7001, body: 'Please fix this line', user: { login: 'reviewer', type: 'User' } },
         },
       },
       {
         eventName: 'issue_comment',
+        expectedType: 'review_comment_created',
         payload: {
           action: 'created',
+          sender: { login: 'reviewer', id: 21, type: 'User' },
           repository: { full_name: 'demo/app', html_url: 'http://gitea.corp.internal/demo/app' },
           issue: { number: 7, pull_request: {} },
+          comment: { id: 7002, body: 'Review conversation', user: { login: 'reviewer', type: 'User' } },
+        },
+      },
+      {
+        eventName: 'issue_comment',
+        expectedType: 'issue_comment_created',
+        payload: {
+          action: 'created',
+          sender: { login: 'reporter', id: 22, type: 'User' },
+          repository: { full_name: 'demo/app', html_url: 'http://gitea.corp.internal/demo/app' },
+          issue: { number: 8 },
+          comment: { id: 7003, body: 'Issue conversation', user: { login: 'reporter', type: 'User' } },
         },
       },
     ];
@@ -335,7 +416,97 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
         rawBody,
         secret: 'gitea-secret',
       });
-      expect(event.type).toBe('unknown');
+      expect(event).toMatchObject({
+        type: webhookCase.expectedType,
+        actor: { login: webhookCase.payload.sender.login, actorType: 'human' },
+        payloadSha: crypto.createHash('sha256').update(rawBody).digest('hex'),
+      });
+      if (webhookCase.eventName === 'pull_request_review') {
+        expect(event.reviewState).toBe('changes_requested');
+      }
+      if (webhookCase.payload.comment) {
+        expect(event.commentId).toBe(String(webhookCase.payload.comment.id));
+        expect(event.commentBody).toBe(webhookCase.payload.comment.body);
+      }
+    }
+  });
+
+  it('normalizes issue opened and labeled events for GitHub/GHE and Gitea', async () => {
+    const adapters = [
+      {
+        adapter: new GitHubForgeAdapter('ghe', async () => 'tok'),
+        repoId: 'core/payments',
+        htmlUrl: 'https://git.corp.internal/core/payments',
+        sign: (body: string) =>
+          `sha256=${crypto.createHmac('sha256', 'issue-secret').update(body).digest('hex')}`,
+      },
+      {
+        adapter: new GiteaForgeAdapter(async () => 'tok'),
+        repoId: 'demo/app',
+        htmlUrl: 'http://gitea.corp.internal/demo/app',
+        sign: (body: string) =>
+          crypto.createHmac('sha256', 'issue-secret').update(body).digest('hex'),
+      },
+    ];
+
+    for (const adapterCase of adapters) {
+      for (const eventCase of [
+        {
+          action: 'opened',
+          actorLogin: 'build[bot]',
+          expectedType: 'issue_opened',
+          expectedActorType: 'bot',
+        },
+        {
+          action: 'labeled',
+          actorLogin: 'maintainer',
+          expectedType: 'issue_labeled',
+          expectedActorType: 'human',
+        },
+      ]) {
+        const rawBody = JSON.stringify({
+          action: eventCase.action,
+          repository: {
+            full_name: adapterCase.repoId,
+            html_url: adapterCase.htmlUrl,
+          },
+          sender: {
+            login: eventCase.actorLogin,
+            id: 31,
+            type: eventCase.expectedActorType === 'bot' ? 'Bot' : 'User',
+          },
+          issue: { number: 55 },
+          label: eventCase.action === 'labeled' ? { name: 'aidevos/triage' } : undefined,
+        });
+        const isGitHub = adapterCase.adapter instanceof GitHubForgeAdapter;
+        const event = await adapterCase.adapter.verifyAndNormalizeWebhook({
+          headers: isGitHub
+            ? {
+                'x-hub-signature-256': adapterCase.sign(rawBody),
+                'x-github-event': 'issues',
+              }
+            : {
+                'x-gitea-signature': adapterCase.sign(rawBody),
+                'x-gitea-event': 'issues',
+              },
+          rawBody,
+          secret: 'issue-secret',
+        });
+
+        expect(event).toMatchObject({
+          type: eventCase.expectedType,
+          issueNumber: '55',
+          reviewId: undefined,
+          actor: {
+            login: eventCase.actorLogin,
+            actorType: eventCase.expectedActorType,
+          },
+          payloadSha: crypto.createHash('sha256').update(rawBody).digest('hex'),
+        });
+        if (eventCase.action === 'labeled') {
+          expect(event.labelName).toBe('aidevos/triage');
+        }
+      }
     }
   });
 
@@ -477,5 +648,301 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
       'Draft: feat: draft support',
       'Draft: feat: draft support',
     ]);
+  });
+
+  it('creates marker comments once and updates them in place across GitHub/GHE and Gitea', async () => {
+    for (const kind of ['github', 'ghe', 'gitea'] as const) {
+      let storedComment: ReturnType<typeof restIssueComment> | null = null;
+      let postCount = 0;
+      let patchCount = 0;
+      const postedBodies: string[] = [];
+      const patchedBodies: string[] = [];
+      const http: ForgeHttpClient = {
+        async request(request) {
+          if (request.method === 'GET' && request.url.includes('/issues/55/comments')) {
+            return { status: 200, json: storedComment ? [storedComment] : [] };
+          }
+          if (request.method === 'POST' && request.url.endsWith('/issues/55/comments')) {
+            const body = JSON.parse(request.body ?? '{}') as { body?: string };
+            postCount += 1;
+            postedBodies.push(body.body ?? '');
+            storedComment = restIssueComment(10, body.body ?? '');
+            return { status: 201, json: storedComment };
+          }
+          if (request.method === 'PATCH' && request.url.includes('/issues/comments/10')) {
+            const body = JSON.parse(request.body ?? '{}') as { body?: string };
+            patchCount += 1;
+            patchedBodies.push(body.body ?? '');
+            storedComment = restIssueComment(10, body.body ?? '');
+            return { status: 200, json: storedComment };
+          }
+          throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+        },
+      };
+      const adapter =
+        kind === 'gitea'
+          ? new GiteaForgeAdapter(async () => 'tok', http)
+          : new GitHubForgeAdapter(kind, async () => 'tok', http);
+      const repo = {
+        forgeKind: kind,
+        instance: 'forge.example',
+        id: 'acme/api',
+      } as const;
+      const input = {
+        repo,
+        issueNumber: '55',
+        markerKey: 'triage-issue-55',
+        body: 'Triage card',
+      };
+
+      const created = await adapter.upsertIssueComment(input);
+      const updated = await adapter.upsertIssueComment(input);
+
+      expect(created.id).toBe('10');
+      expect(updated.id).toBe('10');
+      expect(postCount).toBe(1);
+      expect(patchCount).toBe(1);
+      expect(postedBodies).toEqual([
+        'Triage card\n\n<!-- aidevos:marker:triage-issue-55 -->',
+      ]);
+      expect(patchedBodies).toEqual([
+        'Triage card\n\n<!-- aidevos:marker:triage-issue-55 -->',
+      ]);
+    }
+  });
+
+  it('normalizes live actor access without trusting caller or login-suffix privilege', async () => {
+    for (const kind of ['github', 'ghe', 'gitea'] as const) {
+      const http: ForgeHttpClient = {
+        async request(request) {
+          if (request.url.includes('/collaborators/maintainer/permission')) {
+            return {
+              status: 200,
+              json: {
+                permission: 'maintain',
+                user: { login: 'maintainer', id: 101, type: 'User' },
+              },
+            };
+          }
+          if (request.url.includes('/collaborators/build%5Bbot%5D/permission')) {
+            return {
+              status: 200,
+              json: {
+                permission: 'read',
+                user: { login: 'build[bot]', id: 202, type: 'Bot' },
+              },
+            };
+          }
+          throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+        },
+      };
+      const adapter =
+        kind === 'gitea'
+          ? new GiteaForgeAdapter(async () => 'tok', http)
+          : new GitHubForgeAdapter(kind, async () => 'tok', http);
+      const repo = {
+        forgeKind: kind,
+        instance: 'forge.example',
+        id: 'acme/api',
+      } as const;
+
+      const human = await adapter.readActorAccess(repo, {
+        login: 'maintainer',
+        actorType: 'unknown',
+      });
+      const bot = await adapter.readActorAccess(repo, {
+        login: 'build[bot]',
+        actorType: 'human',
+      });
+
+      expect(human).toEqual({
+        login: 'maintainer',
+        id: 101,
+        actorType: 'human',
+        permission: 'maintain',
+      });
+      expect(bot).toEqual({
+        login: 'build[bot]',
+        id: 202,
+        actorType: 'bot',
+        permission: 'read',
+      });
+    }
+  });
+
+  it('normalizes issue reads, comments, and exact label replacement for GitHub/GHE and Gitea', async () => {
+    for (const kind of ['github', 'ghe', 'gitea'] as const) {
+      let labelBody: unknown;
+      const http: ForgeHttpClient = {
+        async request(request) {
+          if (request.method === 'GET' && request.url.endsWith('/issues/55')) {
+            return {
+              status: 200,
+              json: {
+                id: 550,
+                number: 55,
+                title: 'Broken verification',
+                body: 'Reproduction details',
+                state: 'open',
+                user: { login: 'reporter', id: 301, type: 'User' },
+                labels: [{ name: 'triage' }, { name: 'bug' }],
+                html_url: 'https://forge.example/issues/55',
+                created_at: '2026-12-01T00:00:00Z',
+                updated_at: '2026-12-02T00:00:00Z',
+                author_association: 'CONTRIBUTOR',
+              },
+            };
+          }
+          if (request.method === 'GET' && request.url.includes('/issues/55/comments')) {
+            return { status: 200, json: [restIssueComment(11, 'Acknowledged')] };
+          }
+          if (request.method === 'GET' && request.url.includes('/labels?')) {
+            return {
+              status: 200,
+              json: [
+                { id: 7, name: 'bug' },
+                { id: 8, name: 'triage' },
+              ],
+            };
+          }
+          if (request.method === 'PUT' && request.url.endsWith('/issues/55/labels')) {
+            labelBody = JSON.parse(request.body ?? '{}');
+            return { status: 200, json: [] };
+          }
+          throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+        },
+      };
+      const adapter =
+        kind === 'gitea'
+          ? new GiteaForgeAdapter(async () => 'tok', http)
+          : new GitHubForgeAdapter(kind, async () => 'tok', http);
+      const repo = {
+        forgeKind: kind,
+        instance: 'forge.example',
+        id: 'acme/api',
+      } as const;
+
+      const issue = await adapter.readIssue(repo, '55');
+      const comments = await adapter.listIssueComments(repo, '55');
+      await adapter.setLabels({ repo, issueNumber: '55', labels: ['triage', 'bug'] });
+
+      expect(issue).toMatchObject({
+        id: '550',
+        number: '55',
+        title: 'Broken verification',
+        state: 'open',
+        author: { login: 'reporter', actorType: 'human' },
+        labels: ['bug', 'triage'],
+        authorAssociation: 'CONTRIBUTOR',
+      });
+      expect(comments).toEqual([
+        {
+          id: '11',
+          body: 'Acknowledged',
+          author: { login: 'maintainer', id: 101, actorType: 'human' },
+          url: 'https://forge.example/issues/comments/11',
+          createdAt: '2026-12-01T00:00:00Z',
+          updatedAt: '2026-12-02T00:00:00Z',
+          authorAssociation: 'MEMBER',
+        },
+      ]);
+      expect(labelBody).toEqual(
+        kind === 'gitea'
+          ? { labels: [8, 7] }
+          : { labels: ['triage', 'bug'] },
+      );
+    }
+  });
+
+  it('reads review threads and enforces exact head SHA for close and ready transitions', async () => {
+    for (const kind of ['github', 'ghe', 'gitea'] as const) {
+      const patchBodies: unknown[] = [];
+      const http: ForgeHttpClient = {
+        async request(request) {
+          if (request.method === 'GET' && request.url.endsWith('/pulls/9')) {
+            return { status: 200, json: restReviewPayload() };
+          }
+          if (request.method === 'GET' && request.url.includes('/pulls/9/comments')) {
+            return {
+              status: 200,
+              json: [
+                {
+                  id: 6001,
+                  body: 'This branch needs a test',
+                  user: { login: 'reviewer', id: 401, type: 'User' },
+                  path: 'src/index.ts',
+                  line: 8,
+                  side: 'RIGHT',
+                  html_url: 'https://forge.example/pulls/9#discussion_r6001',
+                  created_at: '2026-12-01T00:00:00Z',
+                  updated_at: '2026-12-02T00:00:00Z',
+                },
+              ],
+            };
+          }
+          if (request.method === 'PATCH' && request.url.endsWith('/pulls/9')) {
+            patchBodies.push(JSON.parse(request.body ?? '{}'));
+            return { status: 200, json: restReviewPayload() };
+          }
+          throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+        },
+      };
+      const adapter =
+        kind === 'gitea'
+          ? new GiteaForgeAdapter(async () => 'tok', http)
+          : new GitHubForgeAdapter(kind, async () => 'tok', http);
+      const repo = {
+        forgeKind: kind,
+        instance: 'forge.example',
+        id: 'acme/api',
+      } as const;
+
+      const review = await adapter.readReview(repo, '9');
+      const threads = await adapter.listReviewThreads(repo, '9');
+      await adapter.closeReview({
+        repo,
+        reviewId: '9',
+        expectedHeadSha: 'a'.repeat(40),
+      });
+      await adapter.markReviewReady({
+        repo,
+        reviewId: '9',
+        expectedHeadSha: 'a'.repeat(40),
+      });
+
+      expect(review).toMatchObject({
+        id: '9',
+        state: 'open',
+        draft: true,
+        author: { login: 'maintainer', actorType: 'human' },
+        headSha: 'a'.repeat(40),
+        sourceRef: 'refs/heads/ai-delivery/o/r/g1',
+        targetRef: 'refs/heads/main',
+      });
+      expect(threads).toEqual([
+        {
+          id: '6001',
+          body: 'This branch needs a test',
+          author: { login: 'reviewer', id: 401, actorType: 'human' },
+          path: 'src/index.ts',
+          line: 8,
+          side: 'RIGHT',
+          url: 'https://forge.example/pulls/9#discussion_r6001',
+          createdAt: '2026-12-01T00:00:00Z',
+          updatedAt: '2026-12-02T00:00:00Z',
+        },
+      ]);
+      expect(patchBodies).toEqual([
+        { state: 'closed' },
+        kind === 'gitea' ? { title: 'feat: ready' } : { draft: false },
+      ]);
+      await expect(
+        adapter.closeReview({
+          repo,
+          reviewId: '9',
+          expectedHeadSha: 'b'.repeat(40),
+        }),
+      ).rejects.toThrow(/head SHA drift/);
+    }
   });
 });

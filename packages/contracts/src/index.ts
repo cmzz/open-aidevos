@@ -174,6 +174,103 @@ export interface ForgeCapabilities {
   supportsExactShaCheck: boolean;
   supportsDraftReviews: boolean;
   reviewTerm: 'PR' | 'MR';
+  supportsIssueAuthorAssociation?: boolean;
+  supportsHeadBoundReviewApproval?: boolean;
+  supportsProtectedLandingProof?: boolean;
+}
+
+export type ForgeActorType = 'human' | 'app' | 'bot' | 'unknown';
+
+export type ForgeActorPermission =
+  | 'admin'
+  | 'maintain'
+  | 'write'
+  | 'triage'
+  | 'read'
+  | 'none'
+  | 'unknown';
+
+export interface ForgeActor {
+  login: string;
+  id?: string | number;
+  actorType: ForgeActorType;
+}
+
+export interface ForgeActorAccess extends ForgeActor {
+  permission: ForgeActorPermission;
+}
+
+export interface ForgeIssue {
+  id?: string;
+  number: string;
+  title: string;
+  body: string;
+  state: 'open' | 'closed';
+  author: ForgeActor;
+  labels: string[];
+  url: string;
+  createdAt: string;
+  updatedAt: string;
+  closedAt?: string;
+  authorAssociation?: string;
+}
+
+export interface ForgeIssueComment {
+  id: string;
+  body: string;
+  author: ForgeActor;
+  url: string;
+  createdAt: string;
+  updatedAt: string;
+  authorAssociation?: string;
+}
+
+export interface ForgeReviewDetail {
+  id: string;
+  title: string;
+  body: string;
+  state: 'open' | 'closed' | 'merged';
+  draft: boolean;
+  author: ForgeActor;
+  headSha: string;
+  sourceRef: string;
+  targetRef: string;
+  url: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ForgeReviewThread {
+  id: string;
+  body: string;
+  author: ForgeActor;
+  path?: string;
+  line?: number;
+  side?: 'LEFT' | 'RIGHT';
+  resolved?: boolean;
+  url?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ForgeIssueReference {
+  repo: RepoRef;
+  issueNumber: string;
+}
+
+export interface UpsertIssueCommentInput extends ForgeIssueReference {
+  markerKey: string;
+  body: string;
+}
+
+export interface SetIssueLabelsInput extends ForgeIssueReference {
+  labels: string[];
+}
+
+export interface ForgeReviewReference {
+  repo: RepoRef;
+  reviewId: string;
+  expectedHeadSha: string;
 }
 
 export interface CredentialHandle {
@@ -232,11 +329,28 @@ export interface ForgeEvent {
   forgeKind: ForgeKind;
   instance: string;
   repoId: string;
-  type: 'review_updated' | 'review_merged' | 'review_closed' | 'push' | 'unknown';
+  type:
+    | 'review_updated'
+    | 'review_merged'
+    | 'review_closed'
+    | 'issue_opened'
+    | 'issue_labeled'
+    | 'issue_comment_created'
+    | 'review_submitted'
+    | 'review_comment_created'
+    | 'push'
+    | 'unknown';
   reviewId?: string;
   headSha?: string;
   targetRef?: string;
   changedPaths?: string[];
+  actor?: ForgeActor;
+  payloadSha?: string;
+  issueNumber?: string;
+  commentId?: string;
+  commentBody?: string;
+  labelName?: string;
+  reviewState?: string;
 }
 
 export interface GitForgeAdapter {
@@ -260,6 +374,15 @@ export interface GitForgeAdapter {
   writeCheck(input: ExactShaCheck): Promise<void>;
   enqueueMerge(input: MergeIntent): Promise<void>;
   verifyAndNormalizeWebhook(raw: RawWebhook): Promise<ForgeEvent>;
+  readIssue?(repo: RepoRef, issueNumber: string): Promise<ForgeIssue>;
+  listIssueComments?(repo: RepoRef, issueNumber: string): Promise<ForgeIssueComment[]>;
+  readActorAccess?(repo: RepoRef, actor: ForgeActor | string): Promise<ForgeActorAccess>;
+  upsertIssueComment?(input: UpsertIssueCommentInput): Promise<ForgeIssueComment>;
+  setLabels?(input: SetIssueLabelsInput): Promise<void>;
+  readReview?(repo: RepoRef, reviewId: string): Promise<ForgeReviewDetail>;
+  listReviewThreads?(repo: RepoRef, reviewId: string): Promise<ForgeReviewThread[]>;
+  closeReview?(input: ForgeReviewReference): Promise<void>;
+  markReviewReady?(input: ForgeReviewReference): Promise<void>;
 }
 
 export type CoderBackendName =

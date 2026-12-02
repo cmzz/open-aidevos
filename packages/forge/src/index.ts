@@ -4,13 +4,24 @@ import type {
   ExactShaCheck,
   ForgeCapabilities,
   ForgeEvent,
+  ForgeActor,
+  ForgeActorAccess,
+  ForgeActorPermission,
+  ForgeActorType,
+  ForgeIssue,
+  ForgeIssueComment,
   ForgeKind,
+  ForgeReviewDetail,
+  ForgeReviewReference,
+  ForgeReviewThread,
   GitForgeAdapter,
   MergeIntent,
   RawWebhook,
   RepoRef,
   ReviewIntent,
   ReviewResult,
+  SetIssueLabelsInput,
+  UpsertIssueCommentInput,
 } from '@aidevos-open/contracts';
 import { pushCandidateBundleExact } from './git-push.js';
 
@@ -85,6 +96,343 @@ function prefixDraftTitle(title: string, draft: boolean | undefined): string {
   return draft === true && !title.startsWith('Draft: ') ? `Draft: ${title}` : title;
 }
 
+interface WebhookUser {
+  login?: string;
+  id?: number | string;
+  type?: string;
+}
+
+interface WebhookActorPayload {
+  action?: string;
+  ref?: string;
+  after?: string;
+  commits?: Array<{ added?: string[]; modified?: string[]; removed?: string[] }>;
+  repository?: { full_name?: string; html_url?: string };
+  sender?: WebhookUser;
+  issue?: {
+    number?: number | string;
+    pull_request?: unknown;
+    user?: WebhookUser;
+  };
+  pull_request?: {
+    number?: number | string;
+    merged?: boolean;
+    draft?: boolean;
+    head?: { sha?: string; ref?: string };
+    base?: { ref?: string };
+    user?: WebhookUser;
+    html_url?: string;
+  };
+  comment?: {
+    id?: number | string;
+    body?: string;
+    user?: WebhookUser;
+  };
+  review?: {
+    state?: string;
+    user?: WebhookUser;
+    commit_id?: string;
+    body?: string;
+  };
+  label?: { name?: string };
+}
+
+interface RestUser {
+  login?: string;
+  id?: number | string;
+  type?: string;
+}
+
+interface RestIssue {
+  id?: number | string;
+  number?: number | string;
+  title?: string;
+  body?: string | null;
+  state?: string;
+  user?: RestUser;
+  labels?: Array<{ name?: string } | string>;
+  html_url?: string;
+  created_at?: string;
+  updated_at?: string;
+  closed_at?: string | null;
+  author_association?: string;
+  pull_request?: unknown;
+}
+
+interface RestIssueComment {
+  id?: number | string;
+  body?: string | null;
+  user?: RestUser;
+  html_url?: string;
+  created_at?: string;
+  updated_at?: string;
+  author_association?: string;
+}
+
+interface RestReview {
+  id?: number | string;
+  number?: number | string;
+  title?: string;
+  body?: string | null;
+  state?: string;
+  merged?: boolean;
+  draft?: boolean;
+  user?: RestUser;
+  head?: { sha?: string; ref?: string };
+  base?: { ref?: string };
+  html_url?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+interface RestReviewThread {
+  id?: number | string;
+  body?: string | null;
+  user?: RestUser;
+  path?: string;
+  line?: number | null;
+  original_line?: number | null;
+  side?: string;
+  html_url?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function normalizeActorType(user: WebhookUser | RestUser | undefined): ForgeActorType {
+  const login = user?.login ?? '';
+  const type = user?.type?.toLowerCase();
+  if (type === 'bot' || login.endsWith('[bot]')) return 'bot';
+  if (type === 'app') return 'app';
+  if (type === 'user' || type === 'human') return 'human';
+  return 'unknown';
+}
+
+function normalizeActor(user: WebhookUser | RestUser | undefined): ForgeActor | undefined {
+  if (!user?.login) return undefined;
+  return {
+    login: user.login,
+    id: user.id,
+    actorType: normalizeActorType(user),
+  };
+}
+
+function requiredActor(user: WebhookUser | RestUser | undefined): ForgeActor {
+  const actor = normalizeActor(user);
+  if (!actor) {
+    throw new Error('Forge response missing actor login (fail-closed)');
+  }
+  return actor;
+}
+
+function normalizeActorFromWebhook(payload: WebhookActorPayload): ForgeActor | undefined {
+  return normalizeActor(
+    payload.sender ??
+      payload.comment?.user ??
+      payload.review?.user ??
+      payload.issue?.user ??
+      payload.pull_request?.user,
+  );
+}
+
+function normalizePermission(value: unknown): ForgeActorPermission {
+  switch (String(value ?? '').toLowerCase()) {
+    case 'admin':
+      return 'admin';
+    case 'maintain':
+      return 'maintain';
+    case 'write':
+      return 'write';
+    case 'triage':
+      return 'triage';
+    case 'read':
+      return 'read';
+    case 'none':
+      return 'none';
+    default:
+      return 'unknown';
+  }
+}
+
+function normalizeLabelNames(labels: RestIssue['labels']): string[] {
+  return (labels ?? [])
+    .map((label) => (typeof label === 'string' ? label : label.name))
+    .filter((label): label is string => Boolean(label))
+    .sort();
+}
+
+function normalizeIssue(issue: RestIssue, fallbackIssueNumber: string): ForgeIssue {
+  const number = issue.number === undefined ? fallbackIssueNumber : String(issue.number);
+  if (!number) {
+    throw new Error('Forge issue response missing issue number (fail-closed)');
+  }
+  return {
+    id: issue.id === undefined ? undefined : String(issue.id),
+    number,
+    title: issue.title ?? '',
+    body: issue.body ?? '',
+    state: issue.state === 'closed' ? 'closed' : 'open',
+    author: requiredActor(issue.user),
+    labels: normalizeLabelNames(issue.labels),
+    url: issue.html_url ?? '',
+    createdAt: issue.created_at ?? '',
+    updatedAt: issue.updated_at ?? '',
+    closedAt: issue.closed_at ?? undefined,
+    authorAssociation: issue.author_association,
+  };
+}
+
+function normalizeIssueComment(comment: RestIssueComment): ForgeIssueComment {
+  if (comment.id === undefined) {
+    throw new Error('Forge comment response missing id (fail-closed)');
+  }
+  return {
+    id: String(comment.id),
+    body: comment.body ?? '',
+    author: requiredActor(comment.user),
+    url: comment.html_url ?? '',
+    createdAt: comment.created_at ?? '',
+    updatedAt: comment.updated_at ?? '',
+    authorAssociation: comment.author_association,
+  };
+}
+
+function normalizeReviewDetail(review: RestReview, fallbackReviewId: string): ForgeReviewDetail {
+  const id = review.number === undefined ? review.id : review.number;
+  const normalizedId = id === undefined ? fallbackReviewId : String(id);
+  const headSha = review.head?.sha;
+  const sourceBranch = review.head?.ref;
+  const targetBranch = review.base?.ref;
+  if (!normalizedId || !headSha || !sourceBranch || !targetBranch) {
+    throw new Error('Forge review response missing exact head/source/target identity (fail-closed)');
+  }
+  return {
+    id: normalizedId,
+    title: review.title ?? '',
+    body: review.body ?? '',
+    state: review.merged ? 'merged' : review.state === 'closed' ? 'closed' : 'open',
+    draft: Boolean(review.draft) || (review.title ?? '').startsWith('Draft: '),
+    author: requiredActor(review.user),
+    headSha,
+    sourceRef: `refs/heads/${sourceBranch}`,
+    targetRef: `refs/heads/${targetBranch}`,
+    url: review.html_url ?? '',
+    createdAt: review.created_at ?? '',
+    updatedAt: review.updated_at ?? '',
+  };
+}
+
+function normalizeReviewThread(thread: RestReviewThread): ForgeReviewThread {
+  if (thread.id === undefined) {
+    throw new Error('Forge review thread response missing id (fail-closed)');
+  }
+  const side = thread.side?.toUpperCase();
+  return {
+    id: String(thread.id),
+    body: thread.body ?? '',
+    author: requiredActor(thread.user),
+    path: thread.path,
+    line: thread.line ?? thread.original_line ?? undefined,
+    side: side === 'LEFT' || side === 'RIGHT' ? side : undefined,
+    url: thread.html_url,
+    createdAt: thread.created_at,
+    updatedAt: thread.updated_at,
+  };
+}
+
+function commentWithMarker(body: string, markerKey: string): string {
+  return `${body}\n\n<!-- aidevos:marker:${markerKey} -->`;
+}
+
+function issueMarker(markerKey: string): string {
+  return `<!-- aidevos:marker:${markerKey} -->`;
+}
+
+function changedPathsForPush(payload: WebhookActorPayload): string[] {
+  return [
+    ...new Set(
+      (payload.commits ?? []).flatMap((commit) => [
+        ...(commit.added ?? []),
+        ...(commit.modified ?? []),
+        ...(commit.removed ?? []),
+      ]),
+    ),
+  ].sort();
+}
+
+function normalizeWebhookEventFields(
+  eventHeader: string,
+  payload: WebhookActorPayload,
+): Omit<ForgeEvent, 'deliveryId' | 'forgeKind' | 'instance' | 'repoId' | 'payloadSha'> {
+  const pr = payload.pull_request;
+  const issue = payload.issue;
+  const comment = payload.comment;
+  const review = payload.review;
+  let type: ForgeEvent['type'] = 'unknown';
+
+  switch (eventHeader) {
+    case 'pull_request':
+      if (pr) {
+        if (payload.action === 'closed' && pr.merged) type = 'review_merged';
+        else if (payload.action === 'closed') type = 'review_closed';
+        else type = 'review_updated';
+      }
+      break;
+    case 'issues':
+      if (payload.action === 'opened') type = 'issue_opened';
+      else if (payload.action === 'labeled') type = 'issue_labeled';
+      break;
+    case 'issue_comment':
+      if (payload.action === 'created') {
+        type = issue?.pull_request ? 'review_comment_created' : 'issue_comment_created';
+      }
+      break;
+    case 'pull_request_review':
+      if (payload.action === 'submitted') type = 'review_submitted';
+      break;
+    case 'pull_request_review_comment':
+      if (payload.action === 'created') type = 'review_comment_created';
+      break;
+    case 'push':
+      type = 'push';
+      break;
+  }
+
+  const issueNumber = issue?.number === undefined ? undefined : String(issue.number);
+  const reviewId = pr?.number
+    ? String(pr.number)
+    : issue?.pull_request && issueNumber
+      ? issueNumber
+      : undefined;
+  return {
+    type,
+    reviewId,
+    headSha: type === 'push' ? payload.after : pr?.head?.sha ?? review?.commit_id,
+    targetRef:
+      type === 'push'
+        ? payload.ref
+        : pr?.base?.ref
+          ? `refs/heads/${pr.base.ref}`
+          : undefined,
+    changedPaths: type === 'push' ? changedPathsForPush(payload) : undefined,
+    actor: normalizeActorFromWebhook(payload),
+    issueNumber,
+    commentId: comment?.id === undefined ? undefined : String(comment.id),
+    commentBody: comment?.body,
+    labelName: payload.label?.name,
+    reviewState: review?.state,
+  };
+}
+
+function requireSuccessfulResponse(res: { status: number }, operation: string): void {
+  if (res.status >= 400) {
+    throw new Error(`${operation} failed (${res.status})`);
+  }
+}
+
 export class GitHubForgeAdapter implements GitForgeAdapter {
   readonly kind: 'github' | 'ghe';
   private readonly tokenResolver: (repo: RepoRef) => Promise<string>;
@@ -106,6 +454,9 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
       supportsExactShaCheck: true,
       supportsDraftReviews: true,
       reviewTerm: 'PR',
+      supportsIssueAuthorAssociation: true,
+      supportsHeadBoundReviewApproval: true,
+      supportsProtectedLandingProof: true,
     };
   }
 
@@ -314,6 +665,190 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
     }
   }
 
+  async readIssue(repo: RepoRef, issueNumber: string): Promise<ForgeIssue> {
+    const token = await this.tokenResolver(repo);
+    const res = await this.http.request({
+      url: `${resolveGitHubApiBase(repo)}/repos/${repo.id}/issues/${encodeURIComponent(issueNumber)}`,
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28',
+      },
+    });
+    requireSuccessfulResponse(res, `GitHub readIssue ${repo.id}#${issueNumber}`);
+    return normalizeIssue(res.json as RestIssue, issueNumber);
+  }
+
+  async listIssueComments(repo: RepoRef, issueNumber: string): Promise<ForgeIssueComment[]> {
+    const token = await this.tokenResolver(repo);
+    const headers = {
+      authorization: `Bearer ${token}`,
+      accept: 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28',
+    };
+    const comments: ForgeIssueComment[] = [];
+    for (let page = 1; ; page += 1) {
+      const res = await this.http.request({
+        url: `${resolveGitHubApiBase(repo)}/repos/${repo.id}/issues/${encodeURIComponent(issueNumber)}/comments?per_page=100&page=${page}`,
+        method: 'GET',
+        headers,
+      });
+      requireSuccessfulResponse(res, `GitHub listIssueComments ${repo.id}#${issueNumber}`);
+      const pageComments = Array.isArray(res.json) ? (res.json as RestIssueComment[]) : [];
+      comments.push(...pageComments.map(normalizeIssueComment));
+      if (pageComments.length < 100) break;
+    }
+    return comments;
+  }
+
+  async readActorAccess(repo: RepoRef, actor: ForgeActor | string): Promise<ForgeActorAccess> {
+    const token = await this.tokenResolver(repo);
+    const actorInput = typeof actor === 'string' ? { login: actor, actorType: 'unknown' as const } : actor;
+    const res = await this.http.request({
+      url: `${resolveGitHubApiBase(repo)}/repos/${repo.id}/collaborators/${encodeURIComponent(actorInput.login)}/permission`,
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28',
+      },
+    });
+    requireSuccessfulResponse(res, `GitHub readActorAccess ${repo.id}:${actorInput.login}`);
+    const data = res.json as { permission?: string; user?: RestUser };
+    const resolvedActor = normalizeActor(data.user) ?? actorInput;
+    return {
+      ...resolvedActor,
+      permission: normalizePermission(data.permission),
+    };
+  }
+
+  async upsertIssueComment(input: UpsertIssueCommentInput): Promise<ForgeIssueComment> {
+    const token = await this.tokenResolver(input.repo);
+    const headers = {
+      authorization: `Bearer ${token}`,
+      accept: 'application/vnd.github+json',
+      'content-type': 'application/json',
+      'x-github-api-version': '2022-11-28',
+    };
+    const marker = issueMarker(input.markerKey);
+    const existing = (await this.listIssueComments(input.repo, input.issueNumber)).find((comment) =>
+      comment.body.includes(marker),
+    );
+    const body = commentWithMarker(input.body, input.markerKey);
+
+    if (existing) {
+      const res = await this.http.request({
+        url: `${resolveGitHubApiBase(input.repo)}/repos/${input.repo.id}/issues/comments/${encodeURIComponent(existing.id)}`,
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ body }),
+      });
+      requireSuccessfulResponse(res, `GitHub upsertIssueComment ${input.repo.id}#${input.issueNumber}`);
+      return normalizeIssueComment(res.json as RestIssueComment);
+    }
+
+    const res = await this.http.request({
+      url: `${resolveGitHubApiBase(input.repo)}/repos/${input.repo.id}/issues/${encodeURIComponent(input.issueNumber)}/comments`,
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ body }),
+    });
+    requireSuccessfulResponse(res, `GitHub upsertIssueComment ${input.repo.id}#${input.issueNumber}`);
+    return normalizeIssueComment(res.json as RestIssueComment);
+  }
+
+  async setLabels(input: SetIssueLabelsInput): Promise<void> {
+    const token = await this.tokenResolver(input.repo);
+    const res = await this.http.request({
+      url: `${resolveGitHubApiBase(input.repo)}/repos/${input.repo.id}/issues/${encodeURIComponent(input.issueNumber)}/labels`,
+      method: 'PUT',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'content-type': 'application/json',
+        'x-github-api-version': '2022-11-28',
+      },
+      body: JSON.stringify({ labels: input.labels }),
+    });
+    requireSuccessfulResponse(res, `GitHub setLabels ${input.repo.id}#${input.issueNumber}`);
+  }
+
+  async readReview(repo: RepoRef, reviewId: string): Promise<ForgeReviewDetail> {
+    const token = await this.tokenResolver(repo);
+    const res = await this.http.request({
+      url: `${resolveGitHubApiBase(repo)}/repos/${repo.id}/pulls/${encodeURIComponent(reviewId)}`,
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28',
+      },
+    });
+    requireSuccessfulResponse(res, `GitHub readReview ${repo.id}#${reviewId}`);
+    return normalizeReviewDetail(res.json as RestReview, reviewId);
+  }
+
+  async listReviewThreads(repo: RepoRef, reviewId: string): Promise<ForgeReviewThread[]> {
+    const token = await this.tokenResolver(repo);
+    const res = await this.http.request({
+      url: `${resolveGitHubApiBase(repo)}/repos/${repo.id}/pulls/${encodeURIComponent(reviewId)}/comments?per_page=100`,
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28',
+      },
+    });
+    requireSuccessfulResponse(res, `GitHub listReviewThreads ${repo.id}#${reviewId}`);
+    const threads = Array.isArray(res.json) ? (res.json as RestReviewThread[]) : [];
+    return threads.map(normalizeReviewThread);
+  }
+
+  async closeReview(input: ForgeReviewReference): Promise<void> {
+    await this.assertReviewHeadSha(input);
+    const token = await this.tokenResolver(input.repo);
+    const res = await this.http.request({
+      url: `${resolveGitHubApiBase(input.repo)}/repos/${input.repo.id}/pulls/${encodeURIComponent(input.reviewId)}`,
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'content-type': 'application/json',
+        'x-github-api-version': '2022-11-28',
+      },
+      body: JSON.stringify({ state: 'closed' }),
+    });
+    requireSuccessfulResponse(res, `GitHub closeReview ${input.repo.id}#${input.reviewId}`);
+  }
+
+  async markReviewReady(input: ForgeReviewReference): Promise<void> {
+    await this.assertReviewHeadSha(input);
+    const token = await this.tokenResolver(input.repo);
+    const res = await this.http.request({
+      url: `${resolveGitHubApiBase(input.repo)}/repos/${input.repo.id}/pulls/${encodeURIComponent(input.reviewId)}`,
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'content-type': 'application/json',
+        'x-github-api-version': '2022-11-28',
+      },
+      body: JSON.stringify({ draft: false }),
+    });
+    requireSuccessfulResponse(res, `GitHub markReviewReady ${input.repo.id}#${input.reviewId}`);
+  }
+
+  private async assertReviewHeadSha(input: ForgeReviewReference): Promise<ForgeReviewDetail> {
+    const review = await this.readReview(input.repo, input.reviewId);
+    if (review.headSha !== input.expectedHeadSha) {
+      throw new Error(
+        `GitHub review #${input.reviewId} head SHA drift: expected ${input.expectedHeadSha}, got ${review.headSha}`,
+      );
+    }
+    return review;
+  }
+
   async verifyAndNormalizeWebhook(raw: RawWebhook): Promise<ForgeEvent> {
     const sig = raw.headers['x-hub-signature-256'] ?? '';
     const expected = `sha256=${crypto.createHmac('sha256', raw.secret).update(raw.rawBody).digest('hex')}`;
@@ -321,44 +856,7 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
       throw new Error('Invalid GitHub/GHE webhook signature');
     }
     const eventHeader = raw.headers['x-github-event'] ?? '';
-    const payload = JSON.parse(raw.rawBody) as {
-      action?: string;
-      ref?: string;
-      after?: string;
-      commits?: Array<{ added?: string[]; modified?: string[]; removed?: string[] }>;
-      repository?: { full_name?: string; html_url?: string };
-      pull_request?: {
-        number?: number;
-        merged?: boolean;
-        head?: { sha?: string };
-        base?: { ref?: string };
-      };
-    };
-    const pr = payload.pull_request;
-    let type: ForgeEvent['type'] = 'unknown';
-    let changedPaths: string[] | undefined;
-
-    switch (eventHeader) {
-      case 'pull_request':
-        if (pr) {
-          if (payload.action === 'closed' && pr.merged) type = 'review_merged';
-          else if (payload.action === 'closed') type = 'review_closed';
-          else type = 'review_updated';
-        }
-        break;
-      case 'push':
-        type = 'push';
-        changedPaths = [
-          ...new Set(
-            (payload.commits ?? []).flatMap((commit) => [
-              ...(commit.added ?? []),
-              ...(commit.modified ?? []),
-              ...(commit.removed ?? []),
-            ]),
-          ),
-        ].sort();
-        break;
-    }
+    const payload = JSON.parse(raw.rawBody) as WebhookActorPayload;
     return {
       deliveryId:
         raw.headers['x-github-delivery'] ??
@@ -366,16 +864,8 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
       forgeKind: this.kind,
       instance: payload.repository?.html_url ? new URL(payload.repository.html_url).host : 'github.com',
       repoId: payload.repository?.full_name ?? '',
-      type,
-      reviewId: pr?.number ? String(pr.number) : undefined,
-      headSha: type === 'push' ? payload.after : pr?.head?.sha,
-      targetRef:
-        type === 'push'
-          ? payload.ref
-          : pr?.base?.ref
-            ? `refs/heads/${pr.base.ref}`
-            : undefined,
-      changedPaths,
+      payloadSha: sha256Hex(raw.rawBody),
+      ...normalizeWebhookEventFields(eventHeader, payload),
     };
   }
 }
@@ -661,6 +1151,9 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
       supportsExactShaCheck: true,
       supportsDraftReviews: false,
       reviewTerm: 'PR',
+      supportsIssueAuthorAssociation: true,
+      supportsHeadBoundReviewApproval: true,
+      supportsProtectedLandingProof: false,
     };
   }
 
@@ -812,6 +1305,202 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
     throw new Error('Gitea does not support native merge queues; merge manually via Gitea UI');
   }
 
+  async readIssue(repo: RepoRef, issueNumber: string): Promise<ForgeIssue> {
+    const token = await this.tokenResolver(repo);
+    const res = await this.http.request({
+      url: `${resolveGiteaApiBase(repo)}/repos/${repo.id}/issues/${encodeURIComponent(issueNumber)}`,
+      method: 'GET',
+      headers: { authorization: `token ${token}` },
+    });
+    requireSuccessfulResponse(res, `Gitea readIssue ${repo.id}#${issueNumber}`);
+    return normalizeIssue(res.json as RestIssue, issueNumber);
+  }
+
+  async listIssueComments(repo: RepoRef, issueNumber: string): Promise<ForgeIssueComment[]> {
+    const token = await this.tokenResolver(repo);
+    const comments: ForgeIssueComment[] = [];
+    for (let page = 1; ; page += 1) {
+      const res = await this.http.request({
+        url: `${resolveGiteaApiBase(repo)}/repos/${repo.id}/issues/${encodeURIComponent(issueNumber)}/comments?limit=50&page=${page}`,
+        method: 'GET',
+        headers: { authorization: `token ${token}` },
+      });
+      requireSuccessfulResponse(res, `Gitea listIssueComments ${repo.id}#${issueNumber}`);
+      const pageComments = Array.isArray(res.json) ? (res.json as RestIssueComment[]) : [];
+      comments.push(...pageComments.map(normalizeIssueComment));
+      if (pageComments.length < 50) break;
+    }
+    return comments;
+  }
+
+  async readActorAccess(repo: RepoRef, actor: ForgeActor | string): Promise<ForgeActorAccess> {
+    const token = await this.tokenResolver(repo);
+    const actorInput = typeof actor === 'string' ? { login: actor, actorType: 'unknown' as const } : actor;
+    const res = await this.http.request({
+      url: `${resolveGiteaApiBase(repo)}/repos/${repo.id}/collaborators/${encodeURIComponent(actorInput.login)}/permission`,
+      method: 'GET',
+      headers: { authorization: `token ${token}` },
+    });
+    requireSuccessfulResponse(res, `Gitea readActorAccess ${repo.id}:${actorInput.login}`);
+    const data = res.json as { permission?: string; user?: RestUser };
+    const resolvedActor = normalizeActor(data.user) ?? actorInput;
+    return {
+      ...resolvedActor,
+      permission: normalizePermission(data.permission),
+    };
+  }
+
+  async upsertIssueComment(input: UpsertIssueCommentInput): Promise<ForgeIssueComment> {
+    const token = await this.tokenResolver(input.repo);
+    const headers = {
+      authorization: `token ${token}`,
+      'content-type': 'application/json',
+    };
+    const marker = issueMarker(input.markerKey);
+    const existing = (await this.listIssueComments(input.repo, input.issueNumber)).find((comment) =>
+      comment.body.includes(marker),
+    );
+    const body = commentWithMarker(input.body, input.markerKey);
+
+    if (existing) {
+      const res = await this.http.request({
+        url: `${resolveGiteaApiBase(input.repo)}/repos/${input.repo.id}/issues/comments/${encodeURIComponent(existing.id)}`,
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ body }),
+      });
+      requireSuccessfulResponse(res, `Gitea upsertIssueComment ${input.repo.id}#${input.issueNumber}`);
+      return normalizeIssueComment(res.json as RestIssueComment);
+    }
+
+    const res = await this.http.request({
+      url: `${resolveGiteaApiBase(input.repo)}/repos/${input.repo.id}/issues/${encodeURIComponent(input.issueNumber)}/comments`,
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ body }),
+    });
+    requireSuccessfulResponse(res, `Gitea upsertIssueComment ${input.repo.id}#${input.issueNumber}`);
+    return normalizeIssueComment(res.json as RestIssueComment);
+  }
+
+  async setLabels(input: SetIssueLabelsInput): Promise<void> {
+    const token = await this.tokenResolver(input.repo);
+    const labelIds = await this.resolveGiteaLabelIds(input.repo, input.labels);
+    const res = await this.http.request({
+      url: `${resolveGiteaApiBase(input.repo)}/repos/${input.repo.id}/issues/${encodeURIComponent(input.issueNumber)}/labels`,
+      method: 'PUT',
+      headers: {
+        authorization: `token ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ labels: labelIds }),
+    });
+    requireSuccessfulResponse(res, `Gitea setLabels ${input.repo.id}#${input.issueNumber}`);
+  }
+
+  async readReview(repo: RepoRef, reviewId: string): Promise<ForgeReviewDetail> {
+    const token = await this.tokenResolver(repo);
+    const res = await this.http.request({
+      url: `${resolveGiteaApiBase(repo)}/repos/${repo.id}/pulls/${encodeURIComponent(reviewId)}`,
+      method: 'GET',
+      headers: { authorization: `token ${token}` },
+    });
+    requireSuccessfulResponse(res, `Gitea readReview ${repo.id}#${reviewId}`);
+    return normalizeReviewDetail(res.json as RestReview, reviewId);
+  }
+
+  async listReviewThreads(repo: RepoRef, reviewId: string): Promise<ForgeReviewThread[]> {
+    const token = await this.tokenResolver(repo);
+    const threads: ForgeReviewThread[] = [];
+    for (let page = 1; ; page += 1) {
+      const res = await this.http.request({
+        url: `${resolveGiteaApiBase(repo)}/repos/${repo.id}/pulls/${encodeURIComponent(reviewId)}/comments?limit=50&page=${page}`,
+        method: 'GET',
+        headers: { authorization: `token ${token}` },
+      });
+      requireSuccessfulResponse(res, `Gitea listReviewThreads ${repo.id}#${reviewId}`);
+      const pageThreads = Array.isArray(res.json) ? (res.json as RestReviewThread[]) : [];
+      threads.push(...pageThreads.map(normalizeReviewThread));
+      if (pageThreads.length < 50) break;
+    }
+    return threads;
+  }
+
+  async closeReview(input: ForgeReviewReference): Promise<void> {
+    await this.assertReviewHeadSha(input);
+    const token = await this.tokenResolver(input.repo);
+    const res = await this.http.request({
+      url: `${resolveGiteaApiBase(input.repo)}/repos/${input.repo.id}/pulls/${encodeURIComponent(input.reviewId)}`,
+      method: 'PATCH',
+      headers: {
+        authorization: `token ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ state: 'closed' }),
+    });
+    requireSuccessfulResponse(res, `Gitea closeReview ${input.repo.id}#${input.reviewId}`);
+  }
+
+  async markReviewReady(input: ForgeReviewReference): Promise<void> {
+    const review = await this.assertReviewHeadSha(input);
+    const token = await this.tokenResolver(input.repo);
+    const res = await this.http.request({
+      url: `${resolveGiteaApiBase(input.repo)}/repos/${input.repo.id}/pulls/${encodeURIComponent(input.reviewId)}`,
+      method: 'PATCH',
+      headers: {
+        authorization: `token ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ title: review.title.replace(/^Draft: /, '') }),
+    });
+    requireSuccessfulResponse(res, `Gitea markReviewReady ${input.repo.id}#${input.reviewId}`);
+  }
+
+  private async assertReviewHeadSha(input: ForgeReviewReference): Promise<ForgeReviewDetail> {
+    const review = await this.readReview(input.repo, input.reviewId);
+    if (review.headSha !== input.expectedHeadSha) {
+      throw new Error(
+        `Gitea review #${input.reviewId} head SHA drift: expected ${input.expectedHeadSha}, got ${review.headSha}`,
+      );
+    }
+    return review;
+  }
+
+  private async resolveGiteaLabelIds(repo: RepoRef, labels: string[]): Promise<number[]> {
+    if (labels.length === 0) return [];
+
+    const token = await this.tokenResolver(repo);
+    const availableLabels: Array<{ id?: number | string; name?: string }> = [];
+    for (let page = 1; ; page += 1) {
+      const res = await this.http.request({
+        url: `${resolveGiteaApiBase(repo)}/repos/${repo.id}/labels?limit=50&page=${page}`,
+        method: 'GET',
+        headers: { authorization: `token ${token}` },
+      });
+      requireSuccessfulResponse(res, `Gitea resolve labels ${repo.id}`);
+      const pageLabels = Array.isArray(res.json)
+        ? (res.json as Array<{ id?: number | string; name?: string }>)
+        : [];
+      availableLabels.push(...pageLabels);
+      if (pageLabels.length < 50) break;
+    }
+
+    const labelsByName = new Map(
+      availableLabels
+        .filter((label): label is { id: number | string; name: string } =>
+          Boolean(label.id !== undefined && label.name),
+        )
+        .map((label) => [label.name.toLowerCase(), label.id]),
+    );
+    return labels.map((label) => {
+      const id = labelsByName.get(label.toLowerCase());
+      if (id === undefined) {
+        throw new Error(`Gitea repository ${repo.id} is missing label "${label}" (fail-closed)`);
+      }
+      return Number(id);
+    });
+  }
+
   async verifyAndNormalizeWebhook(raw: RawWebhook): Promise<ForgeEvent> {
     const sig = raw.headers['x-gitea-signature'] ?? '';
     const expected = crypto.createHmac('sha256', raw.secret).update(raw.rawBody).digest('hex');
@@ -819,44 +1508,7 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
       throw new Error('Invalid Gitea webhook signature');
     }
     const eventHeader = raw.headers['x-gitea-event'] ?? '';
-    const payload = JSON.parse(raw.rawBody) as {
-      action?: string;
-      ref?: string;
-      after?: string;
-      commits?: Array<{ added?: string[]; modified?: string[]; removed?: string[] }>;
-      repository?: { full_name?: string; html_url?: string };
-      pull_request?: {
-        number?: number;
-        merged?: boolean;
-        head?: { sha?: string };
-        base?: { ref?: string };
-      };
-    };
-    const pr = payload.pull_request;
-    let type: ForgeEvent['type'] = 'unknown';
-    let changedPaths: string[] | undefined;
-
-    switch (eventHeader) {
-      case 'pull_request':
-        if (pr) {
-          if (payload.action === 'closed' && pr.merged) type = 'review_merged';
-          else if (payload.action === 'closed') type = 'review_closed';
-          else type = 'review_updated';
-        }
-        break;
-      case 'push':
-        type = 'push';
-        changedPaths = [
-          ...new Set(
-            (payload.commits ?? []).flatMap((commit) => [
-              ...(commit.added ?? []),
-              ...(commit.modified ?? []),
-              ...(commit.removed ?? []),
-            ]),
-          ),
-        ].sort();
-        break;
-    }
+    const payload = JSON.parse(raw.rawBody) as WebhookActorPayload;
     let instance = '127.0.0.1:3000';
     if (payload.repository?.html_url) {
       try {
@@ -877,16 +1529,8 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
       forgeKind: 'gitea',
       instance,
       repoId: payload.repository?.full_name ?? '',
-      type,
-      reviewId: pr?.number ? String(pr.number) : undefined,
-      headSha: type === 'push' ? payload.after : pr?.head?.sha,
-      targetRef:
-        type === 'push'
-          ? payload.ref
-          : pr?.base?.ref
-            ? `refs/heads/${pr.base.ref}`
-            : undefined,
-      changedPaths,
+      payloadSha: sha256Hex(raw.rawBody),
+      ...normalizeWebhookEventFields(eventHeader, payload),
     };
   }
 }
