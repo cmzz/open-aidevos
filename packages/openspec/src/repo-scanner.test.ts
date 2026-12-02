@@ -80,4 +80,40 @@ describe('@aidevos-open/openspec repo-native scanner', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('extracts verification commands only from the verification section', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-openspec-section-'));
+    try {
+      const changeDir = path.join(tmpRoot, 'openspec', 'changes', 'section-scoped');
+      fs.mkdirSync(changeDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(changeDir, 'proposal.md'),
+        [
+          '# Proposal: Section scoped commands',
+          '',
+          '## Target Paths',
+          '- `src/example.ts`',
+          '',
+          '## Acceptance Criteria',
+          '- The implementation can be checked with `pnpm should-not-run`.',
+          '',
+          '## Verification Commands',
+          '- `pnpm test`',
+          '- `pnpm typecheck`',
+          '',
+          '## Notes',
+          '- `pnpm also-should-not-run` is documentation only.',
+        ].join('\n'),
+      );
+
+      const scan = scanOpenSpecChangesFromDir(tmpRoot);
+      expect(scan.discovered).toHaveLength(1);
+      expect(scan.discovered[0]!.spec.verificationCommands).toEqual([
+        'pnpm test',
+        'pnpm typecheck',
+      ]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
