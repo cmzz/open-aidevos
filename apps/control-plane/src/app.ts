@@ -2207,6 +2207,12 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       const implementTask = detail?.tasks.find((task) => task.nodeKey === 'implement');
       const implementerBackend = implementTask?.input.backend;
       const implementerModel = implementTask?.input.model;
+      const verifyEvidence = evidence.find(
+        (candidate) =>
+          candidate.generation === claimed.run.generation &&
+          candidate.kind === 'verification' &&
+          candidate.slot.startsWith('verify-'),
+      );
       reviewInput = {
         ...lintInput,
         ...(typeof implementerBackend === 'string'
@@ -2214,6 +2220,24 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           : {}),
         ...(typeof implementerModel === 'string'
           ? { implementerModel }
+          : {}),
+        ...(verifyEvidence
+          ? {
+              offlineVerificationSummary: {
+                slot: verifyEvidence.slot,
+                generation: verifyEvidence.generation,
+                headSha: verifyEvidence.headSha,
+                diffSha: verifyEvidence.diffSha,
+                exitCode: verifyEvidence.payload?.exitCode,
+                commands: verifyEvidence.payload?.commands,
+                toolchainImage: verifyEvidence.payload?.toolchainImage,
+                antiLaziness: verifyEvidence.payload?.antiLaziness,
+                logs:
+                  typeof verifyEvidence.payload?.logs === 'string'
+                    ? verifyEvidence.payload.logs.slice(-4000)
+                    : undefined,
+              },
+            }
           : {}),
       };
     }

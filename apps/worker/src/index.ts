@@ -129,6 +129,7 @@ export interface ClaimedPayload {
       enforceAntiLaziness?: boolean;
       expectFailure?: boolean;
       workflowTemplateSlug?: string;
+      offlineVerificationSummary?: Record<string, unknown>;
     };
   };
   project: {
@@ -867,6 +868,7 @@ export async function runWorkerOnce(options: {
           baseSha: run.baseSha,
           headSha: run.headSha,
           declaredTargetPaths: task.input.targetPaths,
+          offlineVerificationSummary: task.input.offlineVerificationSummary,
         });
         const gateway = buildGatewaySettings(
           config,

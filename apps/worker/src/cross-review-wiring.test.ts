@@ -285,6 +285,61 @@ describe('worker cross-review auditor wiring', () => {
     });
   });
 
+  it('forwards offline verification evidence into the Spec Auditor prompt', async () => {
+    const fixture = createCrossReviewFixture();
+    fixture.claimed.task.input.offlineVerificationSummary = {
+      slot: 'verify-verify',
+      generation: 1,
+      headSha: fixture.claimed.run.headSha,
+      diffSha: fixture.claimed.run.diffSha,
+      exitCode: 0,
+      commands: ['pnpm typecheck', 'pnpm test'],
+      toolchainImage: 'node:test',
+      antiLaziness: { allowed: true, violations: [] },
+      logs: 'offline log tail: pnpm test passed',
+    };
+    const report = {
+      verdict: 'approve',
+      summary: 'Offline verification evidence is present and clean.',
+      findings: [],
+      criteriaVerdicts: [
+        {
+          criterion: 'The service preserves fail-closed verification.',
+          status: 'pass',
+          evidence: '## Offline Verification Summary',
+        },
+      ],
+      antiLazinessChecks: {
+        testsAddedOrUpdated: true,
+        failOpenRisksFound: false,
+        invariantsPreserved: true,
+      },
+    };
+    const provider = new FakeSandboxProvider(JSON.stringify(report));
+    installFetch(fixture.claimed);
+
+    const result = await runWorkerOnce({
+      config: fixture.config,
+      sandboxProvider: provider,
+    });
+
+    expect(result).toEqual({
+      processed: true,
+      nodeKey: 'cross_review',
+      status: 'succeeded',
+    });
+    const prompt = provider.startInputs[0]!.command.join('\n');
+    const summarySection = prompt
+      .split('## Offline Verification Summary')[1]
+      ?.split('## Declared Target Paths')[0] ?? '';
+    expect(summarySection).toContain('"commands"');
+    expect(summarySection).toContain('"pnpm typecheck"');
+    expect(summarySection).toContain('"pnpm test"');
+    expect(summarySection).toContain('"exitCode": 0');
+    expect(summarySection).toContain('offline log tail: pnpm test passed');
+    expect(summarySection).not.toContain('NOT PROVIDED');
+  });
+
   it('fails rejected audits with exact criterion and blocker rework feedback', async () => {
     const fixture = createCrossReviewFixture();
     const report = {

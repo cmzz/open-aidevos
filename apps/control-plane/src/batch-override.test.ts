@@ -22,6 +22,21 @@ type TaskView = {
   input: Record<string, unknown>;
 };
 
+type ClaimView = {
+  run: {
+    id: string;
+    orgId: string;
+    generation: number;
+  };
+  task: {
+    id: string;
+    nodeKey: string;
+    generation: number;
+    leaseEpoch: number;
+    input: Record<string, unknown>;
+  };
+};
+
 function makeCrossModelTemplate(orgId: string): OrchestratorTemplateView {
   const definition: WorkflowDefinition = {
     slug: 'cross-model-hardening',
@@ -226,6 +241,174 @@ describe('batch model override wiring', () => {
         model: '1zheai/mimo-v2.6-pro',
         modelRoute: 'review-independent',
       });
+    } finally {
+      await app.close();
+      fs.rmSync(temporaryRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('attaches bounded current-generation verify evidence to cross_review claims', async () => {
+    const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-offline-summary-'));
+    const repositoryRoot = path.join(temporaryRoot, 'repository');
+    const changeDirectory = path.join(
+      repositoryRoot,
+      'openspec',
+      'changes',
+      '051-wire-offline-verification-summary-into-spec-auditor',
+    );
+    fs.mkdirSync(changeDirectory, { recursive: true });
+    fs.writeFileSync(
+      path.join(changeDirectory, 'proposal.md'),
+      [
+        '# Proposal: Offline Verification Summary Wiring',
+        '',
+        '## Target Paths',
+        '- `apps/control-plane/src/app.ts`',
+        '',
+        '## Acceptance Criteria',
+        '- Cross-review claims include current offline verification evidence.',
+        '',
+        '## Verification Commands',
+        '- `pnpm typecheck`',
+        '- `pnpm test`',
+        '',
+      ].join('\n'),
+    );
+
+    const app = buildControlPlaneApp({
+      authMode: 'dev',
+      objectStoreRoot: path.join(temporaryRoot, 'objects'),
+    });
+
+    try {
+      const projectResponse = await app.inject({
+        method: 'POST',
+        url: '/api/v1/projects',
+        payload: {
+          forgeKind: 'github',
+          forgeInstance: 'github.com',
+          forgeRepoId: 'acme/offline-verification-summary',
+          defaultBranch: 'main',
+          localRepoPath: repositoryRoot,
+        },
+      });
+      expect(projectResponse.statusCode).toBe(201);
+      const project = projectResponse.json() as { id: string };
+
+      const syncResponse = await app.inject({
+        method: 'POST',
+        url: `/api/v1/projects/${project.id}/sync-specs`,
+        payload: { sourceSha: 'a'.repeat(40) },
+      });
+      expect(syncResponse.statusCode).toBe(200);
+      const sync = syncResponse.json() as {
+        created: Array<{ id: string }>;
+      };
+      const specId = sync.created[0]?.id;
+      expect(specId).toBeDefined();
+
+      const runResponse = await app.inject({
+        method: 'POST',
+        url: '/api/v1/runs',
+        payload: {
+          projectId: project.id,
+          specId,
+          templateSlug: 'cross-model-hardening',
+        },
+      });
+      expect(runResponse.statusCode).toBe(201);
+      const runId = (runResponse.json() as { run: { id: string } }).run.id;
+
+      const implementClaim = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/worker/claim',
+          payload: { workerId: 'w1' },
+        })
+      ).json().claimed as ClaimView;
+      expect(implementClaim.task.nodeKey).toBe('implement');
+
+      const headSha = 'b'.repeat(40);
+      const diffSha = 'c'.repeat(64);
+      const implementCompletion = await app.inject({
+        method: 'POST',
+        url: '/api/v1/worker/complete',
+        payload: {
+          orgId: implementClaim.run.orgId,
+          runId,
+          taskId: implementClaim.task.id,
+          generation: implementClaim.run.generation,
+          leaseEpoch: implementClaim.task.leaseEpoch,
+          leaseOwner: 'w1',
+          status: 'succeeded',
+          headSha,
+          diffSha,
+          unifiedDiff: 'diff --git a/src/service.ts b/src/service.ts\n@@ -1 +1 @@\n-old\n+new\n',
+        },
+      });
+      expect(implementCompletion.statusCode).toBe(200);
+
+      const verifyClaim = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/worker/claim',
+          payload: { workerId: 'w1' },
+        })
+      ).json().claimed as ClaimView;
+      expect(verifyClaim.task.nodeKey).toBe('verify');
+
+      const verificationLogs = `BEGIN-DO-NOT-KEEP-${'x'.repeat(5000)}verification-complete`;
+      const verifyCompletion = await app.inject({
+        method: 'POST',
+        url: '/api/v1/worker/complete',
+        payload: {
+          orgId: verifyClaim.run.orgId,
+          runId,
+          taskId: verifyClaim.task.id,
+          generation: verifyClaim.run.generation,
+          leaseEpoch: verifyClaim.task.leaseEpoch,
+          leaseOwner: 'w1',
+          status: 'succeeded',
+          exitCode: 0,
+          headSha,
+          diffSha,
+          output: {
+            commands: ['pnpm typecheck', 'pnpm test'],
+            toolchainImage: 'node:test',
+            exitCode: 0,
+            antiLaziness: { allowed: true, violations: [] },
+            logs: verificationLogs,
+          },
+        },
+      });
+      expect(verifyCompletion.statusCode).toBe(200);
+
+      const reviewClaim = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/worker/claim',
+          payload: { workerId: 'w1' },
+        })
+      ).json().claimed as ClaimView;
+      expect(reviewClaim.task.nodeKey).toBe('cross_review');
+      expect(reviewClaim.task.input.offlineVerificationSummary).toEqual({
+        slot: 'verify-verify',
+        generation: 1,
+        headSha,
+        diffSha,
+        exitCode: 0,
+        commands: ['pnpm typecheck', 'pnpm test'],
+        toolchainImage: 'node:test',
+        antiLaziness: { allowed: true, violations: [] },
+        logs: expect.any(String),
+      });
+
+      const summary = reviewClaim.task.input.offlineVerificationSummary as {
+        logs: string;
+      };
+      expect(summary.logs).toHaveLength(4000);
+      expect(summary.logs).toContain('verification-complete');
+      expect(summary.logs).not.toContain('BEGIN-DO-NOT-KEEP-');
     } finally {
       await app.close();
       fs.rmSync(temporaryRoot, { recursive: true, force: true });
