@@ -269,7 +269,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         Memory: spec.memoryBytes,
         PidsLimit: spec.pidsLimit,
         AutoRemove: false,
-        Tmpfs: { '/tmp': 'rw,nosuid,size=512m' },
+        Tmpfs: { '/tmp': 'rw,nosuid,exec,size=512m' },
         ...(mount.binds ? { Binds: mount.binds } : {}),
       },
     });
