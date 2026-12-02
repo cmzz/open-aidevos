@@ -38,6 +38,9 @@ importers:
       '@aidevos-open/forge':
         specifier: workspace:*
         version: link:../../packages/forge
+      '@aidevos-open/issue-intake':
+        specifier: workspace:*
+        version: link:../../packages/issue-intake
       '@aidevos-open/llm-gateway':
         specifier: workspace:*
         version: link:../../packages/llm-gateway
@@ -94,6 +97,9 @@ importers:
       '@aidevos-open/evidence':
         specifier: workspace:*
         version: link:../../packages/evidence
+      '@aidevos-open/issue-intake':
+        specifier: workspace:*
+        version: link:../../packages/issue-intake
       '@aidevos-open/llm-gateway':
         specifier: workspace:*
         version: link:../../packages/llm-gateway

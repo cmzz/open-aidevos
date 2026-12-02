@@ -16,6 +16,7 @@
     "@aidevos-open/evidence": "workspace:*",
     "@aidevos-open/llm-gateway": "workspace:*",
     "@aidevos-open/orchestration": "workspace:*",
-    "@aidevos-open/sandbox": "workspace:*"
+    "@aidevos-open/sandbox": "workspace:*",
+    "@aidevos-open/issue-intake": "workspace:*"
   }
 }

@@ -21,7 +21,8 @@
     "@aidevos-open/orchestration": "workspace:*",
     "@aidevos-open/sandbox": "workspace:*",
     "fastify": "^5.2.1",
-    "pg": "^8.13.3"
+    "pg": "^8.13.3",
+    "@aidevos-open/issue-intake": "workspace:*"
   },
   "devDependencies": {
     "@types/pg": "^8.11.11"
