@@ -25,6 +25,29 @@ export interface DiffPolicyResult {
   violations: DiffPolicyViolation[];
 }
 
+export type CodeAntiLazinessViolationCode =
+  | 'MISSING_TARGET_PATH'
+  | 'MISSING_TEST_DELTA'
+  | 'EMPTY_CANDIDATE_DIFF';
+
+export interface CodeAntiLazinessInput {
+  changedFiles: readonly string[];
+  declaredTargetPaths?: readonly string[];
+  enforceTargetPathCoverage?: boolean;
+  requireTestsForSourceChanges?: boolean;
+}
+
+export interface CodeAntiLazinessViolation {
+  code: CodeAntiLazinessViolationCode;
+  message: string;
+  path?: string;
+}
+
+export interface CodeAntiLazinessResult {
+  allowed: boolean;
+  violations: CodeAntiLazinessViolation[];
+}
+
 export function parseGitRawDiffZ(rawOutput: string): GitRawDiffRecord[] {
   const fields = rawOutput.split('\0');
   const records: GitRawDiffRecord[] = [];
@@ -74,6 +97,103 @@ function globToRegex(glob: string): RegExp {
 
 function matchesAny(file: string, patterns: readonly string[]): boolean {
   return patterns.some((p) => globToRegex(p).test(file));
+}
+
+function normalizeRepoPath(rawPath: string): string {
+  return rawPath
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\s*\(new\)\s*$/i, '')
+    .replace(/^\/+/, '')
+    .replace(/^\.\//, '')
+    .replace(/\/{2,}/g, '/');
+}
+
+function isTestFile(file: string): boolean {
+  const normalized = normalizeRepoPath(file);
+  return (
+    /(^|\/)__tests__(\/|$)/.test(normalized) ||
+    normalized.startsWith('tests/') ||
+    /\.test\.[^/]+$/.test(normalized) ||
+    /\.spec\.[^/]+$/.test(normalized) ||
+    /_test\.[^/]+$/.test(normalized)
+  );
+}
+
+function isProductionSourceFile(file: string): boolean {
+  const normalized = normalizeRepoPath(file);
+  if (normalized.startsWith('openspec/') || normalized.startsWith('docs/')) return false;
+  if (isTestFile(normalized) || /\.d\.ts$/.test(normalized)) return false;
+  return /\.(?:ts|tsx|js|mjs|cjs|py|go|rs)$/.test(normalized);
+}
+
+function matchesTargetPath(file: string, targetPath: string): boolean {
+  const normalizedTarget = normalizeRepoPath(targetPath);
+  if (normalizedTarget.length === 0) return false;
+  if (normalizedTarget.endsWith('/')) {
+    if (normalizedTarget.includes('*')) {
+      return globToRegex(`${normalizedTarget}**`).test(file);
+    }
+    return file === normalizedTarget.slice(0, -1) || file.startsWith(normalizedTarget);
+  }
+  if (normalizedTarget.includes('*') || normalizedTarget.includes('?')) {
+    return globToRegex(normalizedTarget).test(file);
+  }
+  return file === normalizedTarget;
+}
+
+export function evaluateCodeAntiLaziness(
+  input: CodeAntiLazinessInput,
+): CodeAntiLazinessResult {
+  const changedFiles = [...new Set(input.changedFiles.map(normalizeRepoPath).filter(Boolean))];
+  const declaredTargetPaths = [
+    ...new Set((input.declaredTargetPaths ?? []).map(normalizeRepoPath).filter(Boolean)),
+  ];
+  const enforceTargetPathCoverage =
+    input.enforceTargetPathCoverage ?? declaredTargetPaths.length > 0;
+  const requireTestsForSourceChanges = input.requireTestsForSourceChanges !== false;
+  const violations: CodeAntiLazinessViolation[] = [];
+
+  if (enforceTargetPathCoverage) {
+    for (const targetPath of declaredTargetPaths) {
+      if (!changedFiles.some((file) => matchesTargetPath(file, targetPath))) {
+        violations.push({
+          code: 'MISSING_TARGET_PATH',
+          path: targetPath,
+          message: `Declared target path "${targetPath}" has no changed file.`,
+        });
+      }
+    }
+  }
+
+  const productionSourceFiles = changedFiles.filter(isProductionSourceFile);
+  const testFiles = changedFiles.filter(isTestFile);
+  if (
+    requireTestsForSourceChanges &&
+    changedFiles.length > 0 &&
+    productionSourceFiles.length > 0 &&
+    testFiles.length === 0
+  ) {
+    violations.push({
+      code: 'MISSING_TEST_DELTA',
+      path: productionSourceFiles[0],
+      message:
+        `Production source changed without a test-file delta: ${productionSourceFiles.join(', ')}. ` +
+        'Add or update at least one test file.',
+    });
+  }
+
+  if (changedFiles.length === 0) {
+    violations.push({
+      code: 'EMPTY_CANDIDATE_DIFF',
+      message: 'Candidate diff is empty; implementation changes are required.',
+    });
+  }
+
+  return {
+    allowed: violations.length === 0,
+    violations,
+  };
 }
 
 const ALWAYS_FORBIDDEN_CBSE_PATTERNS = [

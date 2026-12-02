@@ -13,6 +13,7 @@ import { buildGatewayRuntimeEnv } from '@aidevos-open/llm-gateway';
 import { DEFAULT_HEARTBEAT_SECONDS, DEFAULT_LEASE_SECONDS } from '@aidevos-open/orchestration';
 import {
   DockerSandboxProvider,
+  evaluateCodeAntiLaziness,
   evaluateDiffPolicy,
   GATEWAY_MANAGED_API_KEY_SENTINEL,
   K8sHttpApiTransport,
@@ -24,6 +25,7 @@ import {
   buildAuthorSpecMissionPrompt,
   buildInvestigateMissionPrompt,
   executeLintSpecVerification,
+  parseTargetPathsFromProposal,
   parseTriageReportOutput,
   rawIssueBodyFromInput,
   resolveSpecSlopProfile,
@@ -76,6 +78,9 @@ export interface ClaimedPayload {
     headSha: string | null;
     diffSha: string | null;
     generation: number;
+    requestKey?: string;
+    templateSlug?: string;
+    workflowTemplateSlug?: string;
   };
   task: {
     id: string;
@@ -106,6 +111,8 @@ export interface ClaimedPayload {
       labels?: string[];
       allowedVerificationCommandPrefixes?: string[];
       existingChangeKeys?: string[];
+      enforceAntiLaziness?: boolean;
+      workflowTemplateSlug?: string;
     };
   };
   project: {
@@ -155,6 +162,85 @@ export function resolveAgentTimeoutSeconds(
 }
 
 const TEMP_JUNK_PATHS = ['.aidevos', 'TASK.md', '.aidevos-open', 'workspace-input'];
+
+function hasProductionSourceChange(file: string): boolean {
+  const normalized = file.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (normalized.startsWith('openspec/') || normalized.startsWith('docs/')) return false;
+  if (
+    normalized.startsWith('tests/') ||
+    /(^|\/)__tests__(\/|$)/.test(normalized) ||
+    /\.test\.[^/]+$/.test(normalized) ||
+    /\.spec\.[^/]+$/.test(normalized) ||
+    /_test\.[^/]+$/.test(normalized) ||
+    /\.d\.ts$/.test(normalized)
+  ) {
+    return false;
+  }
+  return /\.(?:ts|tsx|js|mjs|cjs|py|go|rs)$/.test(normalized);
+}
+
+function isComposeDemoVerification(input: {
+  run: ClaimedPayload['run'];
+  task: ClaimedPayload['task'];
+  project: ClaimedPayload['project'];
+}): boolean {
+  const templateSlug =
+    input.task.input.workflowTemplateSlug ??
+    input.run.workflowTemplateSlug ??
+    input.run.templateSlug;
+  if (templateSlug === 'compose-demo') return true;
+  if (input.run.requestKey?.split(':').includes('compose-demo')) return true;
+  return input.project?.forgeRepoId === 'demo/sample-service';
+}
+
+function parseTargetPathFallback(proposalMarkdown: string): string[] {
+  const section = proposalMarkdown.match(
+    /^##\s+Target Paths[ \t]*\r?\n([\s\S]*?)(?=^##\s+|(?![\s\S]))/mi,
+  );
+  if (!section?.[1]) return [];
+
+  const targetPaths: string[] = [];
+  for (const rawLine of section[1].split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('- ')) continue;
+    const backticks = [...line.matchAll(/`([^`]+)`/g)].map((match) => match[1]!);
+    const values = backticks.length > 0 ? backticks : [line.slice(2).trim()];
+    targetPaths.push(...values.map((value) => value.trim()).filter(Boolean));
+  }
+  return [...new Set(targetPaths)];
+}
+
+function resolveDeclaredTargetPaths(input: {
+  verifyDir: string;
+  baseSha: string;
+  specChangeKey: string;
+  taskTargetPaths?: readonly string[];
+}): string[] {
+  if (input.taskTargetPaths && input.taskTargetPaths.length > 0) {
+    return [...input.taskTargetPaths];
+  }
+
+  const proposalPath = path.posix.join(
+    'openspec',
+    'changes',
+    input.specChangeKey,
+    'proposal.md',
+  );
+  try {
+    const proposalMarkdown = runGit(input.verifyDir, [
+      'show',
+      `${input.baseSha}:${proposalPath}`,
+    ]);
+    return [
+      ...new Set([
+        ...parseTargetPathsFromProposal(proposalMarkdown),
+        ...parseTargetPathFallback(proposalMarkdown),
+      ]),
+    ];
+  } catch {
+    return [];
+  }
+}
 
 function readBoundedFile(filePath: string, maxChars: number): string | null {
   try {
@@ -1295,6 +1381,68 @@ export async function runWorkerOnce(options: {
           }),
         });
         return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
+      }
+
+      const declaredTargetPaths = resolveDeclaredTargetPaths({
+        verifyDir,
+        baseSha: run.baseSha,
+        specChangeKey: run.specChangeKey,
+        taskTargetPaths: task.input.targetPaths,
+      });
+      const enforceAntiLaziness = task.input.enforceAntiLaziness === true;
+      const hasProductionSourceChanges = changedFiles.some(hasProductionSourceChange);
+      const shouldEvaluateAntiLaziness =
+        !isComposeDemoVerification({ run, task, project }) &&
+        (declaredTargetPaths.length > 0 ||
+          enforceAntiLaziness ||
+          (changedFiles.length > 0 && hasProductionSourceChanges));
+
+      if (shouldEvaluateAntiLaziness) {
+        const antiLaziness = evaluateCodeAntiLaziness({
+          changedFiles,
+          declaredTargetPaths,
+          requireTestsForSourceChanges: true,
+        });
+        if (!antiLaziness.allowed) {
+          const violationLines = antiLaziness.violations.map(
+            (violation) =>
+              `- ${violation.code}${violation.path ? ` ${violation.path}` : ''}: ${violation.message}`,
+          );
+          const logs = [
+            `Anti-Laziness gate failed for generation g${run.generation}; repair the candidate before generation g${run.generation + 1}.`,
+            ...violationLines,
+            `Changed files: ${changedFiles.length > 0 ? changedFiles.join(', ') : '(none)'}`,
+            `Declared target paths: ${declaredTargetPaths.length > 0 ? declaredTargetPaths.join(', ') : '(none)'}`,
+          ].join('\n');
+
+          await fetch(`${config.controlPlaneUrl}/api/v1/worker/complete`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              orgId: run.orgId,
+              runId: run.id,
+              taskId: task.id,
+              generation: task.generation,
+              leaseEpoch: task.leaseEpoch,
+              leaseOwner: config.workerId,
+              status: 'failed',
+              failureCode: 'anti_laziness_gate_failed',
+              headSha: run.headSha,
+              diffSha: verifiedDiff.diffSha,
+              exitCode: 1,
+              output: {
+                commands: task.input.commands ?? [],
+                toolchainImage: config.sandboxImage,
+                exitCode: 1,
+                logs,
+                antiLaziness,
+                changedFiles,
+                declaredTargetPaths,
+              },
+            }),
+          });
+          return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
+        }
       }
 
       // Phase 1 hydrate on verifyDir (with --ignore-scripts when ENABLE_CONTAINER_HYDRATE=true)
