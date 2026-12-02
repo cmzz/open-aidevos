@@ -1,0 +1,4 @@
+schema: spec-driven
+source_issue: "41"
+profile: bugfix
+base_sha: e64ec5ec0c96b08766ff63f782d148a0c802106c
