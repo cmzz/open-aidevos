@@ -1,6 +1,7 @@
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: aidevos
       POSTGRES_PASSWORD: aidevos
@@ -17,6 +18,7 @@ services:
 
   gitea:
     image: gitea/gitea:1.22-rootless
+    restart: unless-stopped
     entrypoint:
       - /bin/sh
       - -c
@@ -41,6 +43,7 @@ services:
 
   demo-gateway:
     image: node:22-alpine
+    restart: unless-stopped
     working_dir: /app
     command: ["node", "deploy/compose/demo-gateway.mjs"]
     volumes:
@@ -91,6 +94,7 @@ services:
     build:
       context: .
       dockerfile: deploy/images/control-plane.Dockerfile
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
@@ -127,6 +131,7 @@ services:
     build:
       context: .
       dockerfile: deploy/images/worker.Dockerfile
+    restart: unless-stopped
     depends_on:
       control-plane:
         condition: service_started
