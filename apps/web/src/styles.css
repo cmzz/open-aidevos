@@ -115,6 +115,52 @@ button:disabled {
   border-color: var(--err);
 }
 
+.badge.live-stage,
+.badge.milestone-stage {
+  color: var(--ok);
+  border-color: rgba(34, 197, 94, 0.55);
+}
+
+.badge.step-duration {
+  color: #93c5fd;
+  border-color: rgba(59, 130, 246, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+
+.milestone-row {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.milestone-row:last-child {
+  border-bottom: 0;
+}
+
+.milestone-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.milestone-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.milestone-log {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: #080a0d;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 1.5;
+}
+
 input.input,
 select.input,
 textarea.input {

@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { stripAnsiCodes } from './log-format';
+import {
+  formatSandboxStageLabel,
+  formatStepDurationMs,
+  isRedundantMilestoneChunk,
+  stripAnsiCodes,
+} from './log-format';
 
 type Screen = 'intake' | 'batch' | 'tower' | 'cockpit';
 type TowerFilter = 'all' | 'awaiting_review' | 'failed' | 'running' | 'published';
@@ -123,6 +128,7 @@ export function App(): React.ReactElement {
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [evidenceView, setEvidenceView] = useState<EvidenceResponse | null>(null);
   const [liveLogs, setLiveLogs] = useState<LiveLogEntry[]>([]);
+  const [runLiveStage, setRunLiveStage] = useState<Record<string, string>>({});
   const [showArchived, setShowArchived] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [showRegister, setShowRegister] = useState(false);
@@ -225,6 +231,9 @@ export function App(): React.ReactElement {
         try {
           const parsed = JSON.parse((event as MessageEvent<string>).data);
           const entry = (parsed?.payload ?? parsed) as LiveLogEntry;
+          if (entry.runId && entry.stage) {
+            setRunLiveStage((current) => ({ ...current, [entry.runId]: entry.stage }));
+          }
           if (entry.runId === activeRunId) {
             setLiveLogs((current) => {
               if (current.some((item) =>
@@ -934,6 +943,11 @@ export function App(): React.ReactElement {
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    {run.state === 'running' && runLiveStage[run.id] && (
+                      <span className="badge live-stage">
+                        LIVE · {formatSandboxStageLabel(runLiveStage[run.id]!)}
+                      </span>
+                    )}
                     <span className={badgeClassForState(run.state)}>{run.state.toUpperCase()}</span>
                     {(run.state === 'failed' || run.state === 'cancelled') && (
                       <button className="btn" onClick={() => void handleRunControl(run.id, 'retry')}>
@@ -978,15 +992,30 @@ export function App(): React.ReactElement {
               <h3 style={{ fontSize: 14, margin: '0 0 8px' }}>Live Sandbox Progress</h3>
               <div style={{ maxHeight: 320, overflowY: 'auto' }}>
                 {liveLogs.length === 0 && <div>Waiting for sandbox progress...</div>}
-                {liveLogs.map((entry, index) => (
-                  <div key={index} style={{ marginBottom: 8, fontSize: 12 }}>
-                    <span className="badge">{entry.stage}</span>{' '}
-                    <time>{entry.timestamp}</time>
-                    <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: '4px 0' }}>
-                      {stripAnsiCodes(entry.chunk)}
-                    </pre>
-                  </div>
-                ))}
+                {liveLogs.map((entry, index) => {
+                  const stepDuration = formatStepDurationMs(
+                    index > 0 ? liveLogs[index - 1]?.timestamp : undefined,
+                    entry.timestamp,
+                  );
+                  const cleanedChunk = stripAnsiCodes(entry.chunk);
+
+                  return (
+                    <div className="milestone-row" key={`${entry.timestamp}-${index}`}>
+                      <div className="milestone-meta">
+                        <span className="badge milestone-stage">
+                          {formatSandboxStageLabel(entry.stage)}
+                        </span>
+                        <time className="milestone-time" dateTime={entry.timestamp} title={entry.timestamp}>
+                          {new Date(entry.timestamp).toLocaleTimeString()}
+                        </time>
+                        {stepDuration && <span className="badge step-duration">{stepDuration}</span>}
+                      </div>
+                      {!isRedundantMilestoneChunk(entry.stage, entry.chunk) && (
+                        <pre className="milestone-log">{cleanedChunk}</pre>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
