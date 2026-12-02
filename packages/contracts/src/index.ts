@@ -70,9 +70,48 @@ export const FailureClassSchema = z.enum([
 ]);
 export type FailureClass = z.infer<typeof FailureClassSchema>;
 
+export function classifyFailureCode(code?: string): FailureClass {
+  const normalized = (code ?? 'verification_failed').toLowerCase();
+
+  if (
+    normalized.includes('timeout') ||
+    normalized.includes('429') ||
+    normalized.includes('503') ||
+    normalized.includes('502') ||
+    normalized.includes('sandbox_start') ||
+    normalized.includes('network_transient')
+  ) {
+    return 'infra_retryable';
+  }
+
+  if (
+    normalized.includes('approval') ||
+    normalized.includes('permission_required') ||
+    normalized.includes('human_gate')
+  ) {
+    return 'approval_required';
+  }
+
+  if (
+    normalized.includes('policy') ||
+    normalized.includes('tamper') ||
+    normalized.includes('signature') ||
+    normalized.includes('quota') ||
+    normalized.includes('immutable_path')
+  ) {
+    return 'policy_denied';
+  }
+
+  return 'verification_failed';
+}
+
 export const SopNodeSchema = z.object({
   key: z.string().min(1).max(64).regex(/^[a-z0-9_-]+$/),
   kind: TaskKindSchema,
+  role: z
+    .enum(['investigate', 'repro', 'author_spec', 'lint_spec', 'implement', 'verify', 'cross_review'])
+    .optional(),
+  skipHydrate: z.boolean().optional(),
   backend: z.enum(['claude-code', 'codex', 'opencode', 'internal-cli', 'acp', 'demo']).optional(),
   modelRoute: z.string().min(1).optional(),
   network: z.enum(['none', 'gateway-only']).optional(),
@@ -335,6 +374,7 @@ export interface SandboxProvider {
     input: BlobRef;
     toolchain: ToolchainRef;
     network: 'none' | 'gateway-only';
+    readOnlyWorkspace?: boolean;
     limits: ResourceLimits;
     command: string[];
     env: Record<string, string>;
