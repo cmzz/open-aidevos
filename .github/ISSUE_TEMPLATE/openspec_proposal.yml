@@ -1,0 +1,87 @@
+name: OpenSpec Proposal
+description: Propose a scoped change that can become a Repo-Native OpenSpec.
+title: "[OpenSpec Proposal]: "
+labels:
+  - openspec
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for a concise proposal. A maintainer can turn an accepted issue into an OpenSpec under `openspec/changes/<change-id>/` in this repository.
+
+  - type: textarea
+    id: problem_statement
+    attributes:
+      label: Problem statement
+      description: What concrete problem are you trying to solve?
+      placeholder: Describe the current gap or failure without prescribing an implementation.
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+      description: Who benefits, and why is this important now?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed_changes
+    attributes:
+      label: Proposed changes
+      description: Summarize the desired behavior and any important constraints or alternatives.
+    validations:
+      required: true
+
+  - type: textarea
+    id: target_paths
+    attributes:
+      label: Target Paths
+      description: List every file or directory the implementation may change. Keep the scope minimal and explicit.
+      render: text
+      placeholder: |
+        packages/example/src/example.ts
+        apps/example/src/example.test.ts
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance Criteria
+      description: List observable, testable outcomes.
+      render: markdown
+      placeholder: |
+        - [ ] The new behavior ...
+        - [ ] Existing behavior remains ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: verification_commands
+    attributes:
+      label: Verification Commands
+      description: List the exact commands that prove the acceptance criteria.
+      render: shell
+      placeholder: |
+        pnpm typecheck
+        pnpm test
+        pnpm build
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: guardrails
+    attributes:
+      label: Repository guardrails
+      description: Confirm that the proposal preserves the project invariants.
+      options:
+        - label: The proposal keeps capacity controls as engineering quotas and introduces no billing, pricing, payment, or sales workflow.
+          required: true
+        - label: The proposal preserves fail-closed generation, head_sha, diff_sha, and attestation verification.
+          required: true
+        - label: The proposal keeps task sandboxes free of DATABASE_URL, docker.sock, attestation keys, Forge write tokens, and raw upstream LLM API keys.
+          required: true
+        - label: The implementation will stay within the declared Target Paths and will not modify immutable CI or verification guard paths.
+          required: true

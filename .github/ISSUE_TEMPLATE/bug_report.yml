@@ -1,0 +1,98 @@
+name: Bug Report
+description: Report a reproducible aidevos-open problem with environment and evidence.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Remove credentials, tokens, keys, and other secrets from every field before submitting.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the problem and its impact in a few sentences.
+      placeholder: What happened, and who is affected?
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Provide the smallest deterministic sequence that reproduces the problem.
+      placeholder: |
+        1. Start the control plane with ...
+        2. Dispatch OpenSpec ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment / sandbox provider
+      description: Select the deployment environment where the problem occurs.
+      options:
+        - Docker Compose
+        - Kubernetes
+        - Kata
+    validations:
+      required: true
+
+  - type: dropdown
+    id: forge_adapter
+    attributes:
+      label: Forge adapter
+      description: Select the Git forge adapter involved in the reproduction.
+      options:
+        - github
+        - ghe
+        - gitlab
+        - gitea
+    validations:
+      required: true
+
+  - type: textarea
+    id: revisions
+    attributes:
+      label: Versions and exact SHAs
+      description: Include the aidevos-open revision and any relevant generation, head_sha, and diff_sha values.
+      placeholder: |
+        aidevos-open revision:
+        generation:
+        head_sha:
+        diff_sha:
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: Explain what should happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Explain what happens, including any fail-closed error or verification result.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs and evidence
+      description: Paste the smallest useful log excerpt or evidence. Do not include DATABASE_URL, docker.sock access, attestation keys, Forge write tokens, or upstream API keys.
+      render: text
+
+  - type: textarea
+    id: additional_context
+    attributes:
+      label: Additional context
+      description: Add anything else that may help investigation.
