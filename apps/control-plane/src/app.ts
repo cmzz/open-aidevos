@@ -95,6 +95,11 @@ import {
   type SpecStore,
   type StoredSpecRevision,
 } from './spec-sync-service.js';
+import {
+  registerTrackerRoutes,
+  type TriageCapacityPolicyOverrides,
+  type TrackerWebhookSecrets,
+} from './tracker-routes.js';
 
 export interface ControlPlaneOptions {
   authMode?: 'oidc' | 'dev';
@@ -111,6 +116,8 @@ export interface ControlPlaneOptions {
   forgeAdapters?: GitForgeAdapter[];
   objectStoreRoot?: string;
   webhookSecrets?: Partial<Record<ForgeKind, string>>;
+  trackerWebhookSecrets?: TrackerWebhookSecrets;
+  triageCapacityPolicy?: TriageCapacityPolicyOverrides;
   webDistDir?: string;
   logger?: boolean;
 }
@@ -872,6 +879,18 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       payload: input.payload,
     });
   }
+
+  registerTrackerRoutes(app, {
+    issueIntakeRepository,
+    specStore,
+    trackerWebhookSecrets: options.trackerWebhookSecrets,
+    triageCapacityPolicy: options.triageCapacityPolicy,
+    authMode,
+    defaultOrgId: DEFAULT_ORG_ID,
+    resolveOrgId,
+    resolveActor,
+    appendAudit: appendIssueIntakeAudit,
+  });
 
   async function saveIssueIntake(input: {
     orgId: string;
