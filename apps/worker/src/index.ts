@@ -192,6 +192,32 @@ function workerHeaders(config: WorkerRuntimeConfig): Record<string, string> {
   return headers;
 }
 
+async function emitWorkerLog(
+  config: WorkerRuntimeConfig,
+  claimed: ClaimedPayload,
+  stage: string,
+): Promise<void> {
+  try {
+    await fetch(config.controlPlaneUrl + '/api/v1/worker/logs', {
+      method: 'POST',
+      headers: workerHeaders(config),
+      signal: AbortSignal.timeout(2000),
+      body: JSON.stringify({
+        orgId: claimed.run.orgId,
+        runId: claimed.run.id,
+        taskId: claimed.task.id,
+        generation: claimed.task.generation,
+        leaseEpoch: claimed.task.leaseEpoch,
+        leaseOwner: config.workerId,
+        stage,
+        chunk: stage,
+      }),
+    });
+  } catch {
+    // Progress transport failures must never fail task execution.
+  }
+}
+
 function runGit(cwd: string, args: string[]): string {
   return execFileSync(
     'git',
@@ -405,6 +431,7 @@ export async function runWorkerOnce(options: {
       makeTreeMode(workdir, true);
 
       // Phase 1: Hydrate dependencies (with --ignore-scripts when enabled)
+      await emitWorkerLog(config, claimed, 'hydrate_started');
       await sandboxProvider.hydrate({
         attempt: {
           orgId: run.orgId,
@@ -427,6 +454,7 @@ export async function runWorkerOnce(options: {
         previousFailureFeedback: claimed.previousFailureFeedback,
       });
 
+      await emitWorkerLog(config, claimed, 'agent_started');
       if (options.agentHandler) {
         // Explicit test harness injection only
         await options.agentHandler({
@@ -531,6 +559,7 @@ export async function runWorkerOnce(options: {
       }
 
       // Strip scratch artifacts BEFORE committing so junk never enters the candidate commit
+      await emitWorkerLog(config, claimed, 'agent_completed');
       stripJunkFiles(workdir);
 
       const dirty = runGit(workdir, ['status', '--porcelain']);
@@ -635,6 +664,7 @@ export async function runWorkerOnce(options: {
       // Phase 1 hydrate on verifyDir (with --ignore-scripts when ENABLE_CONTAINER_HYDRATE=true)
       // BEFORE mounting read-only into the --network=none verifier container!
       makeTreeMode(verifyDir, true);
+      await emitWorkerLog(config, claimed, 'hydrate_started');
       await sandboxProvider.hydrate({
         attempt: {
           orgId: run.orgId,
@@ -653,6 +683,7 @@ export async function runWorkerOnce(options: {
       fs.chmodSync(scratchDir, 0o755);
       makeTreeMode(verifyDir, false);
 
+      await emitWorkerLog(config, claimed, 'verifier_started');
       const commands = task.input.commands ?? [];
       if (commands.length === 0) {
         throw new Error('Verification task missing deterministic commands (fail-closed)');
@@ -701,12 +732,13 @@ export async function runWorkerOnce(options: {
           timeoutSeconds: task.input.timeoutSeconds ?? 300,
         },
         command: ['sh', '-c', verifierShellCmd],
-        env: { CI: 'true' },
+        env: { CI: 'true', NO_COLOR: '1', FORCE_COLOR: '0' },
         deadline: new Date(Date.now() + (task.input.timeoutSeconds ?? 300) * 1000).toISOString(),
       });
 
       const res = await sandboxProvider.observe(activeHandle);
       activeHandle = null;
+      await emitWorkerLog(config, claimed, 'verifier_completed');
       const passed = res.exitCode === 0 && !res.timedOut;
 
       if (leaseLost) return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
