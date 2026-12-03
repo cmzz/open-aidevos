@@ -156,4 +156,38 @@ describe('@aidevos-open/openspec repo-native scanner', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('does not extract Docker image tags as verification commands', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-openspec-image-tag-'));
+    try {
+      const changeDir = path.join(tmpRoot, 'openspec', 'changes', 'image-tag-regression');
+      fs.mkdirSync(changeDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(changeDir, 'proposal.md'),
+        [
+          '# Proposal: Docker image tag regression',
+          '',
+          '## Target Paths',
+          '- `packages/openspec/src/repo-scanner.ts`',
+          '',
+          '## Acceptance Criteria',
+          '- Uses the `node:22-alpine` container image.',
+          '',
+          '## Verification Commands',
+          '- `node:22-alpine`',
+          '- `node --test tests/health.test.mjs`',
+          '- `pnpm test`',
+        ].join('\n'),
+      );
+
+      const scan = scanOpenSpecChangesFromDir(tmpRoot);
+      expect(scan.discovered).toHaveLength(1);
+      expect(scan.discovered[0]!.spec.verificationCommands).toEqual([
+        'node --test tests/health.test.mjs',
+        'pnpm test',
+      ]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

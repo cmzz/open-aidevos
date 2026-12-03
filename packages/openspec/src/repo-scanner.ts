@@ -140,7 +140,7 @@ function extractScenarioCriteria(specFiles: readonly ScannedSpecFile[]): string[
 }
 
 const VERIFICATION_COMMAND_PATTERN =
-  /^(?:pnpm|npm|yarn|node|vitest|jest|pytest|go test|cargo test|mvn test|gradle test)\b/;
+  /^(?:pnpm|npm|yarn|node|vitest|jest|pytest|go test|cargo test|mvn test|gradle test)(?:\s|$)/;
 
 function expandSafeCommandChain(token: string): string[] {
   const commands = token.split(/\s+&&\s+/);

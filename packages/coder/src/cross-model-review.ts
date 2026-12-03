@@ -204,8 +204,48 @@ function collectJsonCandidates(rawOutput: string): JsonCandidate[] {
   });
 }
 
+function extractStreamJsonText(rawOutput: string): string[] {
+  const lines = rawOutput
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+
+  const extracted: string[] = [];
+  for (const line of lines) {
+    let envelope: unknown;
+    try {
+      envelope = JSON.parse(line);
+    } catch {
+      return [];
+    }
+
+    if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return [];
+    const parsed = envelope as Record<string, unknown>;
+    if (typeof parsed.result === 'string') {
+      extracted.push(parsed.result);
+    }
+
+    const message = parsed.message;
+    if (!message || typeof message !== 'object' || Array.isArray(message)) continue;
+    const content = (message as Record<string, unknown>).content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (!block || typeof block !== 'object' || Array.isArray(block)) continue;
+      const parsedBlock = block as Record<string, unknown>;
+      if (parsedBlock.type === 'text' && typeof parsedBlock.text === 'string') {
+        extracted.push(parsedBlock.text);
+      }
+    }
+  }
+
+  return extracted;
+}
+
 export function parseCrossModelReview(rawOutput: string): CrossModelReviewReport {
-  for (const candidate of collectJsonCandidates(rawOutput)) {
+  const streamJsonText = extractStreamJsonText(rawOutput);
+  const candidateOutput = streamJsonText.length > 0 ? streamJsonText.join('\n') : rawOutput;
+  for (const candidate of collectJsonCandidates(candidateOutput)) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(candidate.text);
