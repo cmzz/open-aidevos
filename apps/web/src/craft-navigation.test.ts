@@ -16,11 +16,12 @@ import {
   SETTINGS_SECTIONS,
 } from './lib/workspace';
 
-const expectedPrimaryPaths = ['/inbox', '/issues', '/specs', '/runs'];
+const expectedPrimaryPaths = ['/inbox', '/products', '/plans', '/specs', '/runs'];
 
 const expectedPrimaryKeys: TranslationKey[] = [
   'nav.inbox',
-  'nav.issues',
+  'nav.products',
+  'nav.plans',
   'nav.specs',
   'nav.runs',
 ];

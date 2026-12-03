@@ -6,7 +6,8 @@ import { AuthGate } from './components/shell/AuthGate';
 import { ToastProvider } from './components/ui/Toast';
 import { RunWorkbenchPage } from './features/cockpit/RunWorkbenchPage';
 import { FleetPage } from './features/fleet/FleetPage';
-import { IssuesPage } from './features/issues/IssuesPage';
+import { PlansPage } from './features/plans/PlansPage';
+import { ProductsPage } from './features/products/ProductsPage';
 import { ReviewQueuePage } from './features/reviews/ReviewQueuePage';
 import { SettingsLayout } from './features/settings/SettingsLayout';
 import { SpecsPage } from './features/specs/SpecsPage';
@@ -46,9 +47,11 @@ function ConsoleRoutes(): React.ReactElement {
         <Route element={<AppShell />}>
           <Route index element={<Navigate to="/runs" replace />} />
           <Route path="/inbox" element={<ReviewQueuePage />} />
+          <Route path="/products" element={<ProductsPage />} />
+          <Route path="/plans" element={<PlansPage />} />
           <Route path="/runs" element={<FleetPage />} />
           <Route path="/specs" element={<SpecsPage />} />
-          <Route path="/issues" element={<IssuesPage />} />
+          <Route path="/issues" element={<Navigate to="/plans?tab=issues" replace />} />
           <Route
             path="/settings"
             element={<Navigate to={resolveSettingsPath('general')} replace />}

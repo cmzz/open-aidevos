@@ -1,5 +1,7 @@
 export const enUS = {
   'nav.inbox': 'Inbox',
+  'nav.products': 'Products',
+  'nav.plans': 'Plans & Issues',
   'nav.issues': 'Issues & Topics',
   'nav.specs': 'Specs',
   'nav.runs': 'Runs',

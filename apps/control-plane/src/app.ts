@@ -24,8 +24,14 @@ import {
 import {
   createDbPool,
   createProductRepository,
+  InMemoryDeliveryPlanRepository,
+  InMemoryRequirementRepository,
+  PgDeliveryPlanRepository,
+  PgRequirementRepository,
   withOrgTransaction,
+  type DeliveryPlanRepository,
   type ProductRepository,
+  type RequirementRepository,
 } from '@aidevos-open/db';
 import {
   createLocalEcdsaSigner,
@@ -131,6 +137,11 @@ import {
   registerProductRoutes,
   type ProductAccessResolution,
 } from './product-routes.js';
+import {
+  registerRequirementRoutes,
+  type RequirementAccessResolution,
+} from './requirement-routes.js';
+import { registerDeliveryPlanRoutes } from './delivery-plan-routes.js';
 import {
   registerCollaborationRoutes,
   type ReviewCommentInput,
@@ -841,6 +852,12 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     options.issueIntakeRepository ?? createIssueIntakeRepository(pgPool);
   const productRepository =
     options.productRepository ?? createProductRepository(pgPool);
+  const requirementRepository: RequirementRepository = pgPool
+    ? new PgRequirementRepository(pgPool)
+    : new InMemoryRequirementRepository();
+  const deliveryPlanRepository: DeliveryPlanRepository = pgPool
+    ? new PgDeliveryPlanRepository(pgPool)
+    : new InMemoryDeliveryPlanRepository();
   const accountRepository =
     options.accountRepository ?? createAccountRepository(pgPool);
   const oidcStateStore = new OidcStateStore();
@@ -871,7 +888,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     leaseReaps: 0,
   };
 
-  const app = Fastify({ logger: options.logger ?? false });
+  const app = Fastify({ logger: options.logger ?? false, routerOptions: { maxParamLength: 1024 } });
   const verifiedIdentities = new WeakMap<object, VerifiedIdentity>();
   const requestAuth = new WeakMap<
     object,
@@ -1201,6 +1218,43 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     productRepository,
     resolveOrgId,
     resolveRole: resolveProductRole,
+  });
+
+  function resolveRequirementRole(request: FastifyRequest): RequirementAccessResolution {
+    const authenticated = requestAuth.get(request);
+    if (!authenticated) return null;
+    if (authenticated.method === 'dev') return 'owner';
+    if (authenticated.membershipRole) return authenticated.membershipRole;
+    const identity = verifiedIdentities.get(request);
+    if (!identity) return null;
+    if (hasRequiredRole(identity, 'org_admin')) return 'owner';
+    if (hasRequiredRole(identity, 'operator')) return 'maintainer';
+    return identity.roles.length > 0 ? 'viewer' : null;
+  }
+
+  registerRequirementRoutes(app, {
+    requirementRepository,
+    productRepository,
+    objectStore,
+    resolveOrgId,
+    resolveRole: resolveRequirementRole,
+    resolveUserId: (request) => requestAuth.get(request)?.userId ?? null,
+    capabilitySecret:
+      process.env.PREVIEW_TOKEN_SECRET ??
+      process.env.ATTESTATION_SECRET ??
+      'dev-preview-capability-secret-change-me',
+    authMode: authMode === 'oidc' ? 'oidc' : 'dev',
+    consoleOrigin: process.env.CONSOLE_ORIGIN ?? 'http://127.0.0.1:14100',
+    previewOrigin: process.env.PREVIEW_ORIGIN || undefined,
+  });
+
+  registerDeliveryPlanRoutes(app, {
+    deliveryPlanRepository,
+    productRepository,
+    requirementRepository,
+    resolveOrgId,
+    resolveRole: resolveRequirementRole,
+    resolveUserId: (request) => requestAuth.get(request)?.userId ?? null,
   });
 
   const settingsState = registerSettingsRoutes(app, {

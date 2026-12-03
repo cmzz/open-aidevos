@@ -86,4 +86,5 @@ export * from './orchestration-repo.js';
 export * from './issue-intake-repo.js';
 export * from './product-repo.js';
 export * from './requirement-repo.js';
+export * from './delivery-plan-repo.js';
 

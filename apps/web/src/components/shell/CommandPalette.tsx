@@ -4,6 +4,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
+  Boxes,
   FileCode2,
   FolderGit2,
   GitPullRequest,
@@ -11,6 +12,7 @@ import {
   Languages,
   Layers,
   Moon,
+  Network,
   Search,
   Settings,
   Sun,
@@ -38,7 +40,8 @@ export const PRIMARY_NAV_ITEMS: readonly PrimaryNavItem[] = [
     countKey: 'awaitingReview',
     tone: 'warning',
   },
-  { to: '/issues', translationKey: 'nav.issues', icon: Layers },
+  { to: '/products', translationKey: 'nav.products', icon: Boxes },
+  { to: '/plans', translationKey: 'nav.plans', icon: Network },
   { to: '/specs', translationKey: 'nav.specs', icon: FileCode2 },
   {
     to: '/runs',

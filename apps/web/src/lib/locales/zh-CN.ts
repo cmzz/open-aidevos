@@ -3,6 +3,8 @@ import { enUSEnums } from './en-US';
 
 export const zhCN: Record<TranslationKey, string> = {
   'nav.inbox': '待我处理',
+  'nav.products': '产品与需求',
+  'nav.plans': '交付计划',
   'nav.issues': '需求与议题',
   'nav.specs': '代码库规范',
   'nav.runs': '执行大厅',
