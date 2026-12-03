@@ -42,7 +42,7 @@ Add full actionable Control Plane backend CRUD APIs for the Unified System Setti
    - Test `tracker_connections` CRUD + fail-closed rejection of raw secrets (must use `env://` / `vault://` / `kms://`).
    - Test `PUT /api/v1/capacity/policy` (valid bounds + invalid bounds `400` + `org_admin` RBAC in `local` mode) and `DELETE /api/v1/capacity/locks/:lockKey` audit trail.
    - Test `POST /api/v1/templates` and `PATCH /api/v1/templates/:id`.
-   - Test `demo-gateway.mjs` multi-upstream `/routes/<routeId>/v1/*` forwarding, header stripping, upstream auth injection, model override, `404 unknown_gateway_route`, and `JSON.stringify(healthBody)` secret-redaction check against ephemeral local mock HTTP servers; also verify the standalone entrypoint (`node deploy/compose/demo-gateway.mjs`) starts cleanly using only `process.env` (never referencing undefined properties such as `process.legacyEnv`).
+   - Test `demo-gateway.mjs` multi-upstream `/routes/<routeId>/v1/*` forwarding, header stripping, upstream auth injection, model override, `404 unknown_gateway_route`, and `JSON.stringify(healthBody)` secret-redaction check against ephemeral local mock HTTP servers; also verify the standalone `deploy/compose/demo-gateway.mjs` CLI entrypoint starts cleanly using only `process.env` (never referencing undefined properties such as `process.legacyEnv`).
 - Verify `POST /api/v1/projects` accepts valid `forgeSecretRef` values containing the letter `s` (e.g. `vault://projects/settings` via single-backslash regex `/^(env|vault|kms):\/\/[^\s]+$/`) and rejects raw secrets.
 
 ## Acceptance Criteria
