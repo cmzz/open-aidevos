@@ -495,6 +495,11 @@ export const zhCN: Record<TranslationKey, string> = {
 
   'settings.title': '系统设置',
   'settings.subtitle': '配置语言、访问方式、集成、模型路由、工作流、并发容量与认证。',
+  'settings.backToWorkspace': '返回工作台',
+  'settings.group.personal': '个人',
+  'settings.group.integrations': '集成与连接',
+  'settings.group.engine': '交付引擎',
+  'settings.group.organization': '组织与安全',
   'settings.section.general': '通用与语言',
   'settings.section.tokens': '个人访问令牌',
   'settings.section.repos': '仓库与 Git 平台',

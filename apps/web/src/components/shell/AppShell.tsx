@@ -1,11 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import {
+  ArrowLeft,
+  Bot,
   Check,
   ChevronDown,
+  Database,
   FolderGit2,
+  Gauge,
   KeyRound,
   Languages,
   LogOut,
@@ -13,12 +17,16 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Plug,
   Plus,
   Search,
   Settings,
+  ShieldCheck,
+  SlidersHorizontal,
   Sun,
   UserRound,
   Users,
+  Workflow,
 } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { cn } from '../../lib/cn';
@@ -45,8 +53,74 @@ const breadcrumbKeys: Record<SettingsSection, TranslationKey> = {
   auth: 'settings.section.auth',
 };
 
+const settingsSectionIcons: Record<
+  SettingsSection,
+  React.ComponentType<{ className?: string; strokeWidth?: number }>
+> = {
+  general: SlidersHorizontal,
+  tokens: KeyRound,
+  repos: Database,
+  integrations: Plug,
+  models: Bot,
+  templates: Workflow,
+  capacity: Gauge,
+  members: Users,
+  auth: ShieldCheck,
+};
+
+export interface SettingsNavGroup {
+  id: 'personal' | 'integrations' | 'engine' | 'organization';
+  translationKey: TranslationKey;
+  sections: readonly SettingsSection[];
+}
+
+export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
+  {
+    id: 'personal',
+    translationKey: 'settings.group.personal',
+    sections: ['general', 'tokens'],
+  },
+  {
+    id: 'integrations',
+    translationKey: 'settings.group.integrations',
+    sections: ['repos', 'integrations'],
+  },
+  {
+    id: 'engine',
+    translationKey: 'settings.group.engine',
+    sections: ['models', 'templates', 'capacity'],
+  },
+  {
+    id: 'organization',
+    translationKey: 'settings.group.organization',
+    sections: ['members', 'auth'],
+  },
+];
+
+export type BreadcrumbPrefix =
+  | { kind: 'translation'; key: TranslationKey }
+  | { kind: 'literal'; text: string };
+
+export function isSettingsRoute(pathname: string): boolean {
+  const normalizedPath = pathname.replace(/\/+$/, '');
+  return normalizedPath === '/settings' || normalizedPath.startsWith('/settings/');
+}
+
+export function getBreadcrumbPrefix(
+  pathname: string,
+  activeProjectRepoId: string | null,
+): BreadcrumbPrefix {
+  if (isSettingsRoute(pathname)) {
+    return { kind: 'translation', key: 'settings.title' };
+  }
+  if (activeProjectRepoId !== null) {
+    return { kind: 'literal', text: activeProjectRepoId };
+  }
+  return { kind: 'translation', key: 'nav.console' };
+}
+
 export function getBreadcrumbKey(pathname: string): TranslationKey {
-  const normalizedPath = pathname !== '/' ? pathname.replace(/\/+$/, '') : pathname;
+  const normalizedPath = pathname.replace(/\/+$/, '') || '/';
 
   if (normalizedPath.startsWith('/settings/')) {
     const section = normalizedPath.slice('/settings/'.length) as SettingsSection;
@@ -85,6 +159,14 @@ export function AppShell(): React.ReactElement {
   const location = useLocation();
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
+  const workspaceReturnPath = useRef('/runs');
+  const settingsMode = isSettingsRoute(location.pathname);
+
+  useEffect(() => {
+    if (!settingsMode) {
+      workspaceReturnPath.current = location.pathname;
+    }
+  }, [location.pathname, settingsMode]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -105,6 +187,10 @@ export function AppShell(): React.ReactElement {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const breadcrumbPrefix = getBreadcrumbPrefix(
+    location.pathname,
+    activeProject?.forgeRepoId ?? null,
+  );
   const counts = {
     awaitingReview: runs.filter((run) => run.state === 'awaiting_review').length,
     active: runs.filter(
@@ -155,162 +241,253 @@ export function AppShell(): React.ReactElement {
           </div>
 
           <div className="border-b border-[var(--border-subtle)] p-2">
-            <DropdownMenu.Root>
-              <DropdownMenu.Trigger asChild>
-                <button
-                  type="button"
-                  aria-label={t('nav.switchRepository')}
-                  className={cn(
-                    'flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-2 text-left hover:bg-[var(--surface-hover)]',
-                    collapsed && 'justify-center px-0',
-                  )}
-                >
-                  <FolderGit2 className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-                  {!collapsed && (
-                    <>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                          {activeProject ? activeProject.forgeRepoId : t('nav.noRepositories')}
-                        </div>
-                        <div className="truncate font-mono-tabular text-[12px] text-[var(--text-muted)]">
-                          {activeProject
-                            ? `${formatEnum('forgeKind', activeProject.forgeKind)} · ${activeProject.defaultBranch}`
-                            : t('settings.addRepository')}
-                        </div>
-                      </div>
-                      <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-                    </>
-                  )}
-                </button>
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Portal>
-                <DropdownMenu.Content
-                  align="start"
-                  className="z-50 w-[260px] rounded-[var(--radius-md)] border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1.5 shadow-[var(--shadow-popover)]"
-                  side="bottom"
-                  sideOffset={6}
-                >
-                  <div
+            {settingsMode ? (
+              <Tooltip.Root>
+                <Tooltip.Trigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => navigate(workspaceReturnPath.current)}
+                    aria-label={t('settings.backToWorkspace')}
                     className={cn(
-                      'px-2 py-1 text-[12px] font-semibold text-[var(--text-muted)]',
-                      !isZh && 'uppercase tracking-[0.04em]',
+                      'flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-2 text-left text-[13px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
+                      collapsed && 'justify-center px-0',
                     )}
                   >
-                    {t('nav.currentRepository')}
-                  </div>
-                  {projects.length === 0 ? (
-                    <div className="px-2 py-2 text-[12px] text-[var(--text-muted)]">
-                      {t('nav.noRepositories')}
-                    </div>
-                  ) : (
-                    projects.map((project) => (
-                      <DropdownMenu.Item
-                        key={project.id}
-                        onSelect={() => setActiveProjectId(project.id)}
-                        className="flex cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-[12px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] focus:outline-none"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate font-medium">{project.forgeRepoId}</div>
+                    <ArrowLeft className="h-4 w-4 shrink-0" />
+                    {!collapsed && <span>{t('settings.backToWorkspace')}</span>}
+                  </button>
+                </Tooltip.Trigger>
+                {collapsed && (
+                  <Tooltip.Portal>
+                    <Tooltip.Content
+                      className="z-50 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+                      side="right"
+                      sideOffset={8}
+                    >
+                      {t('settings.backToWorkspace')}
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                )}
+              </Tooltip.Root>
+            ) : (
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    aria-label={t('nav.switchRepository')}
+                    className={cn(
+                      'flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-2 text-left hover:bg-[var(--surface-hover)]',
+                      collapsed && 'justify-center px-0',
+                    )}
+                  >
+                    <FolderGit2 className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                    {!collapsed && (
+                      <>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                            {activeProject ? activeProject.forgeRepoId : t('nav.noRepositories')}
+                          </div>
                           <div className="truncate font-mono-tabular text-[12px] text-[var(--text-muted)]">
-                            {formatEnum('forgeKind', project.forgeKind)} · {project.defaultBranch}
+                            {activeProject
+                              ? `${formatEnum('forgeKind', activeProject.forgeKind)} · ${activeProject.defaultBranch}`
+                              : t('settings.addRepository')}
                           </div>
                         </div>
-                        {activeProject?.id === project.id && (
-                          <Check className="h-4 w-4 shrink-0 text-[var(--accent-primary-text)]" />
-                        )}
-                      </DropdownMenu.Item>
-                    ))
-                  )}
-                  <DropdownMenu.Separator className="my-1 h-px bg-[var(--border-subtle)]" />
-                  <DropdownMenu.Item
-                    onSelect={() => openSettings('repos')}
-                    className="flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-[12px] font-medium text-[var(--accent-primary-text)] hover:bg-[var(--surface-hover)] focus:outline-none"
+                        <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                      </>
+                    )}
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    align="start"
+                    className="z-50 w-[260px] rounded-[var(--radius-md)] border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1.5 shadow-[var(--shadow-popover)]"
+                    side="bottom"
+                    sideOffset={6}
                   >
-                    <Plus className="h-4 w-4" />
-                    {t('settings.addRepository')}
-                  </DropdownMenu.Item>
-                </DropdownMenu.Content>
-              </DropdownMenu.Portal>
-            </DropdownMenu.Root>
+                    <div
+                      className={cn(
+                        'px-2 py-1 text-[12px] font-semibold text-[var(--text-muted)]',
+                        !isZh && 'uppercase tracking-[0.04em]',
+                      )}
+                    >
+                      {t('nav.currentRepository')}
+                    </div>
+                    {projects.length === 0 ? (
+                      <div className="px-2 py-2 text-[12px] text-[var(--text-muted)]">
+                        {t('nav.noRepositories')}
+                      </div>
+                    ) : (
+                      projects.map((project) => (
+                        <DropdownMenu.Item
+                          key={project.id}
+                          onSelect={() => setActiveProjectId(project.id)}
+                          className="flex cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-[12px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] focus:outline-none"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-medium">{project.forgeRepoId}</div>
+                            <div className="truncate font-mono-tabular text-[12px] text-[var(--text-muted)]">
+                              {formatEnum('forgeKind', project.forgeKind)} · {project.defaultBranch}
+                            </div>
+                          </div>
+                          {activeProject?.id === project.id && (
+                            <Check className="h-4 w-4 shrink-0 text-[var(--accent-primary-text)]" />
+                          )}
+                        </DropdownMenu.Item>
+                      ))
+                    )}
+                    <DropdownMenu.Separator className="my-1 h-px bg-[var(--border-subtle)]" />
+                    <DropdownMenu.Item
+                      onSelect={() => openSettings('repos')}
+                      className="flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-[12px] font-medium text-[var(--accent-primary-text)] hover:bg-[var(--surface-hover)] focus:outline-none"
+                    >
+                      <Plus className="h-4 w-4" />
+                      {t('settings.addRepository')}
+                    </DropdownMenu.Item>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+            )}
           </div>
 
           <nav className="flex-1 overflow-y-auto px-2 py-3">
-            <div
-              className={cn(
-                'mb-1.5 px-2.5 text-[12px] font-semibold text-[var(--text-muted)]',
-                !isZh && 'uppercase tracking-[0.05em]',
-              )}
-            >
-              {collapsed ? '' : t('nav.delivery')}
-            </div>
-            <div className="space-y-0.5">
-              {PRIMARY_NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const isActive =
-                  location.pathname === item.to || location.pathname.startsWith(`${item.to}/`);
-                const count = item.countKey ? counts[item.countKey] : 0;
-                return (
-                  <Tooltip.Root key={item.to}>
-                    <Tooltip.Trigger asChild>
-                      <NavLink
-                        to={item.to}
-                        className={cn(
-                          'flex items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-2 text-[13px] font-medium transition-colors',
-                          collapsed && 'justify-center px-0',
-                          isActive
-                            ? 'bg-[var(--surface-active)] text-[var(--text-primary)]'
-                            : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
-                        )}
-                      >
-                        <span className="relative shrink-0">
-                          <Icon className="h-4 w-4" strokeWidth={1.75} />
-                          {collapsed && count > 0 && (
-                            <span
+            {settingsMode ? (
+              SETTINGS_NAV_GROUPS.map((group) => (
+                <div key={group.id} className="mb-3 last:mb-0">
+                  {!collapsed && (
+                    <div
+                      className={cn(
+                        'mb-1.5 px-2.5 text-[12px] font-semibold text-[var(--text-muted)]',
+                        !isZh && 'uppercase tracking-[0.05em]',
+                      )}
+                    >
+                      {t(group.translationKey)}
+                    </div>
+                  )}
+                  <div className="space-y-0.5">
+                    {group.sections.map((section) => {
+                      const Icon = settingsSectionIcons[section];
+                      const sectionPath = resolveSettingsPath(section);
+                      const isActive =
+                        location.pathname.replace(/\/+$/, '') === sectionPath;
+                      return (
+                        <Tooltip.Root key={section}>
+                          <Tooltip.Trigger asChild>
+                            <NavLink
+                              to={sectionPath}
                               className={cn(
-                                'absolute -right-2 -top-2 min-w-[16px] rounded-full border border-[var(--surface-sidebar)] px-1 text-center text-[12px] font-mono-tabular font-semibold leading-[14px]',
-                                item.tone === 'warning'
-                                  ? 'bg-[var(--status-warning-bg)] text-[var(--status-warning-fg)]'
-                                  : 'bg-[var(--status-info-bg)] text-[var(--status-info-fg)]',
+                                'flex items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-2 text-[13px] font-medium transition-colors',
+                                collapsed && 'justify-center px-0',
+                                isActive
+                                  ? 'bg-[var(--surface-active)] text-[var(--text-primary)]'
+                                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
                               )}
                             >
-                              {count}
-                            </span>
-                          )}
-                        </span>
-                        {!collapsed && (
-                          <>
-                            <span className="flex-1 truncate">{t(item.translationKey)}</span>
-                            {count > 0 && (
-                              <span
-                                className={cn(
-                                  'rounded-full border px-1.5 py-0.5 text-[12px] font-mono-tabular font-semibold leading-none',
-                                  item.tone === 'warning'
-                                    ? 'border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning-fg)]'
-                                    : 'border-[var(--status-info-border)] bg-[var(--status-info-bg)] text-[var(--status-info-fg)]',
-                                )}
+                              <Icon className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                              {!collapsed && (
+                                <span className="flex-1 truncate">
+                                  {t(breadcrumbKeys[section])}
+                                </span>
+                              )}
+                            </NavLink>
+                          </Tooltip.Trigger>
+                          {collapsed && (
+                            <Tooltip.Portal>
+                              <Tooltip.Content
+                                className="z-50 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+                                side="right"
+                                sideOffset={8}
                               >
-                                {count}
-                              </span>
+                                {t(breadcrumbKeys[section])}
+                              </Tooltip.Content>
+                            </Tooltip.Portal>
+                          )}
+                        </Tooltip.Root>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))
+            ) : (
+              <>
+                <div
+                  className={cn(
+                    'mb-1.5 px-2.5 text-[12px] font-semibold text-[var(--text-muted)]',
+                    !isZh && 'uppercase tracking-[0.05em]',
+                  )}
+                >
+                  {collapsed ? '' : t('nav.delivery')}
+                </div>
+                <div className="space-y-0.5">
+                  {PRIMARY_NAV_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    const isActive =
+                      location.pathname === item.to || location.pathname.startsWith(`${item.to}/`);
+                    const count = item.countKey ? counts[item.countKey] : 0;
+                    return (
+                      <Tooltip.Root key={item.to}>
+                        <Tooltip.Trigger asChild>
+                          <NavLink
+                            to={item.to}
+                            className={cn(
+                              'flex items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-2 text-[13px] font-medium transition-colors',
+                              collapsed && 'justify-center px-0',
+                              isActive
+                                ? 'bg-[var(--surface-active)] text-[var(--text-primary)]'
+                                : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
                             )}
-                          </>
+                          >
+                            <span className="relative shrink-0">
+                              <Icon className="h-4 w-4" strokeWidth={1.75} />
+                              {collapsed && count > 0 && (
+                                <span
+                                  className={cn(
+                                    'absolute -right-2 -top-2 min-w-[16px] rounded-full border border-[var(--surface-sidebar)] px-1 text-center text-[12px] font-mono-tabular font-semibold leading-[14px]',
+                                    item.tone === 'warning'
+                                      ? 'bg-[var(--status-warning-bg)] text-[var(--status-warning-fg)]'
+                                      : 'bg-[var(--status-info-bg)] text-[var(--status-info-fg)]',
+                                  )}
+                                >
+                                  {count}
+                                </span>
+                              )}
+                            </span>
+                            {!collapsed && (
+                              <>
+                                <span className="flex-1 truncate">{t(item.translationKey)}</span>
+                                {count > 0 && (
+                                  <span
+                                    className={cn(
+                                      'rounded-full border px-1.5 py-0.5 text-[12px] font-mono-tabular font-semibold leading-none',
+                                      item.tone === 'warning'
+                                        ? 'border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning-fg)]'
+                                        : 'border-[var(--status-info-border)] bg-[var(--status-info-bg)] text-[var(--status-info-fg)]',
+                                    )}
+                                  >
+                                    {count}
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </NavLink>
+                        </Tooltip.Trigger>
+                        {collapsed && (
+                          <Tooltip.Portal>
+                            <Tooltip.Content
+                              className="z-50 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+                              side="right"
+                              sideOffset={8}
+                            >
+                              {t(item.translationKey)}
+                            </Tooltip.Content>
+                          </Tooltip.Portal>
                         )}
-                      </NavLink>
-                    </Tooltip.Trigger>
-                    {collapsed && (
-                      <Tooltip.Portal>
-                        <Tooltip.Content
-                          className="z-50 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
-                          side="right"
-                          sideOffset={8}
-                        >
-                          {t(item.translationKey)}
-                        </Tooltip.Content>
-                      </Tooltip.Portal>
-                    )}
-                  </Tooltip.Root>
-                );
-              })}
-            </div>
+                      </Tooltip.Root>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </nav>
 
           <div className="shrink-0 space-y-1.5 border-t border-[var(--border-subtle)] p-2">
@@ -422,32 +599,34 @@ export function AppShell(): React.ReactElement {
               </DropdownMenu.Portal>
             </DropdownMenu.Root>
 
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
-                <NavLink
-                  to={resolveSettingsPath('general')}
-                  aria-label={t('nav.settings')}
-                  className={cn(
-                    'flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
-                    collapsed && 'justify-center px-0',
-                  )}
-                >
-                  <Settings className="h-4 w-4 shrink-0" />
-                  {!collapsed && <span>{t('nav.settings')}</span>}
-                </NavLink>
-              </Tooltip.Trigger>
-              {collapsed && (
-                <Tooltip.Portal>
-                  <Tooltip.Content
-                    className="z-50 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
-                    side="right"
-                    sideOffset={8}
+            {!settingsMode && (
+              <Tooltip.Root>
+                <Tooltip.Trigger asChild>
+                  <NavLink
+                    to={resolveSettingsPath('general')}
+                    aria-label={t('nav.settings')}
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
+                      collapsed && 'justify-center px-0',
+                    )}
                   >
-                    {t('nav.settings')}
-                  </Tooltip.Content>
-                </Tooltip.Portal>
-              )}
-            </Tooltip.Root>
+                    <Settings className="h-4 w-4 shrink-0" />
+                    {!collapsed && <span>{t('nav.settings')}</span>}
+                  </NavLink>
+                </Tooltip.Trigger>
+                {collapsed && (
+                  <Tooltip.Portal>
+                    <Tooltip.Content
+                      className="z-50 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+                      side="right"
+                      sideOffset={8}
+                    >
+                      {t('nav.settings')}
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                )}
+              </Tooltip.Root>
+            )}
 
             <Tooltip.Root>
               <Tooltip.Trigger asChild>
@@ -491,7 +670,9 @@ export function AppShell(): React.ReactElement {
           <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--surface-sidebar)] px-5">
             <div className="flex min-w-0 items-center gap-2 text-[13px]">
               <span className="hidden truncate text-[var(--text-muted)] sm:inline">
-                {activeProject ? activeProject.forgeRepoId : t('nav.console')}
+                {breadcrumbPrefix.kind === 'translation'
+                  ? t(breadcrumbPrefix.key)
+                  : breadcrumbPrefix.text}
               </span>
               <span className="hidden text-[var(--text-muted)] sm:inline">/</span>
               <span className="truncate font-semibold text-[var(--text-primary)]">
