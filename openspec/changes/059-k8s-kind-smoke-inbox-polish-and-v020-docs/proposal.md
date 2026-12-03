@@ -5,6 +5,7 @@ Complete the final `v0.2.0` milestone deliverables: align Helm `values.yaml` `wo
 
 ## Target Paths
 - `deploy/k8s/helm/aidevos-open/values.yaml`
+- `deploy/k8s/helm/aidevos-open/values-kind.yaml`
 - `scripts/verify-k8s-kind-smoke.mjs`
 - `package.json`
 - `apps/web/src/features/reviews/ReviewQueuePage.tsx`
