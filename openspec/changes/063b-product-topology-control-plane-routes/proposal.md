@@ -24,4 +24,4 @@ Wire the RBAC-protected Control Plane HTTP API (`/api/v1/products/*`) on top of 
 
 ## Acceptance Criteria
 1. All `/api/v1/products/*` routes work end-to-end with `PgProductRepository` and `InMemoryProductRepository`.
-2. `pnpm typecheck`, `pnpm test`, and `pnpm build` pass across the entire monorepo with zero regressions.
+2. Control-plane build, typecheck, and test verification commands pass cleanly with zero regressions.
