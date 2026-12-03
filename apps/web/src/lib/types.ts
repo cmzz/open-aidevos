@@ -6,7 +6,98 @@ export interface Project {
   forgeInstance: string;
   forgeRepoId: string;
   defaultBranch: string;
-  localRepoPath?: string;
+  forgeSecretRef?: string | null;
+  localRepoPath?: string | null;
+}
+
+export interface RoutingPreset {
+  id: string;
+  name: string;
+  backend: string;
+  model: string;
+  reviewerBackend?: string;
+  reviewerModel?: string;
+  wireApi?: string;
+  gatewayRoute?: string;
+}
+
+export interface OrgSettingsDocument {
+  defaultLocale?: 'en-US' | 'zh-CN';
+  defaultBackend?: string;
+  defaultModel?: string;
+  defaultReviewerModel?: string;
+  routingPresets?: RoutingPreset[];
+}
+
+export interface UpdateProjectInput {
+  forgeKind?: ForgeKind;
+  forgeInstance?: string;
+  forgeRepoId?: string;
+  defaultBranch?: string;
+  forgeSecretRef?: string | null;
+  secretRef?: string | null;
+  localRepoPath?: string | null;
+}
+
+export interface ProjectConnectionTestResult {
+  ok: boolean;
+  latencyMs: number;
+  defaultBranch: string;
+  headSha?: string | null;
+  message: string;
+}
+
+export interface ProjectRefsSnapshot {
+  projectId: string;
+  defaultBranch: string;
+  headSha: string | null;
+  refs: Array<{ name: string; sha: string } | string>;
+}
+
+export type TrackerKind = 'jira' | 'linear' | 'github' | 'gitlab' | 'gitea';
+
+export interface TrackerConnection {
+  id: string;
+  trackerKind: TrackerKind;
+  name: string;
+  baseUrl: string;
+  secretRef: string;
+  config?: Record<string, unknown>;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateTrackerConnectionInput {
+  trackerKind: TrackerKind;
+  name: string;
+  baseUrl: string;
+  secretRef: string;
+  config?: Record<string, unknown>;
+  enabled?: boolean;
+}
+
+export interface UpdateTrackerConnectionInput {
+  trackerKind?: TrackerKind;
+  name?: string;
+  baseUrl?: string;
+  secretRef?: string;
+  config?: Record<string, unknown>;
+  enabled?: boolean;
+}
+
+export interface TrackerConnectionTestResult {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}
+
+export interface UpdateCapacityPolicyInput {
+  maxConcurrentRuns: number;
+  maxConcurrentTasks: number;
+  maxReworkLoops: number;
+  sandboxTimeoutSec: number;
+  dailyTokenBudget: number;
 }
 
 export interface SpecLintIssue {
@@ -50,6 +141,7 @@ export interface WorkflowTemplate {
   id: string;
   slug: string;
   version: number;
+  enabled?: boolean;
   definitionSha?: string;
   definition: {
     name: string;
@@ -278,15 +370,18 @@ export interface HealthInfo {
   forges?: string[];
 }
 
+export interface CapacityPolicy {
+  id?: string;
+  scope?: string;
+  maxConcurrentRuns?: number;
+  maxConcurrentTasks?: number;
+  maxReworkLoops?: number;
+  sandboxTimeoutSec?: number;
+  dailyTokenBudget?: number;
+}
+
 export interface CapacitySnapshot {
-  quotaPolicies: Array<{
-    id?: string;
-    scope?: string;
-    maxConcurrentRuns?: number;
-    maxConcurrentTasks?: number;
-    maxReworkLoops?: number;
-    sandboxTimeoutSec?: number;
-  }>;
+  quotaPolicies: CapacityPolicy[];
   activeRuns: number;
   queuedRuns: number;
   activeLocks: Array<{

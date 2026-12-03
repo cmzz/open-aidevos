@@ -4,20 +4,30 @@ import type {
   AuthMeResponse,
   AuthSessionResponse,
   AuthStatusInfo,
+  CapacityPolicy,
   CapacitySnapshot,
   CompiledIssueDraft,
   CreateApiTokenInput,
+  CreateTrackerConnectionInput,
   CreatedApiTokenResponse,
   EvidenceResponse,
   IssueIntake,
   LoginLocalInput,
+  OrgSettingsDocument,
   OverlapPreview,
   OrgMemberEntry,
   OrgMembership,
   Project,
+  ProjectConnectionTestResult,
+  ProjectRefsSnapshot,
   RunSummary,
   SetupLocalAdminInput,
   SpecRevision,
+  TrackerConnection,
+  TrackerConnectionTestResult,
+  UpdateCapacityPolicyInput,
+  UpdateProjectInput,
+  UpdateTrackerConnectionInput,
   WorkflowTemplate,
 } from './types';
 
@@ -70,6 +80,11 @@ export interface TemplateValidationResult {
   definitionSha: string;
   entryNodeKeys: string[];
   topologicalOrder: string[];
+}
+
+export interface ResourceLockReleaseResult {
+  released: boolean;
+  lockKey: string;
 }
 
 async function requestJson<T>(
@@ -240,12 +255,104 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
       forgeInstance: string;
       forgeRepoId: string;
       defaultBranch: string;
+      forgeSecretRef?: string;
       localRepoPath?: string;
     }): Promise<Project> => {
       return requestJson<Project>(
         '/api/v1/projects',
         getHeaders,
         { method: 'POST', body: JSON.stringify(payload) },
+        onUnauthorized,
+      );
+    },
+    getOrgSettings: async (): Promise<OrgSettingsDocument> => {
+      const data = await requestJson<OrgSettingsDocument | { settings: OrgSettingsDocument }>(
+        '/api/v1/settings',
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+      return 'settings' in data ? data.settings : data;
+    },
+    updateOrgSettings: async (input: OrgSettingsDocument): Promise<OrgSettingsDocument> => {
+      const data = await requestJson<OrgSettingsDocument | { settings: OrgSettingsDocument }>(
+        '/api/v1/settings',
+        getHeaders,
+        { method: 'PUT', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return 'settings' in data ? data.settings : data;
+    },
+    updateProject: async (projectId: string, input: UpdateProjectInput): Promise<Project> => {
+      return requestJson<Project>(
+        `/api/v1/projects/${encodeURIComponent(projectId)}`,
+        getHeaders,
+        { method: 'PATCH', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    deleteProject: async (projectId: string): Promise<void> => {
+      await requestJson<null>(
+        `/api/v1/projects/${encodeURIComponent(projectId)}`,
+        getHeaders,
+        { method: 'DELETE' },
+        onUnauthorized,
+      );
+    },
+    testProjectConnection: async (projectId: string): Promise<ProjectConnectionTestResult> => {
+      return requestJson<ProjectConnectionTestResult>(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/test-connection`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify({}) },
+        onUnauthorized,
+      );
+    },
+    getProjectRefs: async (projectId: string): Promise<ProjectRefsSnapshot> => {
+      return requestJson<ProjectRefsSnapshot>(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/refs`,
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+    },
+    listTrackers: async (): Promise<TrackerConnection[]> => {
+      const data = await requestJson<
+        TrackerConnection[] | { trackers?: TrackerConnection[] }
+      >('/api/v1/settings/trackers', getHeaders, { method: 'GET' }, onUnauthorized);
+      return Array.isArray(data) ? data : data.trackers ?? [];
+    },
+    createTracker: async (input: CreateTrackerConnectionInput): Promise<TrackerConnection> => {
+      return requestJson<TrackerConnection>(
+        '/api/v1/settings/trackers',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    updateTracker: async (
+      trackerId: string,
+      input: UpdateTrackerConnectionInput,
+    ): Promise<TrackerConnection> => {
+      return requestJson<TrackerConnection>(
+        `/api/v1/settings/trackers/${encodeURIComponent(trackerId)}`,
+        getHeaders,
+        { method: 'PATCH', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    deleteTracker: async (trackerId: string): Promise<void> => {
+      await requestJson<null>(
+        `/api/v1/settings/trackers/${encodeURIComponent(trackerId)}`,
+        getHeaders,
+        { method: 'DELETE' },
+        onUnauthorized,
+      );
+    },
+    testTracker: async (trackerId: string): Promise<TrackerConnectionTestResult> => {
+      return requestJson<TrackerConnectionTestResult>(
+        `/api/v1/settings/trackers/${encodeURIComponent(trackerId)}/test`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify({}) },
         onUnauthorized,
       );
     },
@@ -332,6 +439,25 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
         onUnauthorized,
       );
       return data.templates ?? [];
+    },
+    createTemplate: async (definition: Record<string, unknown>): Promise<WorkflowTemplate> => {
+      return requestJson<WorkflowTemplate>(
+        '/api/v1/templates',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(definition) },
+        onUnauthorized,
+      );
+    },
+    toggleTemplateEnabled: async (
+      templateId: string,
+      enabled: boolean,
+    ): Promise<WorkflowTemplate> => {
+      return requestJson<WorkflowTemplate>(
+        `/api/v1/templates/${encodeURIComponent(templateId)}`,
+        getHeaders,
+        { method: 'PATCH', body: JSON.stringify({ enabled }) },
+        onUnauthorized,
+      );
     },
     validateTemplate: async (definition: Record<string, unknown>): Promise<TemplateValidationResult> => {
       return requestJson<TemplateValidationResult>(
@@ -445,6 +571,23 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
         if (err instanceof ApiError && err.status === 404) return null;
         throw err;
       }
+    },
+    updateCapacityPolicy: async (input: UpdateCapacityPolicyInput): Promise<CapacityPolicy> => {
+      const data = await requestJson<CapacityPolicy | { policy: CapacityPolicy }>(
+        '/api/v1/capacity/policy',
+        getHeaders,
+        { method: 'PUT', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return 'policy' in data ? data.policy : data;
+    },
+    releaseResourceLock: async (lockKey: string): Promise<ResourceLockReleaseResult> => {
+      return requestJson<ResourceLockReleaseResult>(
+        `/api/v1/capacity/locks/${encodeURIComponent(lockKey)}`,
+        getHeaders,
+        { method: 'DELETE' },
+        onUnauthorized,
+      );
     },
     reapExpiredLeases: async (): Promise<LeaseReapResult> => {
       return requestJson<LeaseReapResult>(

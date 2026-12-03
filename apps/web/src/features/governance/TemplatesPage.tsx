@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, CheckCircle2, Code2, ShieldCheck, Workflow } from 'lucide-react';
 import { ShaPill } from '../../components/domain/ShaPill';
 import { SopPipelineTrack } from '../../components/domain/SopPipelineTrack';
@@ -7,6 +8,7 @@ import { Button } from '../../components/ui/Button';
 import { Drawer } from '../../components/ui/Drawer';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Textarea } from '../../components/ui/Input';
+import { useToast } from '../../components/ui/Toast';
 import type { TemplateValidationResult } from '../../lib/api';
 import { useI18n } from '../../lib/i18n';
 import type { WorkflowTemplate } from '../../lib/types';
@@ -23,12 +25,16 @@ function parseContractDefinition(value: string): Record<string, unknown> {
 export function TemplatesPage({ embedded = false }: { embedded?: boolean }): React.ReactElement {
   const { api, templates } = useWorkspace();
   const { t } = useI18n();
+  const queryClient = useQueryClient();
+  const { pushToast } = useToast();
   const [inspectTemplate, setInspectTemplate] = useState<WorkflowTemplate | null>(null);
   const [validateOpen, setValidateOpen] = useState(false);
   const [definitionText, setDefinitionText] = useState('');
   const [validating, setValidating] = useState(false);
   const [validationResult, setValidationResult] = useState<TemplateValidationResult | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [registering, setRegistering] = useState(false);
+  const [templateActionId, setTemplateActionId] = useState('');
 
   async function validateContract(event: React.FormEvent): Promise<void> {
     event.preventDefault();
@@ -43,6 +49,37 @@ export function TemplatesPage({ embedded = false }: { embedded?: boolean }): Rea
       setValidationError(err instanceof Error ? err.message : t('errors.templateValidation'));
     } finally {
       setValidating(false);
+    }
+  }
+
+  async function registerTemplate(): Promise<void> {
+    setRegistering(true);
+    setValidationError(null);
+    try {
+      const definition = parseContractDefinition(definitionText);
+      await api.createTemplate(definition);
+      await queryClient.invalidateQueries({ queryKey: ['templates'] });
+      setValidateOpen(false);
+      setDefinitionText('');
+      setValidationResult(null);
+      pushToast('ok', t('settings.templateCreated'));
+    } catch (err) {
+      setValidationError(err instanceof Error ? err.message : t('settings.templateCreateFailed'));
+    } finally {
+      setRegistering(false);
+    }
+  }
+
+  async function toggleTemplateEnabled(template: WorkflowTemplate): Promise<void> {
+    setTemplateActionId(template.id);
+    try {
+      await api.toggleTemplateEnabled(template.id, !(template.enabled ?? true));
+      await queryClient.invalidateQueries({ queryKey: ['templates'] });
+      pushToast('ok', t('settings.templateAvailabilityUpdated'));
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : t('settings.templateAvailabilityFailed'));
+    } finally {
+      setTemplateActionId('');
     }
   }
 
@@ -90,6 +127,9 @@ export function TemplatesPage({ embedded = false }: { embedded?: boolean }): Rea
                     <Badge variant="info" className="font-mono-tabular">
                       v{tpl.version}
                     </Badge>
+                    <Badge variant={(tpl.enabled ?? true) ? 'success' : 'neutral'}>
+                      {(tpl.enabled ?? true) ? t('common.enabled') : t('common.disabled')}
+                    </Badge>
                     {tpl.definition.maxRework !== undefined && (
                       <Badge variant="neutral" className="font-mono-tabular">
                         {t('settings.maxReworkLoops')}: {tpl.definition.maxRework}
@@ -104,6 +144,14 @@ export function TemplatesPage({ embedded = false }: { embedded?: boolean }): Rea
 
                 <div className="flex items-center gap-2">
                   {tpl.definitionSha && <ShaPill label="DEF" sha={tpl.definitionSha} length={10} />}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={templateActionId === tpl.id}
+                    onClick={() => void toggleTemplateEnabled(tpl)}
+                  >
+                    {(tpl.enabled ?? true) ? t('settings.disable') : t('settings.enable')}
+                  </Button>
                   <Button size="sm" variant="secondary" onClick={() => setInspectTemplate(tpl)}>
                     <Code2 className="h-3.5 w-3.5" />
                     {t('settings.templateJson')}
@@ -200,6 +248,13 @@ export function TemplatesPage({ embedded = false }: { embedded?: boolean }): Rea
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setValidateOpen(false)}>
               {t('common.close')}
+            </Button>
+            <Button
+              variant="secondary"
+              loading={registering}
+              onClick={() => void registerTemplate()}
+            >
+              {t('settings.registerTemplate')}
             </Button>
             <Button type="submit" variant="primary" loading={validating}>
               {t('settings.validate')}
