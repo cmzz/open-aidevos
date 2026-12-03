@@ -38,8 +38,16 @@ spec:
               value: {{ .Values.worker.concurrencyPerWorker | quote }}
             - name: SANDBOX_PROVIDER
               value: {{ .Values.worker.sandboxProvider | quote }}
+            - name: SANDBOX_IMAGE
+              value: {{ .Values.worker.sandboxImage | quote }}
+            - name: K8S_SANDBOX_WORKSPACE_PVC
+              value: {{ .Values.worker.workspacePvcName | quote }}
+            - name: SANDBOX_WORKSPACE_ROOT
+              value: {{ .Values.worker.workspaceRoot | quote }}
+            {{ if .Values.worker.runtimeClassName }}
             - name: K8S_RUNTIME_CLASS
               value: {{ .Values.worker.runtimeClassName | quote }}
+            {{ end }}
             - name: K8S_NAMESPACE
               valueFrom:
                 fieldRef:
@@ -66,6 +74,8 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: sandbox-workspace
+              mountPath: {{ .Values.worker.workspaceRoot | quote }}
             - name: corp-ca
               mountPath: /etc/ssl/corp-ca
               readOnly: true
@@ -73,6 +83,10 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 128Mi
+        - name: sandbox-workspace
+          persistentVolumeClaim:
+            claimName: {{ .Values.worker.workspacePvcName }}
         - name: corp-ca
           configMap:
             name: {{ .Values.llmGateway.caBundleConfigMap }}
+            optional: true

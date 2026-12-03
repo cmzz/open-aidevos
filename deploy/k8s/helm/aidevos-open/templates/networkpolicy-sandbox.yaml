@@ -48,10 +48,10 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: llm-gateway
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.gatewayNamespace | quote }}
           podSelector:
             matchLabels:
-              app.kubernetes.io/component: llm-gateway
+{{ toYaml .Values.networkPolicy.gatewayPodSelector | nindent 14 }}
       ports:
         - protocol: TCP
           port: 443

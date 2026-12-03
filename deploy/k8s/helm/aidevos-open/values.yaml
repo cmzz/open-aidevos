@@ -6,20 +6,29 @@ controlPlane:
   oidcIssuer: "https://sso.corp.internal"
   oidcAudience: "aidevos-open"
   oidcJwksUri: "https://sso.corp.internal/.well-known/jwks.json"
+  # hmac | kms
   attestationMode: kms
 
 worker:
   replicas: 4
   image: ghcr.io/cmzz/open-aidevos-worker:1.0.0
+  sandboxImage: "node:24-alpine"
   concurrencyPerWorker: 5
   sandboxProvider: kubernetes
   runtimeClassName: kata
+  workspacePvcName: "aidevos-open-workspace"
+  workspaceRoot: "/shared-workspaces"
 
 llmGateway:
   endpoint: "https://llm.corp.internal/v1"
   protocol: openai-compatible
   network: air_gapped
   caBundleConfigMap: "corp-root-ca"
+
+networkPolicy:
+  gatewayNamespace: "llm-gateway"
+  gatewayPodSelector:
+    app.kubernetes.io/component: llm-gateway
 
 secrets:
   postgresSecretName: "aidevos-open-pg-app"

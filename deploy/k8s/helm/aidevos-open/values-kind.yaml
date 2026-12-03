@@ -1,0 +1,11 @@
+controlPlane:
+  replicas: 1
+  authMode: dev
+  attestationMode: hmac
+
+worker:
+  replicas: 1
+  runtimeClassName: ""
+  sandboxImage: "node:24-alpine"
+  workspacePvcName: "aidevos-open-workspace"
+  workspaceRoot: "/shared-workspaces"
