@@ -106,6 +106,7 @@ export interface ClaimedPayload {
       backend?: CoderBackendName;
       model?: string;
       modelRoute?: string;
+      wireApi?: 'responses' | 'chat';
       readOnly?: boolean;
       commands?: string[];
       immutablePaths?: string[];
@@ -750,7 +751,7 @@ export async function runWorkerOnce(options: {
             readOnly: true,
             baseEnv: { ...gateway.gatewayEnv, ...gateway.sentinelEnv },
             gatewayUrl: gateway.gatewayEndpoint,
-            wireApi: gateway.wireApi,
+            wireApi: task.input.wireApi ?? gateway.wireApi,
             containerized: true,
             customCommandTemplate: process.env.INTERNAL_CLI_CMD,
           });
@@ -858,7 +859,10 @@ export async function runWorkerOnce(options: {
           process.env.DEFAULT_AGENT_MODEL?.trim() ||
           process.env.CODEX_MODEL?.trim();
         const cliBackend =
-          reviewerBackend === 'claude-code' || reviewerBackend === 'codex' || reviewerBackend === 'opencode'
+          reviewerBackend === 'claude-code' ||
+          reviewerBackend === 'codex' ||
+          reviewerBackend === 'opencode' ||
+          reviewerBackend === 'internal-cli'
             ? reviewerBackend
             : 'codex';
         const missionPrompt = buildSpecAuditorMissionPrompt({
@@ -883,8 +887,9 @@ export async function runWorkerOnce(options: {
           readOnly: true,
           baseEnv: { ...gateway.gatewayEnv, ...gateway.sentinelEnv },
           gatewayUrl: gateway.gatewayEndpoint,
-          wireApi: gateway.wireApi,
+          wireApi: task.input.wireApi ?? gateway.wireApi,
           containerized: true,
+          customCommandTemplate: process.env.INTERNAL_CLI_CMD,
         });
 
         const reviewCmd =
@@ -1086,7 +1091,7 @@ export async function runWorkerOnce(options: {
           readOnly: false,
           baseEnv: { ...gateway.gatewayEnv, ...gateway.sentinelEnv },
           gatewayUrl: gateway.gatewayEndpoint,
-          wireApi: gateway.wireApi,
+          wireApi: task.input.wireApi ?? gateway.wireApi,
           containerized: true,
           customCommandTemplate: process.env.INTERNAL_CLI_CMD,
         });

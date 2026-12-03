@@ -63,4 +63,34 @@ describe('@aidevos-open/sandbox zero-secret hardening', () => {
       OPENAI_BASE_URL: 'http://demo-gateway:4199/v1',
     });
   });
+
+  it('preserves non-secret runtime controls while stripping all secret channels', () => {
+    const runtimeControls = {
+      AIDEVOS_MISSION_PROMPT: 'Implement the declared change',
+      AIDEVOS_MODEL: 'auto/gpt-6.1-sol',
+      AIDEVOS_READ_ONLY: '1',
+      AIDEVOS_GATEWAY_URL: 'http://demo-gateway:4199/v1',
+      AIDEVOS_BASE_SHA: 'a'.repeat(40),
+      AIDEVOS_RESERVED_CHANGE_KEY: '053-sandbox-env-repo-scanner-and-multi-cli-hardening',
+      NPM_CONFIG_REGISTRY: 'https://npm.internal.example/repository/npm/',
+      NO_COLOR: '1',
+      FORCE_COLOR: '0',
+      OPENCODE_CONFIG_CONTENT: '{"permission":{"edit":"deny"}}',
+      OPENCODE_DISABLE_AUTOUPDATE: '1',
+    };
+
+    const filtered = filterSandboxEnv({
+      ...runtimeControls,
+      DATABASE_URL: 'postgres://leaked',
+      DOCKER_HOST: 'unix:///var/run/docker.sock',
+      GITHUB_TOKEN: 'ghp_leaked',
+      GHE_TOKEN: 'ghp_leaked',
+      GITLAB_TOKEN: 'ghp_leaked',
+      GITEA_TOKEN: 'ghp_leaked',
+      OPENAI_API_KEY: 'sk-real-secret-key',
+      ANTHROPIC_API_KEY: 'sk-ant-real-secret',
+    });
+
+    expect(filtered).toEqual(runtimeControls);
+  });
 });
