@@ -1,21 +1,24 @@
 import React, { useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import {
   Check,
   ChevronDown,
   FolderGit2,
+  KeyRound,
   Languages,
+  LogOut,
   Monitor,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
-  Radio,
   Search,
   Settings,
   Sun,
+  UserRound,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { cn } from '../../lib/cn';
@@ -64,7 +67,7 @@ export { SETTINGS_SECTIONS, resolveSettingsPath } from '../../lib/workspace';
 export { PRIMARY_NAV_ITEMS };
 
 export function AppShell(): React.ReactElement {
-  const { auth } = useAuth();
+  const { auth, authStatus, logout, membershipRole, user } = useAuth();
   const { theme, cycleTheme } = useTheme();
   const { formatEnum, isZh, t, toggleLocale } = useI18n();
   const {
@@ -72,11 +75,11 @@ export function AppShell(): React.ReactElement {
     activeProject,
     setActiveProjectId,
     runs,
-    sseConnected,
     openSettings,
     setCommandOpen,
   } = useWorkspace();
   const location = useLocation();
+  const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
 
   useEffect(() => {
@@ -105,6 +108,7 @@ export function AppShell(): React.ReactElement {
         run.state === 'queued' || run.state === 'running' || run.state === 'publishing',
     ).length,
   };
+  const accountAuthMode = authStatus?.authMode ?? auth?.authMode;
 
   return (
     <Tooltip.Provider delayDuration={250}>
@@ -330,55 +334,89 @@ export function AppShell(): React.ReactElement {
               </Tooltip.Root>
             )}
 
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
                 <button
                   type="button"
-                  onClick={() => openSettings('auth')}
-                  aria-label={sseConnected ? t('common.success') : t('common.warning')}
+                  aria-label={t('nav.userMenu')}
                   className={cn(
                     'flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)]',
                     collapsed && 'justify-center px-0',
                   )}
                 >
-                  <span className="relative shrink-0">
-                    <Radio className="h-4 w-4 text-[var(--text-secondary)]" />
-                    <span
-                      className={cn(
-                        'absolute -right-1 -top-1 h-2 w-2 rounded-full border-2 border-[var(--surface-sidebar)]',
-                        sseConnected
-                          ? 'bg-[var(--status-success-fg)]'
-                          : 'animate-pulse bg-[var(--status-warning-fg)]',
-                      )}
-                    />
-                  </span>
+                  <UserRound className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
                   {!collapsed && (
                     <>
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                          {auth?.subject ?? t('common.loading')}
+                          {user?.displayName ?? auth?.subject ?? t('common.loading')}
                         </div>
-                        <div className="truncate font-mono-tabular text-[12px] text-[var(--text-muted)]">
-                          {formatEnum('authMode', auth?.authMode)}
+                        <div className="truncate text-[11px] text-[var(--text-muted)]">
+                          {user?.email ?? formatEnum('authMode', accountAuthMode)}
                         </div>
                       </div>
-                      <Settings className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                      <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                     </>
                   )}
                 </button>
-              </Tooltip.Trigger>
-              {collapsed && (
-                <Tooltip.Portal>
-                  <Tooltip.Content
-                    className="z-50 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
-                    side="right"
-                    sideOffset={8}
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content
+                  align={collapsed ? 'end' : 'start'}
+                  side={collapsed ? 'right' : 'top'}
+                  sideOffset={8}
+                  className="z-50 w-[270px] rounded-[var(--radius-md)] border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1.5 shadow-[var(--shadow-popover)]"
+                >
+                  <div className="px-2 py-2">
+                    <div className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                      {user?.displayName ?? auth?.subject ?? t('auth.account')}
+                    </div>
+                    <div className="mt-0.5 truncate text-[12px] text-[var(--text-muted)]">
+                      {user?.email ?? t('common.unknown')}
+                    </div>
+                    <span className="mt-2 inline-flex rounded-[var(--radius-xs)] border border-[var(--accent-primary-border)] bg-[var(--accent-primary-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-primary-text)]">
+                      {membershipRole
+                        ? formatEnum('memberRole', membershipRole)
+                        : formatEnum('authMode', accountAuthMode)}
+                    </span>
+                  </div>
+                  <DropdownMenu.Separator className="my-1 h-px bg-[var(--border-subtle)]" />
+                  <DropdownMenu.Item
+                    onSelect={() => navigate(resolveSettingsPath('tokens'))}
+                    className="flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-2 text-[12px] text-[var(--text-secondary)] outline-none hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                   >
-                    {sseConnected ? t('common.success') : t('common.warning')}
-                  </Tooltip.Content>
-                </Tooltip.Portal>
-              )}
-            </Tooltip.Root>
+                    <KeyRound className="h-4 w-4" />
+                    {t('auth.manageTokens')}
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    onSelect={() => navigate(resolveSettingsPath('members'))}
+                    className="flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-2 text-[12px] text-[var(--text-secondary)] outline-none hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Users className="h-4 w-4" />
+                    {t('auth.manageMembers')}
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    onSelect={() => navigate(resolveSettingsPath('auth'))}
+                    className="flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-2 text-[12px] text-[var(--text-secondary)] outline-none hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Settings className="h-4 w-4" />
+                    {t('auth.authenticationSettings')}
+                  </DropdownMenu.Item>
+                  {accountAuthMode !== 'dev' && (
+                    <>
+                      <DropdownMenu.Separator className="my-1 h-px bg-[var(--border-subtle)]" />
+                      <DropdownMenu.Item
+                        onSelect={() => void logout()}
+                        className="flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-2 text-[12px] text-[var(--status-danger-fg)] outline-none hover:bg-[var(--status-danger-bg)]"
+                      >
+                        <LogOut className="h-4 w-4" />
+                        {t('auth.signOut')}
+                      </DropdownMenu.Item>
+                    </>
+                  )}
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
 
             <Tooltip.Root>
               <Tooltip.Trigger asChild>

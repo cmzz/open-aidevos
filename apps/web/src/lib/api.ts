@@ -1,11 +1,22 @@
 import type {
+  AddOrgMemberInput,
+  ApiTokenSummary,
+  AuthMeResponse,
+  AuthSessionResponse,
+  AuthStatusInfo,
   CapacitySnapshot,
   CompiledIssueDraft,
+  CreateApiTokenInput,
+  CreatedApiTokenResponse,
   EvidenceResponse,
   IssueIntake,
+  LoginLocalInput,
   OverlapPreview,
+  OrgMemberEntry,
+  OrgMembership,
   Project,
   RunSummary,
+  SetupLocalAdminInput,
   SpecRevision,
   WorkflowTemplate,
 } from './types';
@@ -73,6 +84,7 @@ async function requestJson<T>(
   }
   const res = await fetch(url, {
     ...init,
+    credentials: 'same-origin',
     headers: getHeaders({ ...extraHeaders, ...(init.headers as Record<string, string> | undefined) }),
   });
 
@@ -108,6 +120,117 @@ async function requestJson<T>(
 
 export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () => void) {
   return {
+    getAuthStatus: async (): Promise<AuthStatusInfo> => {
+      return requestJson<AuthStatusInfo>(
+        '/api/v1/auth/status',
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+    },
+    getAuthMe: async (): Promise<AuthMeResponse> => {
+      return requestJson<AuthMeResponse>(
+        '/api/v1/auth/me',
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+    },
+    setupLocalAdmin: async (input: SetupLocalAdminInput): Promise<AuthSessionResponse> => {
+      return requestJson<AuthSessionResponse>(
+        '/api/v1/auth/setup',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    loginLocal: async (input: LoginLocalInput): Promise<AuthSessionResponse> => {
+      return requestJson<AuthSessionResponse>(
+        '/api/v1/auth/login',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    logoutSession: async (): Promise<{ ok: boolean }> => {
+      return requestJson<{ ok: boolean }>(
+        '/api/v1/auth/logout',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify({}) },
+        onUnauthorized,
+      );
+    },
+    switchOrg: async (
+      orgId: string,
+    ): Promise<{ identity: AuthMeResponse['identity']; membership: OrgMembership }> => {
+      return requestJson(
+        '/api/v1/auth/switch-org',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify({ orgId }) },
+        onUnauthorized,
+      );
+    },
+    listApiTokens: async (): Promise<ApiTokenSummary[]> => {
+      const data = await requestJson<{ tokens?: ApiTokenSummary[] }>(
+        '/api/v1/auth/tokens',
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+      return data.tokens ?? [];
+    },
+    createApiToken: async (input: CreateApiTokenInput): Promise<CreatedApiTokenResponse> => {
+      return requestJson<CreatedApiTokenResponse>(
+        '/api/v1/auth/tokens',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    revokeApiToken: async (id: string): Promise<{ revoked: boolean }> => {
+      return requestJson<{ revoked: boolean }>(
+        `/api/v1/auth/tokens/${encodeURIComponent(id)}`,
+        getHeaders,
+        { method: 'DELETE' },
+        onUnauthorized,
+      );
+    },
+    listOrgMembers: async (): Promise<OrgMemberEntry[]> => {
+      const data = await requestJson<{ members?: OrgMemberEntry[] }>(
+        '/api/v1/org/members',
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+      return data.members ?? [];
+    },
+    addOrgMember: async (
+      input: AddOrgMemberInput,
+    ): Promise<{ user: OrgMemberEntry['user']; membership: OrgMembership }> => {
+      return requestJson(
+        '/api/v1/org/members',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    updateOrgMemberRole: async (userId: string, role: OrgMemberEntry['role']): Promise<OrgMembership> => {
+      const data = await requestJson<{ membership: OrgMembership }>(
+        `/api/v1/org/members/${encodeURIComponent(userId)}`,
+        getHeaders,
+        { method: 'PATCH', body: JSON.stringify({ role }) },
+        onUnauthorized,
+      );
+      return data.membership;
+    },
+    removeOrgMember: async (userId: string): Promise<void> => {
+      await requestJson<null>(
+        `/api/v1/org/members/${encodeURIComponent(userId)}`,
+        getHeaders,
+        { method: 'DELETE' },
+        onUnauthorized,
+      );
+    },
     listProjects: async (): Promise<Project[]> => {
       const data = await requestJson<{ projects?: Project[] }>('/api/v1/projects', getHeaders, {}, onUnauthorized);
       return data.projects ?? [];
@@ -359,6 +482,7 @@ export function connectSseStream(
     controller = new AbortController();
     try {
       const res = await fetch(url, {
+        credentials: 'same-origin',
         headers: getHeaders({ accept: 'text/event-stream' }),
         signal: controller.signal,
       });
