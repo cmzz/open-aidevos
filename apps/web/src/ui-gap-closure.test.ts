@@ -10,6 +10,7 @@ import {
   supportsReviewerModelOverride,
 } from './features/specs/dispatch-payload';
 import { createApiClient } from './lib/api';
+import { parseSseEventEnvelope } from './lib/workspace';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -54,20 +55,21 @@ describe('issue and platform API gap closures', () => {
     });
   });
 
-  it('posts child objects to the issue decompose endpoint', async () => {
+  it('posts child objects to the issue decompose endpoint using the intake UUID', async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
       jsonResponse({ intake: {}, plan: { children: [] }, linkedSpecs: [] }),
     );
     vi.stubGlobal('fetch', fetchMock);
     const api = createApiClient((extra) => ({ ...extra }));
+    const intakeId = '0190c7e8-7e8c-7c5b-a1f4-2f6d4f4a1001';
 
-    await api.decomposeIssueIntake('project-1', 'epic/7', [
+    await api.decomposeIssueIntake('project-1', intakeId, [
       { title: 'Child A' },
       { title: 'Child B', slug: 'child-b' },
     ]);
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      '/api/v1/projects/project-1/issue-intakes/epic%2F7/decompose',
+      `/api/v1/projects/project-1/issue-intakes/${intakeId}/decompose`,
     );
     const init = fetchMock.mock.calls[0]?.[1] ?? {};
     expect(JSON.parse(String(init.body))).toEqual({
@@ -76,6 +78,42 @@ describe('issue and platform API gap closures', () => {
         { title: 'Child B', slug: 'child-b' },
       ],
     });
+  });
+
+  it('publishes approved runs immediately with exact-SHA bindings', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApiClient((extra) => ({ ...extra }));
+
+    await api.decideRun('run-1', true, {
+      expectedGeneration: 3,
+      expectedHeadSha: 'a'.repeat(40),
+      expectedDiffSha: 'b'.repeat(64),
+      publishNow: true,
+    });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/runs/run-1/approve');
+    const init = fetchMock.mock.calls[0]?.[1] ?? {};
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({
+      expectedGeneration: 3,
+      expectedHeadSha: 'a'.repeat(40),
+      expectedDiffSha: 'b'.repeat(64),
+      publishNow: true,
+    });
+  });
+
+  it('hydrates persisted run logs from the run logs endpoint', async () => {
+    const entries = [
+      { timestamp: '2026-12-03T10:00:00.000Z', stage: 'agent:start', chunk: 'Started agent' },
+    ];
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ entries }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApiClient((extra) => ({ ...extra }));
+
+    await expect(api.getRunLogs('run-1')).resolves.toEqual(entries);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/runs/run-1/logs');
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBeUndefined();
   });
 
   it('posts lease reaping and template validation requests', async () => {
@@ -132,6 +170,28 @@ describe('issue and platform API gap closures', () => {
       agentBackend: 'codex',
       agentModel: '1zheai/mimo-v2.6-pro',
       reviewerModel: 'auto/gpt-5.6-sol',
+    });
+  });
+});
+
+describe('SSE event envelope parsing', () => {
+  it('unwraps nested task log payloads', () => {
+    expect(
+      parseSseEventEnvelope(
+        JSON.stringify({
+          type: 'task_log',
+          payload: {
+            runId: 'run-1',
+            stage: 'agent:start',
+            chunk: 'Started agent',
+          },
+          timestamp: '2026-12-03T10:00:00.000Z',
+        }),
+      ),
+    ).toEqual({
+      runId: 'run-1',
+      stage: 'agent:start',
+      chunk: 'Started agent',
     });
   });
 });

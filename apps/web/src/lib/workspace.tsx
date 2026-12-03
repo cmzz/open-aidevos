@@ -32,6 +32,20 @@ interface WorkspaceContextValue {
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 const MAX_LOGS_PER_RUN = 2000;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function parseSseEventEnvelope(raw: string): Record<string, unknown> {
+  try {
+    const envelope: unknown = JSON.parse(raw);
+    if (!isRecord(envelope)) return {};
+    return isRecord(envelope.payload) ? envelope.payload : envelope;
+  } catch {
+    return {};
+  }
+}
+
 export function WorkspaceProvider({ children }: { children: React.ReactNode }): React.ReactElement {
   const { auth, requiresLogin, getAuthHeaders, notifyUnauthorized } = useAuth();
   const queryClient = useQueryClient();
@@ -163,8 +177,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         setSseConnected(false);
         notifyUnauthorized();
       },
-      onEvent: (eventName, payload) => {
-        const record = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+      onEvent: (eventName, _payload, raw) => {
+        const record = parseSseEventEnvelope(raw);
         if (eventName === 'task_log' && typeof record.runId === 'string') {
           const entry: LiveLogEntry = {
             runId: record.runId,

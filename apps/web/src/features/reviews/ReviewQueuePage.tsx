@@ -60,6 +60,7 @@ export function ReviewQueuePage(): React.ReactElement {
         expectedGeneration: evidenceView.run.generation,
         expectedHeadSha: evidenceView.run.headSha,
         expectedDiffSha: evidenceView.run.diffSha,
+        ...(approve ? { publishNow: true } : {}),
       });
       await queryClient.invalidateQueries({ queryKey: ['runs'] });
       pushToast(

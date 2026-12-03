@@ -13,6 +13,7 @@ import {
   formatIntakePhaseLabel,
   formatIssueSourceBadge,
 } from '../../issue-pipeline';
+import type { IssueIntake } from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
 
 function badgeVariantForPhase(phase: string): 'info' | 'warning' | 'success' | 'neutral' {
@@ -87,7 +88,7 @@ export function IssuesPage(): React.ReactElement {
   const [actionKind, setActionKind] = useState<'triage' | 'author-spec'>('triage');
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [decomposeOpen, setDecomposeOpen] = useState(false);
-  const [decomposeIssueNumber, setDecomposeIssueNumber] = useState('');
+  const [decomposeTarget, setDecomposeTarget] = useState<IssueIntake | null>(null);
   const [childTitles, setChildTitles] = useState('');
 
   const intakesQuery = useQuery({
@@ -121,8 +122,8 @@ export function IssuesPage(): React.ReactElement {
 
   async function runDecomposition(event: React.FormEvent): Promise<void> {
     event.preventDefault();
-    if (!activeProjectId || !decomposeIssueNumber.trim()) return;
-    const issueNumber = decomposeIssueNumber.replace(/^#/, '').trim();
+    if (!activeProjectId || !decomposeTarget) return;
+    const issueNumber = decomposeTarget.issueNumber.replace(/^#/, '').trim();
     const children = childTitles
       .split(/\r?\n/)
       .map((title) => title.trim())
@@ -141,13 +142,13 @@ export function IssuesPage(): React.ReactElement {
     const key = `decompose:${issueNumber}`;
     setPendingKey(key);
     try {
-      await api.decomposeIssueIntake(activeProjectId, issueNumber, children);
+      await api.decomposeIssueIntake(activeProjectId, decomposeTarget.id, children);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['issue-intakes', activeProjectId] }),
         queryClient.invalidateQueries({ queryKey: ['specs', activeProjectId] }),
       ]);
       setDecomposeOpen(false);
-      setDecomposeIssueNumber('');
+      setDecomposeTarget(null);
       setChildTitles('');
       pushToast('ok', `Decomposed Issue #${issueNumber} into ${children.length} child OpenSpecs.`);
     } catch (err) {
@@ -340,7 +341,7 @@ export function IssuesPage(): React.ReactElement {
                     loading={pendingKey === `decompose:${intake.issueNumber}`}
                     disabled={pendingKey !== null}
                     onClick={() => {
-                      setDecomposeIssueNumber(intake.issueNumber);
+                      setDecomposeTarget(intake);
                       setChildTitles('');
                       setDecomposeOpen(true);
                     }}
@@ -414,7 +415,7 @@ export function IssuesPage(): React.ReactElement {
       <Modal
         open={decomposeOpen}
         onOpenChange={setDecomposeOpen}
-        title={`Decompose Epic #${decomposeIssueNumber}`}
+        title={`Decompose Epic #${decomposeTarget?.issueNumber ?? ''}`}
         description="Create up to 10 child OpenSpec titles from this Epic. Each non-empty line becomes one child spec."
         size="sm"
       >
@@ -438,7 +439,10 @@ export function IssuesPage(): React.ReactElement {
             <Button
               type="submit"
               variant="primary"
-              loading={pendingKey === `decompose:${decomposeIssueNumber}`}
+              loading={
+                decomposeTarget !== null &&
+                pendingKey === `decompose:${decomposeTarget.issueNumber}`
+              }
             >
               Decompose Epic
             </Button>

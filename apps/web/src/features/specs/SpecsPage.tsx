@@ -125,7 +125,13 @@ export function SpecsPage(): React.ReactElement {
     try {
       const res = await api.syncSpecs(activeProjectId);
       await queryClient.invalidateQueries({ queryKey: ['specs', activeProjectId] });
-      pushToast('ok', `Synced OpenSpecs from Git (${res.discovered} discovered, ${res.frozen} frozen).`);
+      const createdCount = res.created?.length ?? 0;
+      const unchangedCount = res.unchanged?.length ?? 0;
+      const rejectedCount = res.rejected?.length ?? 0;
+      pushToast(
+        'ok',
+        `Synced OpenSpecs from Git (${createdCount} created, ${unchangedCount} unchanged, ${rejectedCount} rejected).`,
+      );
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : 'Git spec sync failed.');
     } finally {

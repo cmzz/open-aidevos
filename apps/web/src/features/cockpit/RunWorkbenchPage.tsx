@@ -29,6 +29,7 @@ import { useToast } from '../../components/ui/Toast';
 import { extractInvestigationSummary, formatRunKindBadge } from '../../issue-pipeline';
 import { useAuth } from '../../lib/auth';
 import { cn } from '../../lib/cn';
+import type { LiveLogEntry } from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
 import { stripAnsiCodes } from '../../log-format';
 
@@ -39,7 +40,7 @@ export function RunWorkbenchPage(): React.ReactElement {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { auth } = useAuth();
-  const { api, getRunLogs } = useWorkspace();
+  const { api, getRunLogs: getLiveRunLogs } = useWorkspace();
   const { pushToast } = useToast();
 
   const parsedGen = generation ? Number(generation) : undefined;
@@ -54,9 +55,30 @@ export function RunWorkbenchPage(): React.ReactElement {
     queryFn: () => api.getRunEvidence(runId!, Number.isFinite(parsedGen) ? parsedGen : undefined),
     enabled: Boolean(runId),
   });
+  const historicalLogsQuery = useQuery({
+    queryKey: ['run-logs', runId],
+    queryFn: () => api.getRunLogs(runId!),
+    enabled: Boolean(runId),
+  });
 
   const evidenceView = evidenceQuery.data;
-  const liveLogs = runId ? getRunLogs(runId) : [];
+  const liveLogs = runId ? getLiveRunLogs(runId) : [];
+  const sandboxLogs = useMemo(() => {
+    if (!runId) return [];
+    const historicalLogs: LiveLogEntry[] = (historicalLogsQuery.data ?? []).map((entry) => ({
+      ...entry,
+      runId,
+    }));
+    const seen = new Set<string>();
+    return [...historicalLogs, ...liveLogs]
+      .filter((entry) => {
+        const key = `${entry.timestamp}\0${entry.stage}\0${entry.chunk}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .sort((left, right) => left.timestamp.localeCompare(right.timestamp));
+  }, [historicalLogsQuery.data, liveLogs, runId]);
 
   const investigationSummary = useMemo(
     () => (evidenceView ? extractInvestigationSummary(evidenceView.evidence) : null),
@@ -111,6 +133,7 @@ export function RunWorkbenchPage(): React.ReactElement {
         expectedGeneration: evidenceView.run.generation,
         expectedHeadSha: evidenceView.run.headSha,
         expectedDiffSha: evidenceView.run.diffSha,
+        ...(approve ? { publishNow: true } : {}),
       });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['runs'] }),
@@ -188,7 +211,7 @@ export function RunWorkbenchPage(): React.ReactElement {
 
   const tabs: Array<{ id: WorkbenchTab; label: string; count?: number }> = [
     { id: 'diff', label: 'Unified Diff', count: evidenceView.parsedDiff.length },
-    { id: 'logs', label: 'Live Sandbox', count: liveLogs.length || undefined },
+    { id: 'logs', label: 'Live Sandbox', count: sandboxLogs.length || undefined },
     { id: 'gates', label: 'Verification Gates', count: verificationRecords.length },
     { id: 'audit', label: 'Audit Trail', count: evidenceView.auditEvents.length },
   ];
@@ -334,7 +357,7 @@ export function RunWorkbenchPage(): React.ReactElement {
             <UnifiedDiffViewer files={evidenceView.parsedDiff} diffSha={run.diffSha} />
           )}
 
-          {activeTab === 'logs' && <SandboxStageStream logs={liveLogs} runState={run.state} />}
+          {activeTab === 'logs' && <SandboxStageStream logs={sandboxLogs} runState={run.state} />}
 
           {activeTab === 'gates' && (
             <div className="space-y-4">

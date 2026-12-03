@@ -76,6 +76,7 @@ export interface RunSummary {
 }
 
 export interface IssueIntake {
+  id: string;
   issueNumber: string;
   sourceKind?: string;
   issueUrl: string | null;

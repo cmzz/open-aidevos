@@ -135,7 +135,13 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
       );
       return data.specs ?? [];
     },
-    syncSpecs: async (projectId: string): Promise<{ discovered: number; frozen: number; archived?: number }> => {
+    syncSpecs: async (projectId: string): Promise<{
+      created?: SpecRevision[];
+      unchanged?: SpecRevision[];
+      rejected?: unknown[];
+      archived?: unknown[];
+      sourceSha?: string;
+    }> => {
       return requestJson(
         `/api/v1/projects/${projectId}/sync-specs`,
         getHeaders,
@@ -249,6 +255,14 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
       const data = await requestJson<{ runs?: RunSummary[] }>('/api/v1/runs', getHeaders, {}, onUnauthorized);
       return data.runs ?? [];
     },
+    getRunLogs: async (
+      runId: string,
+    ): Promise<Array<{ timestamp: string; stage: string; chunk: string }>> => {
+      const data = await requestJson<{
+        entries?: Array<{ timestamp: string; stage: string; chunk: string }>;
+      }>(`/api/v1/runs/${runId}/logs`, getHeaders, {}, onUnauthorized);
+      return data.entries ?? [];
+    },
     getRunEvidence: async (runId: string, generation?: number): Promise<EvidenceResponse> => {
       const qs = generation ? `?generation=${generation}` : '';
       return requestJson<EvidenceResponse>(
@@ -277,13 +291,27 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
     decideRun: async (
       runId: string,
       approve: boolean,
-      binding: { expectedGeneration: number; expectedHeadSha: string; expectedDiffSha: string; comment?: string },
+      binding: {
+        expectedGeneration: number;
+        expectedHeadSha: string;
+        expectedDiffSha: string;
+        comment?: string;
+        publishNow?: boolean;
+      },
+      publishNow?: boolean,
     ): Promise<unknown> => {
       const endpoint = approve ? 'approve' : 'reject';
+      const { publishNow: bindingPublishNow, ...decisionBinding } = binding;
       return requestJson(
         `/api/v1/runs/${runId}/${endpoint}`,
         getHeaders,
-        { method: 'POST', body: JSON.stringify(binding) },
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            ...decisionBinding,
+            ...(approve ? { publishNow: publishNow ?? bindingPublishNow ?? true } : {}),
+          }),
+        },
         onUnauthorized,
       );
     },
@@ -316,7 +344,7 @@ export function connectSseStream(
   getHeaders: HeaderFactory,
   handlers: {
     onOpen?: () => void;
-    onEvent: (eventName: string, data: unknown) => void;
+    onEvent: (eventName: string, data: unknown, raw: string) => void;
     onError?: (err: unknown) => void;
     onUnauthorized?: () => void;
   },
@@ -367,11 +395,13 @@ export function connectSseStream(
           }
           if (dataLines.length > 0) {
             const raw = dataLines.join('\n');
+            let parsed: unknown = raw;
             try {
-              handlers.onEvent(eventName, JSON.parse(raw));
+              parsed = JSON.parse(raw);
             } catch {
-              handlers.onEvent(eventName, raw);
+              parsed = raw;
             }
+            handlers.onEvent(eventName, parsed, raw);
           }
         }
       }
