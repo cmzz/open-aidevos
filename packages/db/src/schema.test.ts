@@ -4,18 +4,23 @@ import { describe, expect, it } from 'vitest';
 import { getMigrationsDir, listMigrationFiles } from './index.js';
 
 describe('@aidevos-open/db greenfield schema invariants', () => {
-  it('maintains exactly 13 domain tables, zero billing tables, FORCE RLS, and issue lineage', () => {
+  it('maintains exactly 20 domain tables, zero billing tables, FORCE RLS, and issue lineage', () => {
     const files = listMigrationFiles();
     expect(files).toEqual([
       '0001_initial.sql',
       '0002_runtime_hardening.sql',
       '0003_issue_intake.sql',
+      '0004_accounts_and_settings.sql',
     ]);
 
     const sql1 = fs.readFileSync(path.join(getMigrationsDir(), '0001_initial.sql'), 'utf8');
     const sql2 = fs.readFileSync(path.join(getMigrationsDir(), '0002_runtime_hardening.sql'), 'utf8');
     const sql3 = fs.readFileSync(path.join(getMigrationsDir(), '0003_issue_intake.sql'), 'utf8');
-    const combinedSql = `${sql1}\n${sql2}\n${sql3}`;
+    const sql4 = fs.readFileSync(
+      path.join(getMigrationsDir(), '0004_accounts_and_settings.sql'),
+      'utf8',
+    );
+    const combinedSql = `${sql1}\n${sql2}\n${sql3}\n${sql4}`;
 
     const createdTables = [...combinedSql.matchAll(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?([a-z_]+)\s*\(/g)].map(
       (m) => m[1],
@@ -36,6 +41,13 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       'quota_policies',
       'resource_locks',
       'issue_intakes',
+      'users',
+      'user_identities',
+      'org_memberships',
+      'sessions',
+      'api_tokens',
+      'org_settings',
+      'tracker_connections',
     ]);
 
     expect(combinedSql).not.toMatch(/billing_|payment_intents|delivery_packages|delivery_reservations/i);
@@ -62,5 +74,29 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
     expect(sql3).toMatch(/UNIQUE \(org_id, project_id, run_id, generation\)/);
     expect(sql3).toMatch(/FOREIGN KEY \(org_id, project_id, authoring_run_id, authoring_generation\)/);
     expect(sql3).toMatch(/CHECK \(state <> 'frozen' OR source_sha IS NOT NULL\)/);
+
+    const orgScopedTables = [
+      'org_memberships',
+      'api_tokens',
+      'org_settings',
+      'tracker_connections',
+    ];
+    for (const table of orgScopedTables) {
+      expect(sql4).toMatch(
+        new RegExp(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`),
+      );
+      expect(sql4).toMatch(
+        new RegExp(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`),
+      );
+      expect(sql4).toMatch(
+        new RegExp(`CREATE POLICY org_isolation_${table} ON ${table}`),
+      );
+    }
+    expect(sql4).toMatch(
+      /org_id = NULLIF\(current_setting\('app\.org_id', true\), ''\)::uuid/,
+    );
+    expect(sql4).toMatch(/token_hash text NOT NULL UNIQUE CHECK/);
+    expect(sql4).toMatch(/password_hash text/);
+    expect(sql4).toMatch(/secret_ref text NOT NULL/);
   });
 });
