@@ -61,3 +61,9 @@ When not on a settings route, preserve the existing delivery sidebar, repository
 4. `SettingsLayout.tsx` no longer renders a duplicate `<nav>` sidebar or the redundant top gray `settings.title` banner, while keeping all nine settings sections, forms, and redirects intact.
 5. `en-US.ts` and `zh-CN.ts` include non-empty translations for `settings.backToWorkspace` and all four `settings.group.*` keys with strict key parity.
 6. `craft-navigation.test.ts` covers `isSettingsRoute`, `SETTINGS_NAV_GROUPS`, `getBreadcrumbPrefix`, and bilingual parity for the new keys, and all workspace typecheck, test, and build checks pass.
+
+## Verification
+
+- `pnpm --filter @aidevos-open/web typecheck`
+- `pnpm --filter @aidevos-open/web test`
+- `pnpm --filter @aidevos-open/web build`
