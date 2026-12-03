@@ -29,6 +29,15 @@ function loadOidcConfigFromEnv(): OidcVerifierConfig | undefined {
 const host = process.env.HOST ?? '127.0.0.1';
 const port = Number(process.env.PORT ?? 4100);
 const oidcConfig = loadOidcConfigFromEnv();
+const jiraWebhookSecret = process.env.JIRA_WEBHOOK_SECRET;
+const linearWebhookSecret = process.env.LINEAR_WEBHOOK_SECRET;
+const trackerWebhookSecrets =
+  jiraWebhookSecret || linearWebhookSecret
+    ? {
+        jira: jiraWebhookSecret,
+        linear: linearWebhookSecret,
+      }
+    : undefined;
 
 if (process.env.AUTH_MODE === 'oidc' && !oidcConfig) {
   console.error('[control-plane] FATAL: AUTH_MODE=oidc requires OIDC_ISSUER, OIDC_AUDIENCE, and OIDC_JWKS_URI or OIDC_VERIFICATION_KEY');
@@ -38,6 +47,7 @@ if (process.env.AUTH_MODE === 'oidc' && !oidcConfig) {
 const app = buildControlPlaneApp({
   oidcConfig,
   workerAuthToken: process.env.WORKER_AUTH_TOKEN,
+  trackerWebhookSecrets,
   logger: true,
 });
 

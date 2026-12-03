@@ -52,17 +52,18 @@ async function main() {
     await waitForPg(ADMIN_URL);
     adminPool = createDbPool(ADMIN_URL);
 
-    // 1. Apply 0001_initial.sql + 0002_runtime_hardening.sql & verify idempotency
+    // 1. Apply all three migrations & verify idempotency
     const applied1 = await runMigrations(adminPool);
     assert(
-      applied1.length === 2 &&
+      applied1.length === 3 &&
         applied1[0] === '0001_initial' &&
-        applied1[1] === '0002_runtime_hardening',
-      `Expected [0001_initial, 0002_runtime_hardening] applied, got ${applied1}`,
+        applied1[1] === '0002_runtime_hardening' &&
+        applied1[2] === '0003_issue_intake',
+      `Expected [0001_initial, 0002_runtime_hardening, 0003_issue_intake] applied, got ${applied1}`,
     );
     const applied2 = await runMigrations(adminPool);
     assert(applied2.length === 0, 'Second migration pass must be idempotent no-op');
-    console.log('[live-verify] PASS: 0001_initial + 0002_runtime_hardening applied cleanly & idempotently on Postgres 16');
+    console.log('[live-verify] PASS: 0001_initial + 0002_runtime_hardening + 0003_issue_intake applied cleanly & idempotently on Postgres 16');
 
     // 2. Create non-superuser role without BYPASSRLS to prove true RLS isolation
     await adminPool.query(`
@@ -75,6 +76,15 @@ async function main() {
 
     const orgA = crypto.randomUUID();
     const orgB = crypto.randomUUID();
+    const roleResult = await adminPool.query(
+      `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'aidevos_app'`,
+    );
+    assert(
+      roleResult.rows.length === 1 &&
+        roleResult.rows[0].rolsuper === false &&
+        roleResult.rows[0].rolbypassrls === false,
+      'aidevos_app must be a non-superuser NOBYPASSRLS role',
+    );
     const repo = new PgOrchestrationRepository(appPool);
     await repo.upsertOrgAndDefaultQuota(orgA, 'org-a');
     await repo.upsertOrgAndDefaultQuota(orgB, 'org-b');
@@ -105,7 +115,36 @@ async function main() {
     assert(visibleToA.length === 1 && visibleToA[0] === projA, `RLS leak! Org A saw ${visibleToA}`);
     console.log('[live-verify] PASS: PostgreSQL RLS strictly isolates Org A vs Org B under NOBYPASSRLS role');
 
-    // 3. Append-only audit trigger check
+    // 3. Verify issue_intakes RLS isolation under the NOBYPASSRLS app role
+    const issueA = crypto.randomUUID();
+    const issueB = crypto.randomUUID();
+    await withOrgTransaction(appPool, orgA, async (c) => {
+      await c.query(
+        `INSERT INTO issue_intakes
+           (org_id, id, project_id, source_kind, external_issue_id, issue_number, title, reserved_change_key, phase)
+         VALUES ($1,$2,$3,'forge_issue','issue-a','1','Issue A','issue-a','triage_queued')`,
+        [orgA, issueA, projA],
+      );
+    });
+    await withOrgTransaction(appPool, orgB, async (c) => {
+      await c.query(
+        `INSERT INTO issue_intakes
+           (org_id, id, project_id, source_kind, external_issue_id, issue_number, title, reserved_change_key, phase)
+         VALUES ($1,$2,$3,'forge_issue','issue-b','2','Issue B','issue-b','triage_queued')`,
+        [orgB, issueB, projB],
+      );
+    });
+    const visibleIssuesToA = await withOrgTransaction(appPool, orgA, async (c) => {
+      const res = await c.query(`SELECT id FROM issue_intakes`);
+      return res.rows.map((r) => r.id);
+    });
+    assert(
+      visibleIssuesToA.length === 1 && visibleIssuesToA[0] === issueA,
+      `issue_intakes RLS leak! Org A saw ${visibleIssuesToA}`,
+    );
+    console.log('[live-verify] PASS: issue_intakes RLS isolates Org A vs Org B under NOBYPASSRLS role');
+
+    // 4. Append-only audit trigger check
     await repo.appendAuditEvent({
       orgId: orgA,
       eventType: 'live_test_event',
@@ -122,7 +161,7 @@ async function main() {
     assert(mutationRejected, 'audit_events DELETE must be rejected by append-only trigger');
     console.log('[live-verify] PASS: Append-only trigger blocks audit_events mutation');
 
-    // 4. Real PgOrchestrationRepository run + FOR UPDATE SKIP LOCKED claim + lease fencing
+    // 5. Real PgOrchestrationRepository run + FOR UPDATE SKIP LOCKED claim + lease fencing
     const specId = crypto.randomUUID();
     const tplId = crypto.randomUUID();
     const runId = crypto.randomUUID();
@@ -204,13 +243,13 @@ async function main() {
     assert(staleRenew === false, 'Stale epoch lease renewal must be rejected');
     console.log('[live-verify] PASS: PgOrchestrationRepository claim + fenced lease renewal verified on Postgres 16');
 
-    // 5. Real DockerSandboxProvider hardened container (--network=none, uid=10001, zero secrets, 0 leaks)
+    // 6. Real DockerSandboxProvider hardened container (--network=none, uid=10001, zero secrets, 0 leaks)
     const workerId = `live-verify-${Date.now()}`;
     const docker = new DockerSandboxProvider({ workerId });
     const handle = await docker.start({
       attempt: { orgId: orgA, runId, taskId, generation: 1, leaseEpoch: 1 },
       input: { digest: 'd'.repeat(64), uri: 'file:///tmp/in' },
-      toolchain: { imageDigest: 'node:24-alpine', language: 'node' },
+      toolchain: { imageDigest: 'node:22-alpine', language: 'node' },
       network: 'none',
       limits: { cpuMillis: 1000, memoryMiB: 256, pidsLimit: 64, timeoutSeconds: 30 },
       env: {

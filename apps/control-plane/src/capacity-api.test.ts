@@ -128,7 +128,10 @@ describe('GET /api/v1/capacity', () => {
               {
                 org_id: 'org-pg',
                 max_active_tasks: 24,
+                max_queued_runs: 18,
                 max_run_seconds: 1200,
+                max_cpu_millis: 3200,
+                max_memory_mib: 1024,
               },
             ],
           };
@@ -184,8 +187,12 @@ describe('GET /api/v1/capacity', () => {
           {
             id: 'org-pg',
             scope: 'org',
+            maxConcurrentRuns: 18,
             maxConcurrentTasks: 24,
             sandboxTimeoutSec: 1200,
+            maxQueuedRuns: 18,
+            maxCpuMillis: 3200,
+            maxMemoryMib: 1024,
           },
         ],
         activeRuns: 4,
@@ -208,6 +215,124 @@ describe('GET /api/v1/capacity', () => {
             query.values[0] === 'org-pg',
         ),
       ).toBe(true);
+      const quotaQuery = queries.find((query) => query.sql.includes('FROM quota_policies'));
+      expect(quotaQuery?.sql).toContain('max_active_tasks');
+      expect(quotaQuery?.sql).toContain('max_queued_runs');
+      expect(quotaQuery?.sql).toContain('max_run_seconds');
+      expect(quotaQuery?.sql).toContain('max_cpu_millis');
+      expect(quotaQuery?.sql).toContain('max_memory_mib');
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('GET /api/v1/runs/:id/evidence', () => {
+  it('filters evidence and parsed diffs to the requested generation', async () => {
+    const objectStoreRoot = makeTemporaryDirectory();
+    const scheduler = new DagSchedulerEngine();
+    const orgId = 'org-evidence';
+    const template = scheduler.registerTemplate(orgId, {
+      slug: 'evidence-test',
+      version: 1,
+      name: 'Evidence Test',
+      nodes: [
+        { key: 'implement', kind: 'agent', backend: 'codex' },
+        { key: 'verify', kind: 'script', commands: ['pnpm test'] },
+      ],
+      edges: [{ from: 'implement', to: 'verify', kind: 'success', maxLoops: 0 }],
+    });
+    const created = scheduler.createRun({
+      orgId,
+      projectId: 'project-evidence',
+      specId: 'spec-evidence',
+      specChangeKey: 'evidence-generation-test',
+      specBundleSha: '1'.repeat(64),
+      templateId: template.id,
+      requestKey: 'evidence-generation-test',
+      targetRef: 'refs/heads/main',
+      baseSha: '1'.repeat(40),
+    });
+    const app = buildControlPlaneApp({
+      authMode: 'dev',
+      objectStoreRoot,
+      scheduler,
+    });
+
+    try {
+      const claimGeneration1 = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/worker/claim',
+          payload: { workerId: 'evidence-worker', orgId },
+        })
+      ).json().claimed;
+      const completeGeneration1 = await app.inject({
+        method: 'POST',
+        url: '/api/v1/worker/complete',
+        payload: {
+          orgId,
+          runId: created.run.id,
+          taskId: claimGeneration1.task.id,
+          generation: claimGeneration1.task.generation,
+          leaseEpoch: claimGeneration1.task.leaseEpoch,
+          leaseOwner: 'evidence-worker',
+          status: 'succeeded',
+          headSha: '1'.repeat(40),
+          diffSha: '1'.repeat(64),
+          unifiedDiff: 'diff --git a/generation-1.txt b/generation-1.txt\n@@ -0,0 +1 @@\n+generation one\n',
+        },
+      });
+      expect(completeGeneration1.statusCode).toBe(200);
+
+      const rebase = await app.inject({
+        method: 'POST',
+        url: `/api/v1/runs/${created.run.id}/rebase`,
+        headers: { 'x-org-id': orgId },
+        payload: { newBaseSha: '2'.repeat(40) },
+      });
+      expect(rebase.statusCode).toBe(200);
+
+      const claimGeneration2 = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/worker/claim',
+          payload: { workerId: 'evidence-worker', orgId },
+        })
+      ).json().claimed;
+      const completeGeneration2 = await app.inject({
+        method: 'POST',
+        url: '/api/v1/worker/complete',
+        payload: {
+          orgId,
+          runId: created.run.id,
+          taskId: claimGeneration2.task.id,
+          generation: claimGeneration2.task.generation,
+          leaseEpoch: claimGeneration2.task.leaseEpoch,
+          leaseOwner: 'evidence-worker',
+          status: 'succeeded',
+          headSha: '2'.repeat(40),
+          diffSha: '2'.repeat(64),
+          unifiedDiff: 'diff --git a/generation-2.txt b/generation-2.txt\n@@ -0,0 +1 @@\n+generation two\n',
+        },
+      });
+      expect(completeGeneration2.statusCode).toBe(200);
+
+      const response = await app.inject({
+        method: 'GET',
+        url: `/api/v1/runs/${created.run.id}/evidence?generation=1`,
+        headers: { 'x-org-id': orgId },
+      });
+
+      expect(response.statusCode).toBe(200);
+      const body = response.json();
+      expect(body.selectedGeneration).toBe(1);
+      expect(body.availableGenerations).toEqual([1, 2]);
+      expect(body.evidence).toHaveLength(1);
+      expect(body.evidence[0].generation).toBe(1);
+      expect(body.parsedDiff).toHaveLength(1);
+      expect(body.parsedDiff[0].newPath).toBe('generation-1.txt');
+      expect(body.tasks.every((task: { generation: number }) => task.generation === 1)).toBe(true);
     } finally {
       await app.close();
     }

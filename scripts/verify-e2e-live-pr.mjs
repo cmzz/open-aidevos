@@ -64,7 +64,7 @@ async function main() {
     await waitForPg(PG_URL);
     pool = createDbPool(PG_URL);
     await runMigrations(pool);
-    console.log('[e2e-live] 2. Migrated 12-table schema on live PostgreSQL 16.');
+    console.log('[e2e-live] 2. Migrated 13-table schema on live PostgreSQL 16.');
 
     // Create real bare remote repository + real source working repo with OpenSpec + tests
     fs.mkdirSync(bareRemote, { recursive: true });
@@ -245,7 +245,7 @@ test('health returns ok', () => {
       workerId,
       controlPlaneUrl: address,
       objectStoreRoot,
-      sandboxImage: 'node:24-alpine',
+      sandboxImage: 'node:22-alpine',
       concurrency: 1,
       leaseSeconds: 60,
       heartbeatSeconds: 15,

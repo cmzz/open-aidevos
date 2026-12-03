@@ -1173,9 +1173,12 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       const quotaResult = await client.query<{
         org_id: string;
         max_active_tasks: number;
+        max_queued_runs: number;
         max_run_seconds: number;
+        max_cpu_millis: number;
+        max_memory_mib: number;
       }>(
-        `SELECT org_id, max_active_tasks, max_run_seconds
+        `SELECT org_id, max_active_tasks, max_queued_runs, max_run_seconds, max_cpu_millis, max_memory_mib
          FROM quota_policies
          WHERE org_id = $1`,
         [orgId],
@@ -1211,8 +1214,12 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           ? quotaResult.rows.map((row) => ({
               id: row.org_id,
               scope: 'org',
+              maxConcurrentRuns: row.max_queued_runs,
               maxConcurrentTasks: row.max_active_tasks,
               sandboxTimeoutSec: row.max_run_seconds,
+              maxQueuedRuns: row.max_queued_runs,
+              maxCpuMillis: row.max_cpu_millis,
+              maxMemoryMib: row.max_memory_mib,
             }))
           : [DEFAULT_CAPACITY_POLICY],
         activeRuns:
@@ -1741,15 +1748,42 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     return detail;
   });
 
-  app.get<{ Params: { id: string } }>('/api/v1/runs/:id/evidence', async (request, reply) => {
+  app.get<{
+    Params: { id: string };
+    Querystring: { generation?: string };
+  }>('/api/v1/runs/:id/evidence', async (request, reply) => {
     const orgId = resolveOrgId(request);
     const detail = await orchestrator.getRun(orgId, request.params.id);
     if (!detail) return reply.code(404).send({ error: 'run_not_found' });
-    const view = await publisher.buildEvidenceViewDurable(orgId, detail.run.id, detail.run.generation);
+
+    let selectedGeneration = detail.run.generation;
+    const rawGeneration = request.query.generation;
+    if (rawGeneration !== undefined) {
+      if (!/^[1-9][0-9]*$/.test(rawGeneration)) {
+        return reply.code(400).send({ error: 'invalid_generation' });
+      }
+      const parsedGeneration = Number(rawGeneration);
+      if (!Number.isSafeInteger(parsedGeneration)) {
+        return reply.code(400).send({ error: 'invalid_generation' });
+      }
+      selectedGeneration = parsedGeneration;
+    }
+
+    const allEvidence = await publisher.listEvidenceDurable(orgId, detail.run.id);
+    const availableGenerations = [
+      ...new Set([
+        ...detail.tasks.map((task) => task.generation),
+        ...allEvidence.map((evidence) => evidence.generation),
+        detail.run.generation,
+      ]),
+    ].sort((left, right) => left - right);
+    const view = await publisher.buildEvidenceViewDurable(orgId, detail.run.id, selectedGeneration);
     return {
       run: detail.run,
-      tasks: detail.tasks,
+      tasks: detail.tasks.filter((task) => task.generation === selectedGeneration),
       ...view,
+      selectedGeneration,
+      availableGenerations,
       auditEvents: await publisher.listAuditEventsDurable(orgId, detail.run.id),
     };
   });
