@@ -9,9 +9,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -21,6 +26,9 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -34,16 +42,20 @@ jobs:
       - name: Run unit & contract tests
         run: pnpm test
 
+      - name: Signed Gitea issue webhook Landing Proof self-check
+        run: pnpm verify:issue-webhook-e2e -- --self-check
+
       - name: Validate docker-compose.yml
         run: docker compose config --quiet
 
-      - name: Validate Kubernetes Helm Chart
-        uses: azure/setup-helm@v4
-      - name: Render Helm chart templates
-        run: helm template aidevos-open deploy/k8s/helm/aidevos-open > /dev/null
+      - name: Lint and render Helm chart templates
+        run: |
+          helm lint --strict deploy/k8s/helm/aidevos-open
+          helm template aidevos-open deploy/k8s/helm/aidevos-open > /dev/null
 
   live-infra:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: verify
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +67,11 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      - name: Pre-pull live test container images
+        run: |
+          docker pull postgres:16
+          docker pull node:22-alpine
+
       - name: Install & build
         run: pnpm install --frozen-lockfile && pnpm build
 
@@ -64,5 +81,5 @@ jobs:
       - name: Live E2E PR delivery & restart-recovery verification
         run: pnpm verify:e2e-live
 
-      - name: Live 5-scenario multi-instance fault-injection release gate
+      - name: Live 6-scenario multi-instance fault-injection release gate
         run: pnpm verify:fault-gates-live
