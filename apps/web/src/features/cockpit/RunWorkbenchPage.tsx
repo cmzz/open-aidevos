@@ -8,6 +8,7 @@ import {
   GitBranch,
   History,
   ListChecks,
+  MessageSquareText,
   ShieldAlert,
   ShieldCheck,
   Terminal,
@@ -23,12 +24,13 @@ import { SopPipelineTrack } from '../../components/domain/SopPipelineTrack';
 import { UnifiedDiffViewer } from '../../components/domain/UnifiedDiffViewer';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
-import { Input } from '../../components/ui/Input';
+import { Input, Textarea } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { useToast } from '../../components/ui/Toast';
 import { extractInvestigationSummary, formatRunKindBadge } from '../../issue-pipeline';
 import { useAuth } from '../../lib/auth';
 import { cn } from '../../lib/cn';
+import { useI18n } from '../../lib/i18n';
 import type { LiveLogEntry } from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
 import { stripAnsiCodes } from '../../log-format';
@@ -41,6 +43,7 @@ export function RunWorkbenchPage(): React.ReactElement {
   const queryClient = useQueryClient();
   const { auth } = useAuth();
   const { api, getRunLogs: getLiveRunLogs } = useWorkspace();
+  const { formatEnum, t } = useI18n();
   const { pushToast } = useToast();
 
   const parsedGen = generation ? Number(generation) : undefined;
@@ -49,6 +52,9 @@ export function RunWorkbenchPage(): React.ReactElement {
   const [rebaseBaseSha, setRebaseBaseSha] = useState('');
   const [submittingDecision, setSubmittingDecision] = useState<'approve' | 'reject' | null>(null);
   const [submittingRebase, setSubmittingRebase] = useState(false);
+  const [requestChangesOpen, setRequestChangesOpen] = useState(false);
+  const [requestSummary, setRequestSummary] = useState('');
+  const [submittingRequestChanges, setSubmittingRequestChanges] = useState(false);
 
   const evidenceQuery = useQuery({
     queryKey: ['evidence', runId, parsedGen],
@@ -59,6 +65,20 @@ export function RunWorkbenchPage(): React.ReactElement {
     queryKey: ['run-logs', runId],
     queryFn: () => api.getRunLogs(runId!),
     enabled: Boolean(runId),
+  });
+  const commentsQuery = useQuery({
+    queryKey: ['run-comments', runId, Number.isFinite(parsedGen) ? parsedGen : evidenceQuery.data?.run.generation],
+    queryFn: () =>
+      api.listRunComments(
+        runId!,
+        Number.isFinite(parsedGen) ? parsedGen : evidenceQuery.data?.run.generation,
+      ),
+    enabled: Boolean(runId && (Number.isFinite(parsedGen) || evidenceQuery.data)),
+  });
+  const projectRefsQuery = useQuery({
+    queryKey: ['project-refs', evidenceQuery.data?.run.projectId],
+    queryFn: () => api.getProjectRefs(evidenceQuery.data!.run.projectId!),
+    enabled: Boolean(evidenceQuery.data?.run.projectId),
   });
 
   const evidenceView = evidenceQuery.data;
@@ -107,16 +127,16 @@ export function RunWorkbenchPage(): React.ReactElement {
   ).length;
   const antiLazinessCheckRows: Array<{ label: string; value: boolean | undefined; inverted?: boolean }> = [
     {
-      label: 'Tests added or updated',
+      label: t('workbench.testsAddedOrUpdated'),
       value: auditorView.antiLazinessChecks?.testsAddedOrUpdated,
     },
     {
-      label: 'No fail-open risks found',
+      label: t('workbench.noFailOpenRisks'),
       value: auditorView.antiLazinessChecks?.failOpenRisksFound,
       inverted: true,
     },
     {
-      label: 'Invariants preserved',
+      label: t('workbench.invariantsPreserved'),
       value: auditorView.antiLazinessChecks?.invariantsPreserved,
     },
   ];
@@ -124,7 +144,7 @@ export function RunWorkbenchPage(): React.ReactElement {
   async function handleDecision(approve: boolean): Promise<void> {
     if (!evidenceView) return;
     if (!evidenceView.run.headSha || !evidenceView.run.diffSha) {
-      pushToast('err', 'Fail-Closed: head_sha and diff_sha must both be present before decision.');
+      pushToast('err', t('errors.publicationBlocked'));
       return;
     }
     setSubmittingDecision(approve ? 'approve' : 'reject');
@@ -141,12 +161,10 @@ export function RunWorkbenchPage(): React.ReactElement {
       ]);
       pushToast(
         'ok',
-        approve
-          ? `Approved g${evidenceView.run.generation} and triggered exact-SHA PR/MR publication.`
-          : `Rejected g${evidenceView.run.generation}.`,
+        approve ? t('runs.approveAndPublish') : t('runs.requestChanges'),
       );
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Decision failed.');
+      pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
     } finally {
       setSubmittingDecision(null);
     }
@@ -163,12 +181,78 @@ export function RunWorkbenchPage(): React.ReactElement {
         queryClient.invalidateQueries({ queryKey: ['runs'] }),
         queryClient.invalidateQueries({ queryKey: ['evidence', evidenceView.run.id] }),
       ]);
-      pushToast('ok', `Triggered g${evidenceView.run.generation + 1} rebase. Prior approvals invalidated.`);
+      pushToast('ok', t('workbench.confirmRebase', { generation: evidenceView.run.generation + 1 }));
       navigate(`/runs/${evidenceView.run.id}/g/${evidenceView.run.generation + 1}`);
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Rebase failed.');
+      pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
     } finally {
       setSubmittingRebase(false);
+    }
+  }
+
+  async function addRunComment(input: {
+    filePath: string;
+    lineNumber: number;
+    body: string;
+  }): Promise<void> {
+    if (!runId || !evidenceView) return;
+    try {
+      await api.addRunComment(runId, {
+        generation: evidenceView.run.generation,
+        ...input,
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ['run-comments', runId, evidenceView.run.generation],
+      });
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
+      throw error;
+    }
+  }
+
+  async function handleRequestChanges(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!evidenceView?.run.headSha || !evidenceView.run.diffSha) return;
+    const summary = requestSummary.trim();
+    if (!summary) return;
+    setSubmittingRequestChanges(true);
+    try {
+      await api.requestRunChanges(evidenceView.run.id, {
+        expectedGeneration: evidenceView.run.generation,
+        expectedHeadSha: evidenceView.run.headSha,
+        expectedDiffSha: evidenceView.run.diffSha,
+        summary,
+        comments: (commentsQuery.data ?? []).map(({ filePath, lineNumber, body }) => ({
+          filePath,
+          lineNumber,
+          body,
+        })),
+      });
+      setRequestChangesOpen(false);
+      setRequestSummary('');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['runs'] }),
+        queryClient.invalidateQueries({ queryKey: ['evidence', evidenceView.run.id] }),
+      ]);
+      pushToast('ok', t('runs.requestChanges'));
+      navigate(`/runs/${evidenceView.run.id}/g/${evidenceView.run.generation + 1}`);
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
+    } finally {
+      setSubmittingRequestChanges(false);
+    }
+  }
+
+  function applyLatestBranchHead(): void {
+    const refs = projectRefsQuery.data;
+    const latestHead =
+      refs?.headSha ??
+      refs?.refs
+        .map((ref) => (typeof ref === 'string' ? { name: ref, sha: '' } : ref))
+        .find((ref) => ref.name === `refs/heads/${refs?.defaultBranch}`)?.sha;
+    if (latestHead) {
+      setRebaseBaseSha(latestHead);
+      pushToast('ok', t('workbench.rebaseToHead'));
     }
   }
 
@@ -176,7 +260,7 @@ export function RunWorkbenchPage(): React.ReactElement {
     return (
       <div className="p-6 max-w-[1440px] mx-auto">
         <div className="surface-card p-8 text-center text-[13px] text-[var(--text-muted)]">
-          Loading SHA-bound evidence and cryptographic seal...
+          {t('common.loading')}
         </div>
       </div>
     );
@@ -185,11 +269,14 @@ export function RunWorkbenchPage(): React.ReactElement {
   if (evidenceQuery.isError || !evidenceView) {
     return (
       <div className="p-6 max-w-[1440px] mx-auto space-y-4">
-        <Button variant="ghost" size="sm" onClick={() => navigate('/fleet')}>
-          <ArrowLeft className="h-3.5 w-3.5" /> Back to Fleet Tower
+        <Button variant="ghost" size="sm" onClick={() => navigate('/runs')}>
+          <ArrowLeft className="h-3.5 w-3.5" /> {t('workbench.backToRuns')}
         </Button>
         <div className="surface-card p-6 border-[var(--status-danger-border)] text-[var(--status-danger-fg)] text-[13px]">
-          Unable to load run evidence: {evidenceQuery.error instanceof Error ? evidenceQuery.error.message : 'Not found'}
+          {t('workbench.loadError', {
+            message:
+              evidenceQuery.error instanceof Error ? evidenceQuery.error.message : t('errors.notFound'),
+          })}
         </div>
       </div>
     );
@@ -210,10 +297,10 @@ export function RunWorkbenchPage(): React.ReactElement {
     !isSelfInitiator;
 
   const tabs: Array<{ id: WorkbenchTab; label: string; count?: number }> = [
-    { id: 'diff', label: 'Unified Diff', count: evidenceView.parsedDiff.length },
-    { id: 'logs', label: 'Live Sandbox', count: sandboxLogs.length || undefined },
-    { id: 'gates', label: 'Verification Gates', count: verificationRecords.length },
-    { id: 'audit', label: 'Audit Trail', count: evidenceView.auditEvents.length },
+    { id: 'diff', label: t('workbench.unifiedDiff'), count: evidenceView.parsedDiff.length },
+    { id: 'logs', label: t('workbench.liveSandbox'), count: sandboxLogs.length || undefined },
+    { id: 'gates', label: t('workbench.verificationGates'), count: verificationRecords.length },
+    { id: 'audit', label: t('workbench.auditTrail'), count: evidenceView.auditEvents.length },
   ];
 
   return (
@@ -222,14 +309,16 @@ export function RunWorkbenchPage(): React.ReactElement {
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div className="space-y-1.5 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <Button variant="ghost" size="xs" onClick={() => navigate('/fleet')}>
+            <Button variant="ghost" size="xs" onClick={() => navigate('/runs')}>
               <ArrowLeft className="h-3.5 w-3.5" />
-              Fleet
+              {t('workbench.backToRuns')}
             </Button>
             <h1 className="text-[19px] font-semibold font-mono-tabular tracking-[-0.02em] text-[var(--text-primary)] truncate">
               {run.specChangeKey}
             </h1>
-            <Badge variant={runKind === 'SPEC' ? 'attested' : 'info'}>{runKind}</Badge>
+            <Badge variant={runKind === 'SPEC' ? 'attested' : 'info'}>
+              {runKind === 'SPEC' ? t('runs.specBadge') : t('runs.implBadge')}
+            </Badge>
             <GenerationBadge generation={run.generation} stale={isStale} />
             <Badge
               variant={
@@ -243,13 +332,13 @@ export function RunWorkbenchPage(): React.ReactElement {
               }
               dot
             >
-              {run.state.toUpperCase()}
+              {formatEnum('runState', run.state)}
             </Badge>
           </div>
           <div className="flex items-center gap-2 flex-wrap text-[12px] text-[var(--text-secondary)]">
-            <ShaPill label="BASE" sha={run.baseSha} length={10} />
-            <ShaPill label="HEAD" sha={run.headSha} length={10} />
-            <ShaPill label="DIFF" sha={run.diffSha} length={12} />
+            <ShaPill label={t('runs.baseSha')} sha={run.baseSha} length={10} />
+            <ShaPill label={t('common.headSha')} sha={run.headSha} length={10} />
+            <ShaPill label={t('common.diffSha')} sha={run.diffSha} length={12} />
             {evidenceView.pullRequest?.url && (
               <a
                 href={evidenceView.pullRequest.url}
@@ -257,10 +346,32 @@ export function RunWorkbenchPage(): React.ReactElement {
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 text-[var(--status-info-fg)] hover:underline font-mono-tabular"
               >
-                PR/MR #{evidenceView.pullRequest.externalId}
+                {t('runs.pullRequest')} #{evidenceView.pullRequest.externalId}
                 <ExternalLink className="h-3 w-3" />
               </a>
             )}
+          </div>
+          <div
+            className="flex items-center gap-1.5"
+            aria-label={t('workbench.generationSwitcher')}
+          >
+            <span className="text-[10.5px] text-[var(--text-muted)]">
+              {t('workbench.generationSwitcher')}
+            </span>
+            {(evidenceView.availableGenerations ?? [run.generation]).map((availableGeneration) => (
+              <button
+                key={availableGeneration}
+                type="button"
+                onClick={() => navigate(`/runs/${run.id}/g/${availableGeneration}`)}
+                className={`rounded-[var(--radius-xs)] border px-2 py-0.5 font-mono-tabular text-[11px] cursor-pointer ${
+                  availableGeneration === run.generation
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-muted)] text-[var(--text-primary)]'
+                    : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                g{availableGeneration}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -274,34 +385,30 @@ export function RunWorkbenchPage(): React.ReactElement {
             }}
           >
             <GitBranch className="h-3.5 w-3.5" />
-            Rebase (g+1)
+            {t('runs.triggerRebase', {
+              fromGeneration: run.generation,
+              toGeneration: run.generation + 1,
+            })}
           </Button>
           <Button
             variant="danger"
             size="sm"
-            disabled={run.state !== 'awaiting_review'}
-            loading={submittingDecision === 'reject'}
-            onClick={() => void handleDecision(false)}
+            disabled={run.state !== 'awaiting_review' || !run.headSha || !run.diffSha}
+            onClick={() => setRequestChangesOpen(true)}
           >
             <XCircle className="h-3.5 w-3.5" />
-            Reject
+            {t('workbench.requestChanges')}
           </Button>
           <Button
             variant="primary"
             size="sm"
             disabled={!canApprove}
             loading={submittingDecision === 'approve'}
-            title={
-              isSelfInitiator
-                ? 'Segregation of Duties: initiator cannot self-approve'
-                : !canApprove
-                  ? 'Fail-Closed: requires awaiting_review with valid HEAD_SHA and DIFF_SHA'
-                  : 'Approve exact SHA and publish PR/MR'
-            }
+            title={t('workbench.approveExactSha')}
             onClick={() => void handleDecision(true)}
           >
             <CheckCircle2 className="h-3.5 w-3.5" />
-            Approve &amp; Publish PR/MR
+            {t('runs.approveAndPublish')}
           </Button>
         </div>
       </div>
@@ -310,17 +417,14 @@ export function RunWorkbenchPage(): React.ReactElement {
       {isStale && (
         <div className="flex items-center gap-2.5 rounded-[var(--radius-md)] border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-4 py-2.5 text-[12.5px] text-[var(--status-danger-fg)]">
           <ShieldAlert className="h-4 w-4 shrink-0" />
-          <span>
-            This generation (g{run.generation}) has been superseded and marked <strong>STALE</strong>. All prior
-            approvals and evidence are invalidated under fail-closed policy.
-          </span>
+          <span>{t('runs.staleGeneration')} · g{run.generation}</span>
         </div>
       )}
 
       {/* Declarative Read-Only SOP Node Track */}
       <div className="surface-card p-3.5">
         <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)] mb-2">
-          SOP Execution Pipeline (Read-Only Declarative State Machine)
+          {t('workbench.readOnlyCandidate')}
         </div>
         <SopPipelineTrack tasks={evidenceView.tasks} />
       </div>
@@ -354,7 +458,13 @@ export function RunWorkbenchPage(): React.ReactElement {
           </div>
 
           {activeTab === 'diff' && (
-            <UnifiedDiffViewer files={evidenceView.parsedDiff} diffSha={run.diffSha} />
+            <UnifiedDiffViewer
+              files={evidenceView.parsedDiff}
+              diffSha={run.diffSha}
+              comments={commentsQuery.data ?? []}
+              canComment={run.state === 'awaiting_review'}
+              onAddComment={addRunComment}
+            />
           )}
 
           {activeTab === 'logs' && <SandboxStageStream logs={sandboxLogs} runState={run.state} />}
@@ -365,7 +475,7 @@ export function RunWorkbenchPage(): React.ReactElement {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
                     <ListChecks className="h-4 w-4 text-[var(--accent-primary-text)]" />
-                    Independent Spec Auditor Checklist
+                    {t('workbench.auditSummary')}
                   </div>
                   <Badge
                     variant={
@@ -376,12 +486,15 @@ export function RunWorkbenchPage(): React.ReactElement {
                           : 'warning'
                     }
                   >
-                    {criteriaPassCount}/{auditorView.criteriaVerdicts.length} passed
+                    {t('workbench.criteriaPassed', {
+                      passed: criteriaPassCount,
+                      total: auditorView.criteriaVerdicts.length,
+                    })}
                   </Badge>
                 </div>
                 {auditorView.criteriaVerdicts.length === 0 ? (
                   <p className="text-[12px] text-[var(--text-muted)]">
-                    No independent acceptance-criteria verdicts recorded for this generation.
+                    {t('workbench.noVerdicts')}
                   </p>
                 ) : (
                   <div className="divide-y divide-[var(--border-subtle)]">
@@ -392,7 +505,7 @@ export function RunWorkbenchPage(): React.ReactElement {
                       >
                         <div className="flex items-start gap-2">
                           <Badge variant={verdict.status === 'pass' ? 'success' : 'danger'}>
-                            {verdict.status.toUpperCase()}
+                            {formatEnum('verdictStatus', verdict.status)}
                           </Badge>
                           <div className="min-w-0 flex-1">
                             <div className="text-[12.5px] text-[var(--text-primary)]">{verdict.criterion}</div>
@@ -402,7 +515,7 @@ export function RunWorkbenchPage(): React.ReactElement {
                               </code>
                             ) : (
                               <div className="mt-1 text-[11px] text-[var(--text-muted)]">
-                                No file:line evidence recorded.
+                                {t('common.none')}
                               </div>
                             )}
                           </div>
@@ -417,11 +530,12 @@ export function RunWorkbenchPage(): React.ReactElement {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
                     <ShieldAlert className="h-4 w-4 text-[var(--status-warning-fg)]" />
-                    Anti-Laziness Gate Violations
+                    {t('workbench.antiLazinessViolations')}
                   </div>
                   <Badge variant={auditorView.antiLazinessViolations.length > 0 ? 'danger' : 'success'}>
-                    {auditorView.antiLazinessViolations.length} violation
-                    {auditorView.antiLazinessViolations.length === 1 ? '' : 's'}
+                    {t('workbench.violationCount', {
+                      count: auditorView.antiLazinessViolations.length,
+                    })}
                   </Badge>
                 </div>
 
@@ -435,7 +549,11 @@ export function RunWorkbenchPage(): React.ReactElement {
                       >
                         <div className="text-[11px] text-[var(--text-muted)]">{check.label}</div>
                         <Badge variant={passed === null ? 'neutral' : passed ? 'success' : 'danger'}>
-                          {passed === null ? 'NOT RECORDED' : passed ? 'PASS' : 'FAIL'}
+                          {passed === null
+                            ? t('workbench.checkUnknown')
+                            : passed
+                              ? t('workbench.checkPassed')
+                              : t('workbench.checkFailed')}
                         </Badge>
                       </div>
                     );
@@ -444,7 +562,7 @@ export function RunWorkbenchPage(): React.ReactElement {
 
                 {auditorView.antiLazinessViolations.length === 0 ? (
                   <p className="text-[12px] text-[var(--text-muted)]">
-                    No deterministic anti-laziness violations recorded for this generation.
+                    {t('workbench.noViolations')}
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -474,7 +592,7 @@ export function RunWorkbenchPage(): React.ReactElement {
 
               {verificationRecords.length === 0 ? (
                 <div className="surface-card p-6 text-center text-[13px] text-[var(--text-muted)]">
-                  No deterministic verification gate logs recorded yet.
+                  {t('workbench.noVerificationLogs')}
                 </div>
               ) : (
                 verificationRecords.map((verificationRecord) => {
@@ -491,13 +609,19 @@ export function RunWorkbenchPage(): React.ReactElement {
                           <Terminal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                           <span className="font-medium text-[var(--text-primary)]">{verificationRecord.slot}</span>
                           <Badge variant={passed ? 'success' : 'danger'}>
-                            exit={String(exitCode ?? '?')}
+                            {t('workbench.exitCode', { code: String(exitCode ?? '?') })}
                           </Badge>
                         </div>
-                        <ShaPill label="OBJ" sha={verificationRecord.objectSha} length={10} />
+                        <ShaPill
+                          label={t('runs.objectSha')}
+                          sha={verificationRecord.objectSha}
+                          length={10}
+                        />
                       </summary>
                       <pre className="border-t border-[var(--border-subtle)] bg-[var(--surface-recessed)] p-3.5 text-[12px] font-mono-tabular overflow-x-auto leading-relaxed text-[var(--text-secondary)]">
-                        {stripAnsiCodes(String(verificationRecord.payload?.logs ?? 'No stdout captured'))}
+                        {stripAnsiCodes(
+                          String(verificationRecord.payload?.logs ?? t('workbench.noStdout')),
+                        )}
                       </pre>
                     </details>
                   );
@@ -510,7 +634,7 @@ export function RunWorkbenchPage(): React.ReactElement {
             <div className="surface-card overflow-hidden">
               {evidenceView.auditEvents.length === 0 ? (
                 <div className="p-6 text-center text-[13px] text-[var(--text-muted)]">
-                  No immutable audit events recorded yet.
+                  {t('workbench.noAuditEvents')}
                 </div>
               ) : (
                 <div className="divide-y divide-[var(--border-subtle)]">
@@ -522,7 +646,9 @@ export function RunWorkbenchPage(): React.ReactElement {
                       <div className="flex items-center gap-2 min-w-0">
                         <History className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />
                         <code className="font-mono-tabular text-[var(--text-primary)]">{ev.eventType}</code>
-                        <span className="text-[var(--text-muted)] truncate">by {ev.actorSubject}</span>
+                        <span className="text-[var(--text-muted)] truncate">
+                          {t('common.createdBy')} {ev.actorSubject}
+                        </span>
                       </div>
                       <time className="font-mono-tabular text-[11.5px] text-[var(--text-muted)] shrink-0">
                         {new Date(ev.createdAt).toLocaleString()}
@@ -541,8 +667,8 @@ export function RunWorkbenchPage(): React.ReactElement {
 
           {isSelfInitiator && (
             <div className="rounded-[var(--radius-md)] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-3 text-[12px] text-[var(--status-warning-fg)]">
-              <strong>Segregation of Duties (SoD):</strong> You initiated this run ({run.initiatedBy}). Another
-              approver must review and publish.
+              <strong>{t('workbench.sodTitle')}:</strong>{' '}
+              {t('workbench.sodDescription', { subject: run.initiatedBy ?? '' })}
             </div>
           )}
 
@@ -553,15 +679,15 @@ export function RunWorkbenchPage(): React.ReactElement {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
                 <ShieldCheck className="h-4 w-4 text-[var(--accent-primary-text)]" />
-                Cross-Model Adversarial Review
+                {t('workbench.crossModelReview')}
               </div>
               <Badge variant={reviewRecords.length > 0 ? 'info' : 'neutral'}>
-                {reviewRecords.length} report{reviewRecords.length === 1 ? '' : 's'}
+                {t('workbench.crossModelReports', { count: reviewRecords.length })}
               </Badge>
             </div>
             {reviewRecords.length === 0 ? (
               <p className="text-[12px] text-[var(--text-muted)]">
-                No adversarial review findings recorded for this generation.
+                {t('workbench.noCrossModelFindings')}
               </p>
             ) : (
               <div className="space-y-2">
@@ -576,7 +702,7 @@ export function RunWorkbenchPage(): React.ReactElement {
                       <summary className="flex items-center justify-between px-3 py-2 cursor-pointer text-[12px]">
                         <code className="font-mono-tabular text-[var(--text-primary)]">{rev.slot}</code>
                         <Badge variant={blocked ? 'danger' : 'success'}>
-                          {blocked ? 'BLOCKED' : 'APPROVED'}
+                          {blocked ? t('workbench.blocked') : t('workbench.approved')}
                         </Badge>
                       </summary>
                       <pre className="border-t border-[var(--border-subtle)] p-2.5 text-[11.5px] font-mono-tabular overflow-x-auto text-[var(--text-secondary)]">
@@ -591,7 +717,7 @@ export function RunWorkbenchPage(): React.ReactElement {
 
           {!hasAttestation && run.state === 'awaiting_review' && (
             <p className="text-[11.5px] text-[var(--text-muted)] px-1">
-              Note: Cryptographic attestation will be verified server-side on approval before publication.
+              {t('workbench.attestationServerNote')}
             </p>
           )}
         </div>
@@ -601,29 +727,79 @@ export function RunWorkbenchPage(): React.ReactElement {
       <Modal
         open={rebaseOpen}
         onOpenChange={setRebaseOpen}
-        title={`Trigger Rebase (g${run.generation} → g${run.generation + 1})`}
-        description="Rebasing creates a new immutable generation branch, invalidates all existing approvals, and marks any prior open PR/MR as STALE."
+        title={t('runs.triggerRebase', {
+          fromGeneration: run.generation,
+          toGeneration: run.generation + 1,
+        })}
+        description={t('workbench.rebaseWarning', { generation: run.generation + 1 })}
         size="sm"
       >
         <form onSubmit={(e) => void handleRebase(e)} className="space-y-4">
           <div>
             <label className="block text-[12px] text-[var(--text-secondary)] mb-1.5">
-              Target Base Commit SHA (40 or 64 hex chars)
+              {t('workbench.targetBaseCommit')}
             </label>
             <Input
               className="font-mono-tabular"
               value={rebaseBaseSha}
               onChange={(e) => setRebaseBaseSha(e.target.value)}
-              placeholder="40-char commit SHA"
+              placeholder={t('runs.commitShaPlaceholder')}
               required
             />
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              className="mt-2"
+              loading={projectRefsQuery.isFetching}
+              disabled={!projectRefsQuery.data}
+              onClick={applyLatestBranchHead}
+            >
+              <GitBranch className="h-3 w-3" />
+              {t('workbench.rebaseToHead')}
+            </Button>
           </div>
           <div className="flex items-center justify-end gap-2">
             <Button variant="secondary" onClick={() => setRebaseOpen(false)}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button type="submit" variant="primary" loading={submittingRebase}>
-              Confirm g{run.generation + 1} Rebase
+              {t('workbench.confirmRebase', { generation: run.generation + 1 })}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={requestChangesOpen}
+        onOpenChange={setRequestChangesOpen}
+        title={t('workbench.requestChangesTitle')}
+        description={t('workbench.requestChangesDescription')}
+        size="sm"
+      >
+        <form onSubmit={(event) => void handleRequestChanges(event)} className="space-y-4">
+          <div>
+            <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+              {t('workbench.reviewSummary')}
+            </label>
+            <Textarea
+              rows={7}
+              value={requestSummary}
+              onChange={(event) => setRequestSummary(event.target.value)}
+              placeholder={t('workbench.reviewSummaryPlaceholder')}
+              required
+            />
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+            <MessageSquareText className="h-3.5 w-3.5" />
+            {t('diff.commentSummary', { count: commentsQuery.data?.length ?? 0 })}
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setRequestChangesOpen(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button type="submit" variant="danger" loading={submittingRequestChanges}>
+              {t('workbench.submitRequestChanges')}
             </Button>
           </div>
         </form>

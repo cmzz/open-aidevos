@@ -181,6 +181,61 @@ export interface IssueIntake {
   metadata?: Record<string, unknown>;
 }
 
+export interface ReviewComment {
+  id: string;
+  runId: string;
+  generation: number;
+  filePath: string;
+  lineNumber: number;
+  body: string;
+  authorSubject: string;
+  createdAt: string;
+}
+
+export interface ReviewCommentInput {
+  generation?: number;
+  filePath: string;
+  lineNumber: number;
+  body: string;
+}
+
+export interface SpecFileEntry {
+  path: string;
+  content: string;
+}
+
+export interface SpecFilesResponse {
+  specId: string;
+  changeKey: string;
+  revision: number;
+  files: SpecFileEntry[];
+}
+
+export interface CreateTopicIntakeInput {
+  title: string;
+  body?: string;
+  profile?: 'bugfix' | 'feature';
+  autoImplRequested?: boolean;
+  sourceKind?: TrackerKind;
+}
+
+export interface ClarifyIntakeInput {
+  answers?: Array<{ question?: string; answer: string }>;
+  body?: string;
+}
+
+export interface ReviseSpecInput {
+  feedback: string;
+}
+
+export interface RequestChangesInput {
+  expectedGeneration: number;
+  expectedHeadSha: string;
+  expectedDiffSha: string;
+  summary: string;
+  comments?: Array<Pick<ReviewCommentInput, 'filePath' | 'lineNumber' | 'body'>>;
+}
+
 export interface EvidenceRecord {
   id: string;
   kind: string;

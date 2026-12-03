@@ -1068,6 +1068,7 @@ export function SettingsLayout(): React.ReactElement {
                                   }))
                                 }
                                 placeholder="env://FORGE_TOKEN"
+                                pattern="^(env|vault|kms)://[^\s]+$"
                               />
                             </label>
                             <label className="block md:col-span-2">
@@ -1185,6 +1186,7 @@ export function SettingsLayout(): React.ReactElement {
                         setNewProject({ ...newProject, forgeSecretRef: event.target.value })
                       }
                       placeholder="env://FORGE_TOKEN"
+                      pattern="^(env|vault|kms)://[^\s]+$"
                     />
                     <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
                       {t('settings.secretRefHelp')}
@@ -1278,7 +1280,7 @@ export function SettingsLayout(): React.ReactElement {
                         setTrackerDraft((current) => ({ ...current, secretRef: event.target.value }))
                       }
                       placeholder="env://JIRA_TOKEN"
-                      pattern="^(env|vault|kms)://[^\\s]+$"
+                      pattern="^(env|vault|kms)://[^\s]+$"
                       required
                     />
                     <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
@@ -1554,13 +1556,16 @@ export function SettingsLayout(): React.ReactElement {
                       <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
                         {t('settings.wireApi')}
                       </span>
-                      <Input
+                      <Select
                         value={routingDraft.wireApi}
                         onChange={(event) =>
                           setRoutingDraft((current) => ({ ...current, wireApi: event.target.value }))
                         }
-                        placeholder="openai"
-                      />
+                      >
+                        <option value="">{t('common.default')}</option>
+                        <option value="responses">responses</option>
+                        <option value="chat">chat</option>
+                      </Select>
                     </label>
                     <label className="block md:col-span-2">
                       <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">

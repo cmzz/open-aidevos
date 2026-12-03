@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { cn } from '../../lib/cn';
-import type { TranslationKey } from '../../lib/i18n';
+import type { Locale, TranslationKey } from '../../lib/i18n';
 import { useI18n } from '../../lib/i18n';
 import { useTheme } from '../../lib/theme';
 import {
@@ -63,13 +63,17 @@ export function getBreadcrumbKey(pathname: string): TranslationKey {
   return 'nav.console';
 }
 
+export function formatCollapsedLocaleBadge(locale: Locale): '中' | 'EN' {
+  return locale === 'zh-CN' ? '中' : 'EN';
+}
+
 export { SETTINGS_SECTIONS, resolveSettingsPath } from '../../lib/workspace';
 export { PRIMARY_NAV_ITEMS };
 
 export function AppShell(): React.ReactElement {
   const { auth, authStatus, logout, membershipRole, user } = useAuth();
   const { theme, cycleTheme } = useTheme();
-  const { formatEnum, isZh, t, toggleLocale } = useI18n();
+  const { formatEnum, isZh, locale, t, toggleLocale } = useI18n();
   const {
     projects,
     activeProject,
@@ -116,7 +120,7 @@ export function AppShell(): React.ReactElement {
         <aside
           className={cn(
             'flex flex-col shrink-0 bg-[var(--surface-sidebar)] border-r border-[var(--border-subtle)] transition-[width] duration-[180ms] ease-[var(--ease-standard)]',
-            collapsed ? 'w-[60px]' : 'w-[244px]',
+            collapsed ? 'w-[56px]' : 'w-[244px]',
           )}
         >
           <div
@@ -457,7 +461,15 @@ export function AppShell(): React.ReactElement {
                   )}
                 >
                   {!collapsed && <Languages className="h-4 w-4 shrink-0" />}
-                  <span>中文 / EN</span>
+                  <span
+                    className={cn(
+                      'whitespace-nowrap leading-none',
+                      collapsed &&
+                        'inline-flex h-6 min-w-7 items-center justify-center rounded-[var(--radius-xs)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-1 text-[11px]',
+                    )}
+                  >
+                    {collapsed ? formatCollapsedLocaleBadge(locale) : '中文 / EN'}
+                  </span>
                 </button>
               </Tooltip.Trigger>
               {collapsed && (
