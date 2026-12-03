@@ -2,6 +2,28 @@
 
 All notable changes to `aidevos-open` are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-03
+
+The v0.2.0 release completes the Kubernetes smoke, inbox collaboration, account, and documentation milestone.
+
+### Added
+
+- A **21-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`**: `0004_accounts_and_settings.sql` + `0005_review_comments.sql` + upgrade app-role grants add accounts, sessions, personal access tokens, RBAC, settings, tracker secret references, and generation-bound review comments without weakening organization isolation.
+- A bilingual `zh-CN` / `en-US` Craft Engineering Console with 4-item primary delivery nav `/inbox`, `/issues`, `/specs`, `/runs`, bespoke geometric `BrandMark`, and a full-page 9-section `/settings/*` System Settings Hub.
+- Enterprise Accounts and RBAC (`owner` / `maintainer` / `reviewer` / `viewer`), Local Setup Wizard, HttpOnly Sessions, `aid_pat_` Personal Access Tokens, and fail-closed `AUTH_MODE=oidc`.
+- An Interactive Human-AI Collaboration Workbench covering `POST /api/v1/projects/:id/issue-intakes`, inline Clarification Q&A `/clarify`, the OpenSpec Markdown Reader `/specs/:specId/files`, line-anchored `review_comments`, and `request-changes` feedback that feeds `g+1` `previousFailureFeedback`.
+- A Multi-Upstream LLM Gateway at `/routes/<routeId>/v1/*` plus Multi-CLI hardening for `codex`, `claude-code`, `opencode`, and `internal-cli`.
+- A Unified Helm Chart `0.2.0` & `verify:k8s-smoke` command with aligned `node:22-alpine` sandbox images, dual sandbox labels, non-root `uid=10001`, dropped capabilities, fail-closed shared-workspace `subPath`, isolated NetworkPolicy egress, and zero raw secrets in pod specs.
+- Cohesive `/inbox` Code PR Reviews actions: `Open Workbench`, `Request Changes (g+1)`, and `Approve & Publish` bound to exact generation and SHA evidence.
+
+### Security
+
+- Preserved fail-closed `head_sha`, `diff_sha`, `generation`, and attestation verification, zero-secret task sandboxes, and production `AUTH_MODE=oidc` behavior across the expanded account and collaboration surface.
+
+### Verification
+
+- Added `pnpm verify:k8s-smoke -- --self-check` for chart, values, rendered-manifest, NetworkPolicy, secret-literal, and `KubernetesSandboxProvider` invariant checks; live mode uses `kind` plus `kubectl` and `helm` client/server dry runs.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added

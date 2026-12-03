@@ -6,6 +6,6 @@ controlPlane:
 worker:
   replicas: 1
   runtimeClassName: ""
-  sandboxImage: "node:24-alpine"
+  sandboxImage: "node:22-alpine"
   workspacePvcName: "aidevos-open-workspace"
   workspaceRoot: "/shared-workspaces"

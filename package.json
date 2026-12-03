@@ -1,6 +1,6 @@
 {
   "name": "aidevos-open",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Open-source enterprise AI-Native delivery engine: compile many deterministic OpenSpecs into many verified, SHA-bound Pull Requests and Merge Requests.",
   "license": "Apache-2.0",
@@ -17,6 +17,7 @@
     "verify:e2e-live": "node scripts/verify-e2e-live-pr.mjs",
     "verify:compose-e2e": "node scripts/verify-compose-gitea-e2e.mjs",
     "verify:issue-webhook-e2e": "node scripts/verify-issue-to-spec-webhook-e2e.mjs",
+    "verify:k8s-smoke": "node scripts/verify-k8s-kind-smoke.mjs",
     "verify:fault-gates-live": "node scripts/verify-fault-gates-live.mjs",
     "cli": "node scripts/aidevos-cli.mjs",
     "db:migrate": "pnpm --filter @aidevos-open/db migrate",

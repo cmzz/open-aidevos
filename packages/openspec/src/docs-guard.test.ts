@@ -148,4 +148,70 @@ describe('documentation guards', () => {
       }
     }
   });
+
+  it('guards the v0.2.0 release, Kubernetes smoke command, and zero commercialization posture', () => {
+    const packageJson = readJson('package.json');
+    const scripts = packageJson.scripts as Record<string, unknown>;
+    expect(packageJson.version).toBe('0.2.0');
+    expect(scripts['verify:k8s-smoke']).toBe('node scripts/verify-k8s-kind-smoke.mjs');
+
+    for (const path of [
+      'deploy/k8s/helm/aidevos-open/values.yaml',
+      'deploy/k8s/helm/aidevos-open/values-kind.yaml',
+    ]) {
+      const values = read(path);
+      expect(values.match(/sandboxImage:\s*["']?node:22-alpine["']?/g)).toHaveLength(1);
+    }
+
+    const releaseHighlights = [
+      'v0.2.0',
+      '21-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`',
+      '0004_accounts_and_settings.sql',
+      '0005_review_comments.sql',
+      'zh-CN',
+      'en-US',
+      'BrandMark',
+      '/settings/*',
+      'owner',
+      'maintainer',
+      'reviewer',
+      'viewer',
+      'Local Setup Wizard',
+      'HttpOnly Sessions',
+      'aid_pat_',
+      'AUTH_MODE=oidc',
+      'POST /api/v1/projects/:id/issue-intakes',
+      '/clarify',
+      '/specs/:specId/files',
+      'review_comments',
+      'request-changes',
+      'previousFailureFeedback',
+      '/routes/<routeId>/v1/*',
+      'codex',
+      'claude-code',
+      'opencode',
+      'internal-cli',
+      'Unified Helm Chart `0.2.0` & `verify:k8s-smoke`',
+      'node:22-alpine',
+    ];
+    const forbiddenCommercializationTerms = [
+      'Stripe',
+      'WeChat Pay',
+      'Alipay',
+      'pricing page',
+      'billing',
+      'payment gateway',
+      'commercial delivery',
+      'OPC',
+    ];
+
+    for (const path of ['README.md', 'CHANGELOG.md', 'docs/architecture.md']) {
+      const documentation = read(path);
+      expectAllToContain(documentation, releaseHighlights);
+
+      for (const forbidden of forbiddenCommercializationTerms) {
+        expect(documentation).not.toContain(forbidden);
+      }
+    }
+  });
 });

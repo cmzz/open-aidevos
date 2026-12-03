@@ -5,7 +5,7 @@
 ```text
 Repo-Native OpenSpec (openspec/changes/<id>/ in Source Git Repo @ source_sha)
   -> Git Sync / Webhook Discovery & Pre-Flight Linter
-  -> PostgreSQL State Machine (13 Tables + RLS)
+  -> PostgreSQL State Machine (21 Tables + RLS)
   -> Isolated Worker & Two-Phase Sandboxes
   -> Signed Evidence (head_sha + diff_sha)
   -> Exact-SHA PR/MR (GitHub / GHE / GitLab / Gitea)
@@ -28,15 +28,13 @@ OpenSpec artifacts cannot be authored accurately in isolation inside a web uploa
   - `agent`: Runs Coding CLI/ACP inside an ephemeral container with `network=gateway-only` and zero Postgres/Docker/Forge credentials.
   - `verifier`: Checks out the read-only candidate bundle inside a `--network=none` container, runs deterministic test/lint/security commands, and recomputes canonical `diff_sha`.
 
-## 2. Minimal 13-Table PostgreSQL Schema
+## 2. 21-Table PostgreSQL 16 Schema
 
-Defined across `packages/db/migrations/0001_initial.sql` through `0003_issue_intake.sql`:
-- Multi-org isolation: `orgs`, `projects`, `quota_policies` (all org-scoped tables enforce Postgres RLS).
-- Upstream issue intake: `issue_intakes` (Forge issue / Jira / Linear identity, active change-key reservation, and `FORCE ROW LEVEL SECURITY`).
-- Specification & blueprints: `specs`, `workflow_templates`.
-- Execution state machine: `runs`, `tasks`, `task_edges`, `resource_locks`; `runs.run_kind` distinguishes `implementation` from `spec_authoring`.
-- Tamper-evident delivery truth: `artifacts_evidence` (append-only, `head_sha` and `diff_sha` explicitly separated), `pull_requests` (`intent -> reconciling -> open -> stale -> closed -> merged`), `audit_events` (append-only).
-- Issue lineage: frozen `specs` may link all-or-none `issue_intake_id`, `authoring_run_id`, and `authoring_generation` back to the originating intake and exact authoring PR generation.
+This release uses a 21-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`, defined across `packages/db/migrations/0001_initial.sql` through `0005_review_comments.sql`:
+- The canonical 13-table delivery and intake foundation retains strict `FORCE ROW LEVEL SECURITY`, including `issue_intakes`, `quota_policies`, `resource_locks`, and generation-bound execution state.
+- `0004_accounts_and_settings.sql` adds `users`, `user_identities`, `org_memberships`, `sessions`, `api_tokens`, `org_settings`, and `tracker_connections`. Sessions and Personal Access Tokens store SHA-256 digests, tracker connections store secret references, and every organization-owned table retains forced RLS.
+- `0005_review_comments.sql` adds generation-bound, line-anchored `review_comments` and upgrades app-role grants after account migrations without weakening row-level security.
+- Exact evidence remains immutable: `artifacts_evidence` separates `head_sha` and `diff_sha`, while `audit_events` remains append-only.
 
 ## 3. Multi-Spec -> Multi-PR Concurrency Model
 
@@ -44,3 +42,20 @@ Defined across `packages/db/migrations/0001_initial.sql` through `0003_issue_int
 - **Explicit Shared Resource Locks**: Only resources explicitly declared by project policy acquire `resource_locks` in deterministic lexicographical order.
 - **Merge Coordination**: Delegates final merge ordering to GitHub Merge Queues or GitLab Merge Trains. When rebase is required, trusted workers create `generation + 1`, re-run verification and approvals, and mark the superseded PR `stale`.
 - **Lease Fencing**: Workers claim tasks with `FOR UPDATE SKIP LOCKED` (60s lease, 15s heartbeat). Every heartbeat and completion validates `(org_id, run_id, task_id, generation, lease_epoch, lease_owner)` against DB clock.
+
+## 4. v0.2.0 Craft Engineering Console and Accounts
+
+- The bilingual `zh-CN` / `en-US` Craft Engineering Console uses a 4-item primary delivery nav for `/inbox`, `/issues`, `/specs`, and `/runs`, a bespoke geometric `BrandMark`, and a full-page 9-section `/settings/*` System Settings Hub.
+- Enterprise Accounts provide `owner` / `maintainer` / `reviewer` / `viewer` RBAC, a Local Setup Wizard, HttpOnly Sessions, and `aid_pat_` Personal Access Tokens. Production behavior remains fail-closed in `AUTH_MODE=oidc`.
+- `/inbox` groups Clarifications, Draft Specs, and Code PR Reviews. Code reviews expose `Open Workbench`, `Request Changes (g+1)`, and `Approve & Publish` against exact generation and SHA evidence.
+
+## 5. Human-AI Collaboration Workbench
+
+- `POST /api/v1/projects/:id/issue-intakes` creates grounded issue intake, inline Clarification Q&A is available at `/clarify`, and the OpenSpec Markdown Reader serves exact source files at `/specs/:specId/files`.
+- Reviewers place line-anchored `review_comments` directly on candidate diffs. `request-changes` increments the generation and supplies the captured feedback to the next task as `previousFailureFeedback`.
+- Every collaboration transition continues to validate `head_sha`, `diff_sha`, `generation`, and attestation before publication.
+
+## 6. Gateway and Kubernetes Delivery
+
+- The Multi-Upstream LLM Gateway exposes `/routes/<routeId>/v1/*` and preserves zero-secret sandbox boundaries for hardened `codex`, `claude-code`, `opencode`, and `internal-cli` execution.
+- Unified Helm Chart `0.2.0` & `verify:k8s-smoke` align sandbox images to `node:22-alpine`, render unique manifests, isolate verifier and agent egress with NetworkPolicies, reject raw pod secret literals, and verify non-root `uid=10001`, dropped capabilities, dual sandbox labels, and fail-closed shared-workspace `subPath`.
