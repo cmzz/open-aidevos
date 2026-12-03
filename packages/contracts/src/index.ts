@@ -151,6 +151,126 @@ export const WorkflowDefinitionSchema = z.object({
 });
 export type WorkflowDefinition = z.infer<typeof WorkflowDefinitionSchema>;
 
+export const ProductRepoRoleSchema = z.enum([
+  'api-contract',
+  'backend',
+  'frontend',
+  'mobile',
+  'infra',
+  'shared-lib',
+  'monorepo',
+]);
+export type ProductRepoRole = z.infer<typeof ProductRepoRoleSchema>;
+
+export const ProductContractKindSchema = z.enum([
+  'openapi',
+  'protobuf',
+  'ts-types',
+  'schema',
+  'sdk',
+  'api',
+  'infra',
+]);
+export type ProductContractKind = z.infer<typeof ProductContractKindSchema>;
+
+export const ProductVersionPolicySchema = z.record(z.string(), z.unknown());
+export type ProductVersionPolicy = z.infer<typeof ProductVersionPolicySchema>;
+
+const ProductSlugSchema = z
+  .string()
+  .min(1)
+  .max(63)
+  .regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+
+const ProductNameSchema = z.string().trim().min(1).max(200);
+const ProductIdSchema = z.string().min(1);
+const ProductTimestampSchema = z.string().min(1);
+const ProductSettingsSchema = z.record(z.string(), z.unknown());
+const ProductContractPathsSchema = z.array(z.string().min(1)).max(128);
+
+export const ProductSchema = z.object({
+  orgId: ProductIdSchema,
+  id: ProductIdSchema,
+  slug: ProductSlugSchema,
+  name: ProductNameSchema,
+  businessLine: z.string().max(200),
+  versionPolicy: ProductVersionPolicySchema,
+  settings: ProductSettingsSchema,
+  archived: z.boolean(),
+  createdAt: ProductTimestampSchema,
+  updatedAt: ProductTimestampSchema,
+});
+export type Product = z.infer<typeof ProductSchema>;
+
+export const CreateProductInputSchema = z.object({
+  orgId: ProductIdSchema,
+  id: ProductIdSchema.optional(),
+  slug: ProductSlugSchema,
+  name: ProductNameSchema,
+  businessLine: z.string().max(200).optional(),
+  versionPolicy: ProductVersionPolicySchema.optional(),
+  settings: ProductSettingsSchema.optional(),
+});
+export type CreateProductInput = z.infer<typeof CreateProductInputSchema>;
+
+export const UpdateProductInputSchema = z.object({
+  orgId: ProductIdSchema,
+  productId: ProductIdSchema,
+  slug: ProductSlugSchema.optional(),
+  name: ProductNameSchema.optional(),
+  businessLine: z.string().max(200).optional(),
+  versionPolicy: ProductVersionPolicySchema.optional(),
+  settings: ProductSettingsSchema.optional(),
+  archived: z.boolean().optional(),
+});
+export type UpdateProductInput = z.infer<typeof UpdateProductInputSchema>;
+
+export const ProductMemberSchema = z.object({
+  orgId: ProductIdSchema,
+  productId: ProductIdSchema,
+  projectId: ProductIdSchema,
+  repoRole: ProductRepoRoleSchema,
+  contractPaths: ProductContractPathsSchema,
+  defaultWorkflowSlug: z.string().min(1).max(64).nullable(),
+  createdAt: ProductTimestampSchema,
+});
+export type ProductMember = z.infer<typeof ProductMemberSchema>;
+
+export const UpsertProductMemberInputSchema = z.object({
+  orgId: ProductIdSchema,
+  productId: ProductIdSchema,
+  projectId: ProductIdSchema,
+  repoRole: ProductRepoRoleSchema,
+  contractPaths: ProductContractPathsSchema.optional(),
+  defaultWorkflowSlug: z.string().min(1).max(64).nullable().optional(),
+});
+export type UpsertProductMemberInput = z.infer<typeof UpsertProductMemberInputSchema>;
+
+export const ProductRepoEdgeSchema = z.object({
+  orgId: ProductIdSchema,
+  productId: ProductIdSchema,
+  upstreamProjectId: ProductIdSchema,
+  downstreamProjectId: ProductIdSchema,
+  contractKind: ProductContractKindSchema,
+  createdAt: ProductTimestampSchema,
+});
+export type ProductRepoEdge = z.infer<typeof ProductRepoEdgeSchema>;
+
+export const ProductRepoEdgeInputSchema = ProductRepoEdgeSchema.omit({
+  orgId: true,
+  productId: true,
+  createdAt: true,
+});
+export type ProductRepoEdgeInput = z.infer<typeof ProductRepoEdgeInputSchema>;
+
+export const ProductTopologySchema = z.object({
+  product: ProductSchema,
+  members: z.array(ProductMemberSchema),
+  edges: z.array(ProductRepoEdgeSchema),
+  waves: z.array(z.array(ProductIdSchema)),
+});
+export type ProductTopology = z.infer<typeof ProductTopologySchema>;
+
 export interface BlobRef {
   digest: string;
   uri: string;

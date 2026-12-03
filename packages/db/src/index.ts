@@ -84,4 +84,5 @@ export async function runMigrations(pool: Pool): Promise<string[]> {
 
 export * from './orchestration-repo.js';
 export * from './issue-intake-repo.js';
+export * from './product-repo.js';
 

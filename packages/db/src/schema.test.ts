@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { getMigrationsDir, listMigrationFiles } from './index.js';
 
 describe('@aidevos-open/db greenfield schema invariants', () => {
-  it('maintains exactly 21 domain tables, zero billing tables, FORCE RLS, and issue lineage', () => {
+  it('maintains exactly 24 domain tables, zero billing tables, FORCE RLS, and issue lineage', () => {
     const files = listMigrationFiles();
     expect(files).toEqual([
       '0001_initial.sql',
@@ -12,6 +12,7 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       '0003_issue_intake.sql',
       '0004_accounts_and_settings.sql',
       '0005_review_comments.sql',
+      '0006_product_topology.sql',
     ]);
 
     const sql1 = fs.readFileSync(path.join(getMigrationsDir(), '0001_initial.sql'), 'utf8');
@@ -25,7 +26,11 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       path.join(getMigrationsDir(), '0005_review_comments.sql'),
       'utf8',
     );
-    const combinedSql = `${sql1}\n${sql2}\n${sql3}\n${sql4}\n${sql5}`;
+    const sql6 = fs.readFileSync(
+      path.join(getMigrationsDir(), '0006_product_topology.sql'),
+      'utf8',
+    );
+    const combinedSql = `${sql1}\n${sql2}\n${sql3}\n${sql4}\n${sql5}\n${sql6}`;
 
     const createdTables = [...combinedSql.matchAll(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?([a-z_]+)\s*\(/g)].map(
       (m) => m[1],
@@ -54,6 +59,9 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       'org_settings',
       'tracker_connections',
       'review_comments',
+      'products',
+      'product_projects',
+      'product_repo_edges',
     ]);
 
     expect(combinedSql).not.toMatch(/billing_|payment_intents|delivery_packages|delivery_reservations/i);
@@ -110,5 +118,30 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
     expect(sql5).toMatch(/CREATE POLICY review_comments_org_isolation ON review_comments/);
     expect(sql5).toMatch(/GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO aidevos_app/);
     expect(sql5).toMatch(/ALTER DEFAULT PRIVILEGES IN SCHEMA public/);
+
+    const productTables = [
+      'products',
+      'product_projects',
+      'product_repo_edges',
+    ];
+    for (const table of productTables) {
+      expect(sql6).toMatch(new RegExp(`CREATE TABLE ${table} \\(`));
+      expect(sql6).toMatch(new RegExp(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`));
+      expect(sql6).toMatch(new RegExp(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`));
+    }
+    expect(sql6).toMatch(/PRIMARY KEY \(org_id, id\)/);
+    expect(sql6).toMatch(/PRIMARY KEY \(org_id, product_id, project_id\)/);
+    expect(sql6).toMatch(
+      /PRIMARY KEY \(org_id, product_id, upstream_project_id, downstream_project_id\)/,
+    );
+    expect(sql6).toMatch(/CHECK \(upstream_project_id <> downstream_project_id\)/);
+    expect(sql6).toMatch(/CREATE POLICY org_isolation_products ON products/);
+    expect(sql6).toMatch(/CREATE POLICY org_isolation_product_projects ON product_projects/);
+    expect(sql6).toMatch(/CREATE POLICY org_isolation_product_repo_edges ON product_repo_edges/);
+    expect(sql6).toMatch(
+      /org_id = NULLIF\(current_setting\('app\.org_id', true\), ''\)::uuid/,
+    );
+    expect(sql6).toMatch(/IF EXISTS \(SELECT 1 FROM pg_roles WHERE rolname = 'aidevos_app'\)/);
+    expect(sql6).toMatch(/GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aidevos_app/);
   });
 });
