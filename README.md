@@ -1,10 +1,19 @@
-# aidevos-open v0.1.0
+# aidevos-open v0.2.0
 
 **Open-source enterprise AI-native R&D delivery engine**
 
 Compile many deterministic `OpenSpec` contracts into verified, SHA-bound pull requests and merge requests across GitHub, GitHub Enterprise, GitLab, and Gitea. Licensed under [Apache-2.0](LICENSE). Zero commercialization (engineering capacity quotas only), enforced through `quota_policies`.
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
+## v0.2.0 Release
+
+- **21-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`**: `0004_accounts_and_settings.sql` + `0005_review_comments.sql` + upgrade app-role grants extend the canonical state store while preserving append-only evidence and strict organization isolation.
+- **Bilingual `zh-CN` / `en-US` Craft Engineering Console**: 4-item primary delivery nav `/inbox`, `/issues`, `/specs`, `/runs`, bespoke geometric `BrandMark`, full-page 9-section `/settings/*` System Settings Hub.
+- **Enterprise Accounts and RBAC**: `owner` / `maintainer` / `reviewer` / `viewer`, Local Setup Wizard, HttpOnly Sessions, `aid_pat_` Personal Access Tokens, and fail-closed `AUTH_MODE=oidc`.
+- **Interactive Human-AI Collaboration Workbench**: `POST /api/v1/projects/:id/issue-intakes`, inline Clarification Q&A `/clarify`, OpenSpec Markdown Reader `/specs/:specId/files`, line-anchored `review_comments`, and `request-changes` feeding `g+1` `previousFailureFeedback`.
+- **Multi-Upstream LLM Gateway and Multi-CLI hardening**: `/routes/<routeId>/v1/*` with `codex`, `claude-code`, `opencode`, and `internal-cli`.
+- **Unified Helm Chart `0.2.0` & `verify:k8s-smoke`**: aligned `node:22-alpine` sandbox images, isolated Kubernetes network policy, and reproducible `kind` dry-run verification.
 
 ## Product tour
 
@@ -39,6 +48,8 @@ The release UI closes the operator loop across **Fleet**, **Review Queue**, **Sp
 
 Run the offline signed Gitea `spec_pr_open -> merge -> auto-impl` regression with `pnpm verify:issue-webhook-e2e -- --self-check`. The default command targets a running Compose deployment and checks Control Plane `/healthz`, Gitea health, `GET /api/v1/capacity`, and signed `X-Gitea-Signature` delivery; it reports a clear skip when the live webhook secret is intentionally not supplied.
 
+Run the Kubernetes/Helm contract checks with `pnpm verify:k8s-smoke -- --self-check`. With `kubectl`, `helm`, and an active `kind` cluster, `pnpm verify:k8s-smoke` additionally renders the chart and performs client/server dry-run manifest checks without applying resources.
+
 ## 52.4-second local quickstart
 
 The proven Compose path reaches its first demo PR in **52.4 seconds** on a warm development machine. It uses the zero-key `compose-demo` workflow and local Gitea:
@@ -70,7 +81,7 @@ See the complete walkthrough in [docs/quickstart.md](docs/quickstart.md) and the
 
 Coder execution supports `codex`, `claude-code`, `opencode`, `internal-cli`, and `demo`. Select a backend and model per dispatch (including the Screen 2 Backend/Model override); traffic goes through the zero-secret LLM Gateway. Agents receive gateway access only, while independent verifiers run offline with `--network=none` against a read-only candidate bundle.
 
-The PostgreSQL state store uses a canonical 13-table schema with strict organization-level `FORCE ROW LEVEL SECURITY`, including `issue_intakes` and `runs.run_kind` mutual-exclusion constraints. Jira/Linear read-only connectors feed investigation without granting tracker write access, and `aidevos intakes <projectId>` exposes the resulting intake queue from the CLI.
+The v0.1.0 foundation established a canonical 13-table schema with strict organization-level `FORCE ROW LEVEL SECURITY`, including `issue_intakes` and `runs.run_kind` mutual-exclusion constraints. Jira/Linear read-only connectors feed investigation without granting tracker write access, and `aidevos intakes <projectId>` exposes the resulting intake queue from the CLI. v0.2.0 extends that foundation to the 21-table account, settings, and line-anchored review model documented in the architecture.
 
 ```text
 Repo-native OpenSpec -> control plane and scheduler -> isolated worker sandboxes -> canonical SHA evidence and attestation -> exact-SHA Forge PR/MR

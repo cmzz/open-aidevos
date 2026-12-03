@@ -423,15 +423,38 @@ export function ReviewQueuePage(): React.ReactElement {
                           {formatEnum('runState', evidenceView.run.state)}
                         </div>
                       </div>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        disabled={!evidenceView.run.headSha || !evidenceView.run.diffSha}
-                        onClick={() => setRequestChangesOpen(true)}
-                      >
-                        <XCircle className="h-3.5 w-3.5" />
-                        {t('runs.requestChanges')}
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            navigate(
+                              `/runs/${evidenceView.run.id}/g/${evidenceView.run.generation}`,
+                            )
+                          }
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Open Workbench
+                        </Button>
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          onClick={() => setRequestChangesOpen(true)}
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          Request Changes (g+1)
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          loading={submittingKey === `approve:${evidenceView.run.id}`}
+                          disabled={!evidenceView.run.headSha || !evidenceView.run.diffSha}
+                          onClick={() => void approveRun(evidenceView.run)}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Approve & Publish
+                        </Button>
+                      </div>
                     </div>
                     <UnifiedDiffViewer
                       files={evidenceView.parsedDiff}
