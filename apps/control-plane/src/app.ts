@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import type { Pool } from 'pg';
 import {
   evaluateCrossModelGate,
@@ -79,6 +79,30 @@ import {
   type OidcVerifierConfig,
   type VerifiedIdentity,
 } from './auth/oidc.js';
+import {
+  AccountConflictError,
+  AccountNotFoundError,
+  LastOwnerError,
+  OidcStateStore,
+  PERSONAL_ACCESS_TOKEN_PREFIX,
+  createAccountRepository,
+  createPkcePair,
+  generatePersonalAccessToken,
+  generateSessionToken,
+  getSessionTokenFromCookieHeader,
+  hashPersonalAccessToken,
+  hashPassword,
+  hashSessionToken,
+  mapAccountRoleToEnterpriseRole,
+  serializeClearedSessionCookie,
+  serializeSessionCookie,
+  verifyPassword,
+  type AccountMembership,
+  type AccountRepository,
+  type AccountRole,
+  type ApiTokenRecord,
+  type UserAccount,
+} from './auth/accounts.js';
 import { ControlPlaneOrchestrator } from './orchestrator-store.js';
 import {
   createIssueIntakeRepository,
@@ -107,11 +131,14 @@ import {
 } from './tracker-routes.js';
 
 export interface ControlPlaneOptions {
-  authMode?: 'oidc' | 'dev';
+  authMode?: 'oidc' | 'local' | 'dev';
+  allowInsecureDevInProd?: boolean;
   oidcConfig?: OidcVerifierConfig;
+  oidcBrowserConfig?: OidcBrowserConfig;
   workerAuthToken?: string;
   enforceSegregationOfDuties?: boolean;
   pool?: Pool;
+  accountRepository?: AccountRepository;
   specStore?: SpecStore;
   issueIntakeRepository?: IssueIntakeRepository;
   scheduler?: DagSchedulerEngine;
@@ -127,7 +154,17 @@ export interface ControlPlaneOptions {
   logger?: boolean;
 }
 
+export interface OidcBrowserConfig {
+  authorizationEndpoint?: string;
+  authorizationUrl?: string;
+  clientId: string;
+  redirectUri: string;
+  scopes?: string[];
+  additionalParams?: Record<string, string>;
+}
+
 const DEFAULT_ORG_ID = '00000000-0000-0000-0000-000000000001';
+const DEFAULT_ORG_SLUG = 'default';
 const DEFAULT_CAPACITY_POLICY = {
   id: 'default',
   scope: 'org',
@@ -136,6 +173,89 @@ const DEFAULT_CAPACITY_POLICY = {
   maxReworkLoops: 2,
   sandboxTimeoutSec: 900,
 } as const;
+
+function isAccountRole(value: unknown): value is AccountRole {
+  return value === 'owner' || value === 'maintainer' || value === 'reviewer' || value === 'viewer';
+}
+
+function lowestAccountRole(left: AccountRole, right: AccountRole): AccountRole {
+  const rank: Record<AccountRole, number> = {
+    viewer: 0,
+    reviewer: 1,
+    maintainer: 2,
+    owner: 3,
+  };
+  return rank[left] <= rank[right] ? left : right;
+}
+
+function requiredString(
+  body: Record<string, unknown>,
+  field: string | string[],
+  maxLength: number,
+): string {
+  const fieldNames = Array.isArray(field) ? field : [field];
+  const fieldName = fieldNames.find((candidate) => body[candidate] !== undefined) ?? fieldNames[0]!;
+  const value = body[fieldName];
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > maxLength) {
+    throw new Error(`${fieldName} must be a non-empty string of at most ${maxLength} characters`);
+  }
+  return value.trim();
+}
+
+function parseOptionalFutureDate(value: unknown, field: string): string | null {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`${field} must be an ISO-8601 timestamp`);
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+    throw new Error(`${field} must be a future ISO-8601 timestamp`);
+  }
+  return parsed.toISOString();
+}
+
+function sendAccountError(reply: FastifyReply, error: unknown): FastifyReply {
+  if (error instanceof AccountConflictError) {
+    return reply.code(409).send({ error: error.code, message: error.message });
+  }
+  if (error instanceof LastOwnerError) {
+    return reply.code(409).send({ error: error.code, message: error.message });
+  }
+  if (error instanceof AccountNotFoundError) {
+    return reply.code(404).send({ error: error.code, message: error.message });
+  }
+  return reply.code(400).send({
+    error: 'account_request_invalid',
+    message: error instanceof Error ? error.message : 'Account request is invalid',
+  });
+}
+
+function publicUser(user: UserAccount): Omit<UserAccount, 'passwordHash'> {
+  return {
+    id: user.id,
+    email: user.email,
+    displayName: user.displayName,
+    status: user.status,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  };
+}
+
+function publicApiToken(token: ApiTokenRecord): Omit<ApiTokenRecord, 'tokenHash'> {
+  return {
+    orgId: token.orgId,
+    id: token.id,
+    userId: token.userId,
+    name: token.name,
+    role: token.role,
+    expiresAt: token.expiresAt,
+    revokedAt: token.revokedAt,
+    createdAt: token.createdAt,
+    lastUsedAt: token.lastUsedAt,
+  };
+}
 
 export interface ReviewMergedRunCandidate {
   id: string;
@@ -677,7 +797,19 @@ function buildDefaultAttestor(): Attestor {
 }
 
 export function buildControlPlaneApp(options: ControlPlaneOptions = {}): FastifyInstance {
-  const authMode = options.authMode ?? (process.env.AUTH_MODE === 'oidc' ? 'oidc' : 'dev');
+  const configuredAuthMode = process.env.AUTH_MODE;
+  const authMode =
+    options.authMode ??
+    (configuredAuthMode === 'oidc' || configuredAuthMode === 'local'
+      ? configuredAuthMode
+      : 'dev');
+  if (
+    process.env.NODE_ENV === 'production' &&
+    authMode === 'dev' &&
+    options.allowInsecureDevInProd !== true
+  ) {
+    throw new Error('AUTH_MODE=dev is not allowed when NODE_ENV=production');
+  }
   const workerAuthToken = options.workerAuthToken ?? process.env.WORKER_AUTH_TOKEN;
   const enforceSod =
     options.enforceSegregationOfDuties ?? process.env.ENFORCE_SEGREGATION_OF_DUTIES === 'true';
@@ -694,6 +826,9 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   const specStore = options.specStore ?? (pgPool ? new PgSpecStore(pgPool) : new InMemorySpecStore());
   const issueIntakeRepository =
     options.issueIntakeRepository ?? createIssueIntakeRepository(pgPool);
+  const accountRepository =
+    options.accountRepository ?? createAccountRepository(pgPool);
+  const oidcStateStore = new OidcStateStore();
   const resolveTokenForProject = async (proj: ProjectRecord): Promise<string> => {
     if (proj.forgeSecretRef) {
       const resolved = await secretResolver.resolve(proj.forgeSecretRef).catch(() => '');
@@ -723,6 +858,18 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
 
   const app = Fastify({ logger: options.logger ?? false });
   const verifiedIdentities = new WeakMap<object, VerifiedIdentity>();
+  const requestAuth = new WeakMap<
+    object,
+    {
+      identity: VerifiedIdentity;
+      method: 'session' | 'pat' | 'oidc' | 'dev';
+      userId?: string;
+      sessionId?: string;
+      tokenId?: string;
+      membershipRole?: AccountRole;
+      user?: UserAccount;
+    }
+  >();
   const eventBus = new EventEmitter();
   const runLogs = new Map<string, { entries: Record<string, unknown>[]; bytes: number }>();
   eventBus.setMaxListeners(200);
@@ -779,6 +926,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
 
   app.addHook('onRequest', async (request, reply) => {
     const url = request.url;
+    const requestPath = url.split('?')[0] ?? url;
     if (
       url === '/healthz' ||
       url === '/metrics' ||
@@ -788,13 +936,24 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       return;
     }
 
-    // Worker workload endpoints: fail-closed when AUTH_MODE=oidc or WORKER_AUTH_TOKEN is configured
+    const publicAuthPaths = new Set([
+      '/api/v1/auth/status',
+      '/api/v1/auth/setup',
+      '/api/v1/auth/login',
+      '/api/v1/auth/logout',
+      '/api/v1/auth/oidc/login',
+      '/api/v1/auth/oidc/callback',
+    ]);
+    if (publicAuthPaths.has(requestPath)) {
+      return;
+    }
+
     if (url.startsWith('/api/v1/worker/')) {
-      if (authMode === 'oidc' || workerAuthToken) {
+      if (authMode !== 'dev' || workerAuthToken) {
         if (!workerAuthToken) {
           return reply.code(401).send({
             error: 'worker_auth_not_configured',
-            message: 'WORKER_AUTH_TOKEN must be configured for worker endpoints in AUTH_MODE=oidc.',
+            message: 'WORKER_AUTH_TOKEN must be configured for protected worker endpoints.',
           });
         }
         const auth = request.headers.authorization;
@@ -814,41 +973,152 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       return;
     }
 
-    if (authMode === 'oidc') {
-      const auth = request.headers.authorization;
-      if (!auth || !auth.startsWith('Bearer ')) {
+    const authorization = request.headers.authorization;
+    const bearerToken = authorization?.startsWith('Bearer ')
+      ? authorization.slice(7).trim()
+      : null;
+    const sessionToken = getSessionTokenFromCookieHeader(request.headers.cookie);
+
+    let authenticated:
+      | {
+          identity: VerifiedIdentity;
+          method: 'session' | 'pat' | 'oidc' | 'dev';
+          userId?: string;
+          sessionId?: string;
+          tokenId?: string;
+          membershipRole?: AccountRole;
+          user?: UserAccount;
+        }
+      | undefined;
+
+    try {
+      if (bearerToken?.startsWith(PERSONAL_ACCESS_TOKEN_PREFIX)) {
+        const lookup = await accountRepository.findApiTokenByHash(
+          hashPersonalAccessToken(bearerToken),
+        );
+        const membership = lookup
+          ? await accountRepository.getMember(lookup.token.orgId, lookup.token.userId)
+          : null;
+        if (!lookup || !membership) {
+          return reply.code(401).send({
+            error: 'invalid_personal_access_token',
+            message: 'Personal access token is invalid, expired, or revoked.',
+          });
+        }
+        await accountRepository.markApiTokenUsed(lookup.token.orgId, lookup.token.id);
+        const effectiveRole = lowestAccountRole(lookup.token.role, membership.role);
+        authenticated = {
+          identity: {
+            subject: lookup.user.email,
+            orgId: lookup.token.orgId,
+            roles: [mapAccountRoleToEnterpriseRole(effectiveRole)],
+            groups: [effectiveRole],
+          },
+          method: 'pat',
+          userId: lookup.user.id,
+          tokenId: lookup.token.id,
+          membershipRole: effectiveRole,
+          user: lookup.user,
+        };
+      } else if (bearerToken && authMode === 'oidc') {
+        if (!options.oidcConfig) {
+          return reply.code(401).send({
+            error: 'oidc_verifier_not_configured',
+            message: 'OIDC verification key/issuer must be configured when AUTH_MODE=oidc.',
+          });
+        }
+        const identity = await verifyOidcBearerTokenAsync(bearerToken, options.oidcConfig);
+        authenticated = {
+          identity,
+          method: 'oidc',
+        };
+      } else if (sessionToken) {
+        const sessionLookup = await accountRepository.findSessionByTokenHash(
+          hashSessionToken(sessionToken),
+        );
+        const membership = sessionLookup?.session.activeOrgId
+          ? await accountRepository.getMember(
+              sessionLookup.session.activeOrgId,
+              sessionLookup.session.userId,
+            )
+          : null;
+        if (!sessionLookup || !membership || sessionLookup.user.status !== 'active') {
+          return reply.code(401).send({
+            error: 'invalid_session',
+            message: 'Session cookie is invalid, expired, or revoked.',
+          });
+        }
+        await accountRepository.touchSession(sessionLookup.session.id);
+        authenticated = {
+          identity: {
+            subject: sessionLookup.user.email,
+            orgId: sessionLookup.session.activeOrgId!,
+            roles: [mapAccountRoleToEnterpriseRole(membership.role)],
+            groups: [membership.role],
+          },
+          method: 'session',
+          userId: sessionLookup.user.id,
+          sessionId: sessionLookup.session.id,
+          membershipRole: membership.role,
+          user: sessionLookup.user,
+        };
+      } else if (bearerToken) {
         return reply.code(401).send({
           error: 'unauthorized',
-          message: 'OIDC Bearer token required in enterprise mode (no default org fallback).',
+          message: authMode === 'oidc'
+            ? 'OIDC Bearer token or org-bound PAT/session is required (no default org fallback).'
+            : 'A valid session cookie or personal access token is required.',
+        });
+      } else if (authMode === 'local') {
+        return reply.code(401).send({
+          error: 'unauthorized',
+          message: 'A valid session cookie or personal access token is required.',
+        });
+      } else if (authMode === 'dev') {
+        authenticated = {
+          identity: {
+            subject: 'dev-operator@local',
+            orgId: DEFAULT_ORG_ID,
+            roles: ['viewer', 'operator', 'approver', 'org_admin'],
+            groups: ['dev-local'],
+          },
+          method: 'dev',
+        };
+      } else {
+        return reply.code(401).send({
+          error: 'unauthorized',
+          message: 'A valid session cookie, personal access token, or OIDC token is required.',
         });
       }
-      if (!options.oidcConfig) {
-        return reply.code(401).send({
-          error: 'oidc_verifier_not_configured',
-          message: 'OIDC verification key/issuer must be configured when AUTH_MODE=oidc.',
-        });
+    } catch (err) {
+      return reply.code(401).send({
+        error: authMode === 'oidc' ? 'invalid_oidc_token' : 'unauthorized',
+        message: err instanceof Error ? err.message : 'Authentication failed',
+      });
+    }
+
+    verifiedIdentities.set(request, authenticated.identity);
+    requestAuth.set(request, authenticated);
+
+    const isAccountRoute =
+      requestPath.startsWith('/api/v1/auth/') ||
+      requestPath.startsWith('/api/v1/org/members');
+    if (
+      request.method !== 'GET' &&
+      authenticated.method !== 'dev' &&
+      !isAccountRoute
+    ) {
+      const identity = authenticated.identity;
+      const isApprovalRoute = /^\/api\/v1\/runs\/[^/]+\/(approve|reject)(?:\?|$)/.test(url);
+      const isAdminRoute = url.startsWith('/api/v1/admin/');
+      if (isAdminRoute && !hasRequiredRole(identity, 'org_admin')) {
+        return reply.code(403).send({ error: 'admin_role_required', message: 'Admin RBAC role required.' });
       }
-      try {
-        const identity = await verifyOidcBearerTokenAsync(auth.slice(7).trim(), options.oidcConfig);
-        verifiedIdentities.set(request, identity);
-        if (request.method !== 'GET') {
-          const isApprovalRoute = /^\/api\/v1\/runs\/[^/]+\/(approve|reject)(?:\?|$)/.test(url);
-          const isAdminRoute = url.startsWith('/api/v1/admin/');
-          if (isAdminRoute && !hasRequiredRole(identity, 'org_admin')) {
-            return reply.code(403).send({ error: 'admin_role_required', message: 'Admin RBAC role required.' });
-          }
-          if (isApprovalRoute && !hasRequiredRole(identity, 'approver')) {
-            return reply.code(403).send({ error: 'approver_role_required', message: 'Approver RBAC role required.' });
-          }
-          if (!isAdminRoute && !isApprovalRoute && !hasRequiredRole(identity, 'operator')) {
-            return reply.code(403).send({ error: 'forbidden', message: 'Insufficient RBAC role.' });
-          }
-        }
-      } catch (err) {
-        return reply.code(401).send({
-          error: 'invalid_oidc_token',
-          message: err instanceof Error ? err.message : 'OIDC token rejected',
-        });
+      if (isApprovalRoute && !hasRequiredRole(identity, 'approver')) {
+        return reply.code(403).send({ error: 'approver_role_required', message: 'Approver RBAC role required.' });
+      }
+      if (!isAdminRoute && !isApprovalRoute && !hasRequiredRole(identity, 'operator')) {
+        return reply.code(403).send({ error: 'forbidden', message: 'Insufficient RBAC role.' });
       }
     }
   });
@@ -856,10 +1126,12 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   function resolveOrgId(
     request: { headers: Record<string, string | string[] | undefined> },
   ): string {
-    if (authMode === 'oidc') {
-      const id = verifiedIdentities.get(request);
-      if (!id) throw new Error('Missing verified OIDC identity');
-      return id.orgId;
+    const authenticated = requestAuth.get(request);
+    if (authenticated && authenticated.method !== 'dev') {
+      return authenticated.identity.orgId;
+    }
+    if (authMode !== 'dev') {
+      throw new Error('Missing verified account identity');
     }
     const devOrg = request.headers['x-org-id'];
     return typeof devOrg === 'string' && devOrg.length > 0 ? devOrg : DEFAULT_ORG_ID;
@@ -868,8 +1140,12 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   function resolveActor(
     request: { headers: Record<string, string | string[] | undefined> },
   ): string {
-    if (authMode === 'oidc') {
-      return verifiedIdentities.get(request)?.subject ?? 'unknown-oidc-actor';
+    const authenticated = requestAuth.get(request);
+    if (authenticated && authenticated.method !== 'dev') {
+      return authenticated.identity.subject;
+    }
+    if (authMode !== 'dev') {
+      throw new Error('Missing verified account identity');
     }
     const actor = request.headers['x-actor-subject'];
     return typeof actor === 'string' && actor.length > 0 ? actor : 'dev-operator@local';
@@ -898,7 +1174,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     specStore,
     trackerWebhookSecrets: options.trackerWebhookSecrets,
     triageCapacityPolicy: options.triageCapacityPolicy,
-    authMode,
+    authMode: authMode === 'dev' ? 'dev' : 'oidc',
     defaultOrgId: DEFAULT_ORG_ID,
     resolveOrgId,
     resolveActor,
@@ -1137,6 +1413,22 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       const id = verifiedIdentities.get(request);
       return { authMode, identity: id ?? null };
     }
+    const authenticated = requestAuth.get(request);
+    if (authenticated) {
+      return {
+        authMode,
+        identity: authenticated.identity,
+        authMethod: authenticated.method,
+        user: authenticated.user ? publicUser(authenticated.user) : null,
+        membership: authenticated.membershipRole
+          ? {
+              orgId: authenticated.identity.orgId,
+              userId: authenticated.userId,
+              role: authenticated.membershipRole,
+            }
+          : null,
+      };
+    }
     return {
       authMode,
       identity: {
@@ -1147,6 +1439,405 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       },
     };
   });
+
+  app.get('/api/v1/auth/status', async (request) => ({
+    authMode,
+    setupRequired: authMode === 'local' ? !(await accountRepository.isInitialized()) : false,
+    authenticated: requestAuth.has(request),
+    oidc: {
+      verifierConfigured: Boolean(options.oidcConfig),
+      browserConfigured: Boolean(options.oidcBrowserConfig),
+    },
+  }));
+
+  app.post('/api/v1/auth/setup', async (request, reply) => {
+    if (authMode !== 'local') {
+      return reply.code(403).send({
+        error: 'setup_not_available',
+        message: 'One-time local account setup is available only in AUTH_MODE=local.',
+      });
+    }
+    const body = unwrapBody<Record<string, unknown>>(request.body);
+    try {
+      const email = requiredString(body, 'email', 320);
+      const displayName = requiredString(body, ['displayName', 'name'], 200);
+      const password = requiredString(body, 'password', 1_024);
+      const orgId = typeof body.orgId === 'string' && body.orgId ? body.orgId : DEFAULT_ORG_ID;
+      const orgSlug = typeof body.orgSlug === 'string' && body.orgSlug ? body.orgSlug : DEFAULT_ORG_SLUG;
+      const created = await accountRepository.setup({
+        orgId,
+        orgSlug,
+        email,
+        displayName,
+        password,
+      });
+      const sessionToken = generateSessionToken();
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60_000).toISOString();
+      await accountRepository.createSession({
+        userId: created.user.id,
+        activeOrgId: created.membership.orgId,
+        tokenHash: hashSessionToken(sessionToken),
+        expiresAt,
+      });
+      reply.header(
+        'set-cookie',
+        serializeSessionCookie(sessionToken, {
+          expiresAt,
+          secure: process.env.NODE_ENV === 'production',
+        }),
+      );
+      return reply.code(201).send({
+        authMode,
+        user: publicUser(created.user),
+        membership: created.membership,
+        identity: {
+          subject: created.user.email,
+          orgId: created.membership.orgId,
+          roles: [mapAccountRoleToEnterpriseRole(created.membership.role)],
+          groups: [created.membership.role],
+        },
+      });
+    } catch (error) {
+      return sendAccountError(reply, error);
+    }
+  });
+
+  app.post('/api/v1/auth/login', async (request, reply) => {
+    if (authMode !== 'local') {
+      return reply.code(403).send({
+        error: 'local_login_not_available',
+        message: 'Local password login is available only in AUTH_MODE=local.',
+      });
+    }
+    const body = unwrapBody<Record<string, unknown>>(request.body);
+    try {
+      const email = requiredString(body, 'email', 320);
+      const password = requiredString(body, 'password', 1_024);
+      const user = await accountRepository.findUserByEmail(email);
+      if (!user?.passwordHash || user.status !== 'active' || !verifyPassword(password, user.passwordHash)) {
+        return reply.code(401).send({
+          error: 'invalid_credentials',
+          message: 'Email or password is incorrect.',
+        });
+      }
+      const memberships = await accountRepository.listUserMemberships(user.id);
+      const requestedOrgId = typeof body.orgId === 'string' ? body.orgId : null;
+      const membership = requestedOrgId
+        ? memberships.find((candidate) => candidate.orgId === requestedOrgId)
+        : memberships[0];
+      if (!membership) {
+        return reply.code(403).send({
+          error: 'organization_membership_required',
+          message: 'The user has no membership in the requested organization.',
+        });
+      }
+      const sessionToken = generateSessionToken();
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60_000).toISOString();
+      await accountRepository.createSession({
+        userId: user.id,
+        activeOrgId: membership.orgId,
+        tokenHash: hashSessionToken(sessionToken),
+        expiresAt,
+      });
+      reply.header(
+        'set-cookie',
+        serializeSessionCookie(sessionToken, {
+          expiresAt,
+          secure: process.env.NODE_ENV === 'production',
+        }),
+      );
+      return {
+        authMode,
+        user: publicUser(user),
+        membership,
+        identity: {
+          subject: user.email,
+          orgId: membership.orgId,
+          roles: [mapAccountRoleToEnterpriseRole(membership.role)],
+          groups: [membership.role],
+        },
+      };
+    } catch (error) {
+      return sendAccountError(reply, error);
+    }
+  });
+
+  app.post('/api/v1/auth/logout', async (request, reply) => {
+    const authenticated = requestAuth.get(request);
+    if (authenticated?.sessionId) {
+      await accountRepository.revokeSession(authenticated.sessionId);
+    } else {
+      const sessionToken = getSessionTokenFromCookieHeader(request.headers.cookie);
+      if (sessionToken) {
+        const sessionLookup = await accountRepository.findSessionByTokenHash(
+          hashSessionToken(sessionToken),
+        );
+        if (sessionLookup) {
+          await accountRepository.revokeSession(sessionLookup.session.id);
+        }
+      }
+    }
+    reply.header(
+      'set-cookie',
+      serializeClearedSessionCookie({ secure: process.env.NODE_ENV === 'production' }),
+    );
+    return { ok: true };
+  });
+
+  app.post('/api/v1/auth/switch-org', async (request, reply) => {
+    const authenticated = requestAuth.get(request);
+    if (!authenticated?.sessionId || !authenticated.userId) {
+      return reply.code(400).send({
+        error: 'session_required',
+        message: 'Organization switching requires an authenticated session.',
+      });
+    }
+    const body = unwrapBody<Record<string, unknown>>(request.body);
+    const orgId = requiredString(body, 'orgId', 64);
+    try {
+      await accountRepository.switchSessionOrg(authenticated.sessionId, authenticated.userId, orgId);
+      const membership = await accountRepository.getMember(orgId, authenticated.userId);
+      if (!membership) {
+        return reply.code(403).send({
+          error: 'organization_membership_required',
+          message: 'No organization membership exists for this user.',
+        });
+      }
+      return {
+        identity: {
+          subject: authenticated.identity.subject,
+          orgId,
+          roles: [mapAccountRoleToEnterpriseRole(membership.role)],
+          groups: [membership.role],
+        },
+        membership,
+      };
+    } catch (error) {
+      return sendAccountError(reply, error);
+    }
+  });
+
+  app.get('/api/v1/auth/oidc/login', async (request, reply) => {
+    const config = options.oidcBrowserConfig;
+    const authorizationEndpoint = config?.authorizationEndpoint ?? config?.authorizationUrl;
+    if (!config || !authorizationEndpoint) {
+      return reply.code(501).send({
+        error: 'oidc_browser_flow_not_configured',
+        message: 'OIDC authorization endpoint is not configured.',
+      });
+    }
+    try {
+      const pkce = createPkcePair();
+      const stateRecord = oidcStateStore.create(pkce.codeVerifier);
+      const authorizationUrl = new URL(authorizationEndpoint);
+      authorizationUrl.searchParams.set('response_type', 'code');
+      authorizationUrl.searchParams.set('client_id', config.clientId);
+      authorizationUrl.searchParams.set('redirect_uri', config.redirectUri);
+      authorizationUrl.searchParams.set('scope', (config.scopes ?? ['openid', 'profile', 'email']).join(' '));
+      authorizationUrl.searchParams.set('state', stateRecord.state);
+      authorizationUrl.searchParams.set('code_challenge', pkce.codeChallenge);
+      authorizationUrl.searchParams.set('code_challenge_method', 'S256');
+      for (const [name, value] of Object.entries(config.additionalParams ?? {})) {
+        authorizationUrl.searchParams.set(name, value);
+      }
+      return reply.code(302).header('location', authorizationUrl.toString()).send();
+    } catch (error) {
+      return reply.code(501).send({
+        error: 'oidc_browser_flow_not_configured',
+        message: error instanceof Error ? error.message : 'OIDC browser flow is unavailable.',
+      });
+    }
+  });
+
+  app.get('/api/v1/auth/oidc/callback', async (request, reply) => {
+    const query = request.query as Record<string, unknown>;
+    const state = typeof query.state === 'string' ? query.state : '';
+    const code = typeof query.code === 'string' ? query.code : '';
+    const stateRecord = oidcStateStore.consume(state);
+    if (!stateRecord || !code) {
+      return reply.code(400).send({
+        error: 'invalid_oidc_callback',
+        message: 'OIDC state or authorization code is missing or invalid.',
+      });
+    }
+    return reply.code(501).send({
+      error: 'oidc_token_exchange_not_implemented',
+      message: 'OIDC token exchange is not configured; no identity was created.',
+    });
+  });
+
+  app.get('/api/v1/auth/tokens', async (request, reply) => {
+    const authenticated = requestAuth.get(request);
+    if (!authenticated?.userId) {
+      return reply.code(401).send({ error: 'unauthorized', message: 'Account identity required.' });
+    }
+    const tokens = await accountRepository.listApiTokens(
+      authenticated.identity.orgId,
+      authenticated.userId,
+    );
+    return { tokens: tokens.map(publicApiToken) };
+  });
+
+  app.post('/api/v1/auth/tokens', async (request, reply) => {
+    const authenticated = requestAuth.get(request);
+    if (!authenticated?.userId) {
+      return reply.code(401).send({ error: 'unauthorized', message: 'Account identity required.' });
+    }
+    const body = unwrapBody<Record<string, unknown>>(request.body);
+    try {
+      const name = requiredString(body, 'name', 200);
+      const roleValue = body.role ?? authenticated.membershipRole ?? 'viewer';
+      if (!isAccountRole(roleValue)) {
+        throw new Error('role must be owner, maintainer, reviewer, or viewer');
+      }
+      if (!hasRequiredRole(authenticated.identity, mapAccountRoleToEnterpriseRole(roleValue))) {
+        return reply.code(403).send({
+          error: 'forbidden',
+          message: 'A token cannot be created with a role above the caller role.',
+        });
+      }
+      const expiresAt = parseOptionalFutureDate(body.expiresAt, 'expiresAt');
+      const generated = generatePersonalAccessToken();
+      const token = await accountRepository.createApiToken({
+        orgId: authenticated.identity.orgId,
+        userId: authenticated.userId,
+        name,
+        tokenHash: generated.tokenHash,
+        role: roleValue,
+        expiresAt,
+      });
+      return reply.code(201).send({
+        token: generated.token,
+        apiToken: publicApiToken(token),
+        warning: 'This token is shown only once.',
+      });
+    } catch (error) {
+      return sendAccountError(reply, error);
+    }
+  });
+
+  app.delete<{ Params: { id: string } }>(
+    '/api/v1/auth/tokens/:id',
+    async (request, reply) => {
+      const authenticated = requestAuth.get(request);
+      if (!authenticated?.userId) {
+        return reply.code(401).send({ error: 'unauthorized', message: 'Account identity required.' });
+      }
+      const revoked = await accountRepository.revokeApiToken(
+        authenticated.identity.orgId,
+        request.params.id,
+        authenticated.userId,
+      );
+      if (!revoked) {
+        return reply.code(404).send({
+          error: 'api_token_not_found',
+          message: 'API token was not found.',
+        });
+      }
+      return { revoked: true };
+    },
+  );
+
+  app.get('/api/v1/org/members', async (request, reply) => {
+    const authenticated = requestAuth.get(request);
+    if (!authenticated) {
+      return reply.code(401).send({ error: 'unauthorized', message: 'Account identity required.' });
+    }
+    const memberships = await accountRepository.listMembers(authenticated.identity.orgId);
+    const members = await Promise.all(
+      memberships.map(async (membership) => ({
+        ...membership,
+        user: await accountRepository.findUserById(membership.userId),
+      })),
+    );
+    return {
+      members: members.map((member) => ({
+        ...member,
+        user: member.user ? publicUser(member.user) : null,
+      })),
+    };
+  });
+
+  app.post('/api/v1/org/members', async (request, reply) => {
+    const authenticated = requestAuth.get(request);
+    if (!authenticated || !hasRequiredRole(authenticated.identity, 'org_admin')) {
+      return reply.code(403).send({ error: 'admin_role_required', message: 'Owner role required.' });
+    }
+    const body = unwrapBody<Record<string, unknown>>(request.body);
+    try {
+      const role = body.role;
+      if (!isAccountRole(role)) {
+        throw new Error('role must be owner, maintainer, reviewer, or viewer');
+      }
+      const existingUserId = typeof body.userId === 'string' ? body.userId : undefined;
+      const created = existingUserId
+        ? await accountRepository.createMember({
+            orgId: authenticated.identity.orgId,
+            userId: existingUserId,
+            role,
+          })
+        : await accountRepository.createMember({
+            orgId: authenticated.identity.orgId,
+            email: requiredString(body, 'email', 320),
+            displayName: requiredString(body, ['displayName', 'name'], 200),
+            passwordHash:
+              typeof body.password === 'string' && body.password
+                ? hashPassword(requiredString(body, 'password', 1_024))
+                : null,
+            role,
+          });
+      return reply.code(201).send({
+        user: publicUser(created.user),
+        membership: created.membership,
+      });
+    } catch (error) {
+      return sendAccountError(reply, error);
+    }
+  });
+
+  app.patch<{ Params: { userId: string } }>(
+    '/api/v1/org/members/:userId',
+    async (request, reply) => {
+      const authenticated = requestAuth.get(request);
+      if (!authenticated || !hasRequiredRole(authenticated.identity, 'org_admin')) {
+        return reply.code(403).send({ error: 'admin_role_required', message: 'Owner role required.' });
+      }
+      const body = unwrapBody<Record<string, unknown>>(request.body);
+      const role = body.role;
+      if (!isAccountRole(role)) {
+        return reply.code(400).send({
+          error: 'account_request_invalid',
+          message: 'role must be owner, maintainer, reviewer, or viewer',
+        });
+      }
+      try {
+        const membership = await accountRepository.updateMember({
+          orgId: authenticated.identity.orgId,
+          userId: request.params.userId,
+          role,
+        });
+        return { membership };
+      } catch (error) {
+        return sendAccountError(reply, error);
+      }
+    },
+  );
+
+  app.delete<{ Params: { userId: string } }>(
+    '/api/v1/org/members/:userId',
+    async (request, reply) => {
+      const authenticated = requestAuth.get(request);
+      if (!authenticated || !hasRequiredRole(authenticated.identity, 'org_admin')) {
+        return reply.code(403).send({ error: 'admin_role_required', message: 'Owner role required.' });
+      }
+      try {
+        await accountRepository.deleteMember(authenticated.identity.orgId, request.params.userId);
+        return reply.code(204).send();
+      } catch (error) {
+        return sendAccountError(reply, error);
+      }
+    },
+  );
 
   app.get('/api/v1/forges', async () => ({
     supported: forgeRegistry.listKinds(),

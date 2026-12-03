@@ -52,18 +52,19 @@ async function main() {
     await waitForPg(ADMIN_URL);
     adminPool = createDbPool(ADMIN_URL);
 
-    // 1. Apply all three migrations & verify idempotency
+    // 1. Apply all four migrations & verify idempotency
     const applied1 = await runMigrations(adminPool);
     assert(
-      applied1.length === 3 &&
+      applied1.length === 4 &&
         applied1[0] === '0001_initial' &&
         applied1[1] === '0002_runtime_hardening' &&
-        applied1[2] === '0003_issue_intake',
-      `Expected [0001_initial, 0002_runtime_hardening, 0003_issue_intake] applied, got ${applied1}`,
+        applied1[2] === '0003_issue_intake' &&
+        applied1[3] === '0004_accounts_and_settings',
+      `Expected all four migrations applied, got ${applied1}`,
     );
     const applied2 = await runMigrations(adminPool);
     assert(applied2.length === 0, 'Second migration pass must be idempotent no-op');
-    console.log('[live-verify] PASS: 0001_initial + 0002_runtime_hardening + 0003_issue_intake applied cleanly & idempotently on Postgres 16');
+    console.log('[live-verify] PASS: All four migrations applied cleanly & idempotently on Postgres 16');
 
     // 2. Create non-superuser role without BYPASSRLS to prove true RLS isolation
     await adminPool.query(`
@@ -144,7 +145,55 @@ async function main() {
     );
     console.log('[live-verify] PASS: issue_intakes RLS isolates Org A vs Org B under NOBYPASSRLS role');
 
-    // 4. Append-only audit trigger check
+    // 4. Account and PAT tables must enforce the same strict organization boundary
+    const userA = crypto.randomUUID();
+    const userB = crypto.randomUUID();
+    await adminPool.query(
+      `INSERT INTO users (id, email, display_name)
+       VALUES ($1, 'owner-a@example.test', 'Owner A'), ($2, 'owner-b@example.test', 'Owner B')`,
+      [userA, userB],
+    );
+    await withOrgTransaction(appPool, orgA, async (c) => {
+      await c.query(
+        `INSERT INTO org_memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')`,
+        [orgA, userA],
+      );
+      await c.query(
+        `INSERT INTO api_tokens (org_id, id, user_id, name, token_hash, role)
+         VALUES ($1, $2, $3, 'token-a', $4, 'maintainer')`,
+        [orgA, crypto.randomUUID(), userA, 'a'.repeat(64)],
+      );
+    });
+    await withOrgTransaction(appPool, orgB, async (c) => {
+      await c.query(
+        `INSERT INTO org_memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')`,
+        [orgB, userB],
+      );
+      await c.query(
+        `INSERT INTO api_tokens (org_id, id, user_id, name, token_hash, role)
+         VALUES ($1, $2, $3, 'token-b', $4, 'maintainer')`,
+        [orgB, crypto.randomUUID(), userB, 'b'.repeat(64)],
+      );
+    });
+    const visibleMembersToA = await withOrgTransaction(appPool, orgA, async (c) => {
+      const res = await c.query(`SELECT user_id FROM org_memberships`);
+      return res.rows.map((row) => row.user_id);
+    });
+    assert(
+      visibleMembersToA.length === 1 && visibleMembersToA[0] === userA,
+      `org_memberships RLS leak! Org A saw ${visibleMembersToA}`,
+    );
+    const visibleTokensToA = await withOrgTransaction(appPool, orgA, async (c) => {
+      const res = await c.query(`SELECT name FROM api_tokens`);
+      return res.rows.map((row) => row.name);
+    });
+    assert(
+      visibleTokensToA.length === 1 && visibleTokensToA[0] === 'token-a',
+      `api_tokens RLS leak! Org A saw ${visibleTokensToA}`,
+    );
+    console.log('[live-verify] PASS: org_memberships and api_tokens RLS isolate organizations under NOBYPASSRLS role');
+
+    // 5. Append-only audit trigger check
     await repo.appendAuditEvent({
       orgId: orgA,
       eventType: 'live_test_event',
@@ -161,7 +210,7 @@ async function main() {
     assert(mutationRejected, 'audit_events DELETE must be rejected by append-only trigger');
     console.log('[live-verify] PASS: Append-only trigger blocks audit_events mutation');
 
-    // 5. Real PgOrchestrationRepository run + FOR UPDATE SKIP LOCKED claim + lease fencing
+    // 6. Real PgOrchestrationRepository run + FOR UPDATE SKIP LOCKED claim + lease fencing
     const specId = crypto.randomUUID();
     const tplId = crypto.randomUUID();
     const runId = crypto.randomUUID();
@@ -243,7 +292,7 @@ async function main() {
     assert(staleRenew === false, 'Stale epoch lease renewal must be rejected');
     console.log('[live-verify] PASS: PgOrchestrationRepository claim + fenced lease renewal verified on Postgres 16');
 
-    // 6. Real DockerSandboxProvider hardened container (--network=none, uid=10001, zero secrets, 0 leaks)
+    // 7. Real DockerSandboxProvider hardened container (--network=none, uid=10001, zero secrets, 0 leaks)
     const workerId = `live-verify-${Date.now()}`;
     const docker = new DockerSandboxProvider({ workerId });
     const handle = await docker.start({
