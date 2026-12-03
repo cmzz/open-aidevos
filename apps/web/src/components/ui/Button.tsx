@@ -24,9 +24,9 @@ const buttonVariants = cva(
           'bg-[#dc2626] text-white border border-transparent hover:bg-[#b91c1c]',
       },
       size: {
-        xs: 'h-6 px-2 text-[11.5px]',
-        sm: 'h-7 px-2.5 text-[12.5px]',
-        md: 'h-8 px-3 text-[13px]',
+        xs: 'h-6 px-2 text-[12px]',
+        sm: 'h-7 px-2.5 text-[13px]',
+        md: 'h-8 px-3 text-[13.5px]',
       },
     },
     defaultVariants: {

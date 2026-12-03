@@ -8,6 +8,7 @@ import { Drawer } from '../../components/ui/Drawer';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Textarea } from '../../components/ui/Input';
 import type { TemplateValidationResult } from '../../lib/api';
+import { useI18n } from '../../lib/i18n';
 import type { WorkflowTemplate } from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
 
@@ -19,8 +20,9 @@ function parseContractDefinition(value: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-export function TemplatesPage(): React.ReactElement {
+export function TemplatesPage({ embedded = false }: { embedded?: boolean }): React.ReactElement {
   const { api, templates } = useWorkspace();
+  const { t } = useI18n();
   const [inspectTemplate, setInspectTemplate] = useState<WorkflowTemplate | null>(null);
   const [validateOpen, setValidateOpen] = useState(false);
   const [definitionText, setDefinitionText] = useState('');
@@ -38,22 +40,21 @@ export function TemplatesPage(): React.ReactElement {
       const result = await api.validateTemplate(definition);
       setValidationResult(result);
     } catch (err) {
-      setValidationError(err instanceof Error ? err.message : 'Contract validation failed.');
+      setValidationError(err instanceof Error ? err.message : t('errors.templateValidation'));
     } finally {
       setValidating(false);
     }
   }
 
   return (
-    <div className="p-6 max-w-[1440px] mx-auto space-y-5">
+    <div className={embedded ? 'space-y-5' : 'p-6 max-w-[1440px] mx-auto space-y-5'}>
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            Declarative SOP Templates
+            {t('settings.workflowTemplates')}
           </h1>
           <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
-            Versioned, non-Turing-complete workflow blueprints verified via Kahn&apos;s topological sort with bounded
-            failure loops. Strictly read-only inspection.
+            {t('settings.workflowDescription')}
           </p>
         </div>
         <Button
@@ -66,15 +67,15 @@ export function TemplatesPage(): React.ReactElement {
           }}
         >
           <ShieldCheck className="h-3.5 w-3.5" />
-          Validate Contract
+          {t('settings.validateTemplate')}
         </Button>
       </div>
 
       {templates.length === 0 ? (
         <EmptyState
           icon={Workflow}
-          title="No SOP workflow templates loaded"
-          description="Registered workflow templates from the Control Plane will appear here."
+          title={t('settings.workflowTemplates')}
+          description={t('settings.workflowDescription')}
         />
       ) : (
         <div className="space-y-3.5">
@@ -91,7 +92,7 @@ export function TemplatesPage(): React.ReactElement {
                     </Badge>
                     {tpl.definition.maxRework !== undefined && (
                       <Badge variant="neutral" className="font-mono-tabular">
-                        max_rework={tpl.definition.maxRework}
+                        {t('settings.maxReworkLoops')}: {tpl.definition.maxRework}
                       </Badge>
                     )}
                   </div>
@@ -105,7 +106,7 @@ export function TemplatesPage(): React.ReactElement {
                   {tpl.definitionSha && <ShaPill label="DEF" sha={tpl.definitionSha} length={10} />}
                   <Button size="sm" variant="secondary" onClick={() => setInspectTemplate(tpl)}>
                     <Code2 className="h-3.5 w-3.5" />
-                    Inspect Contract
+                    {t('settings.templateJson')}
                   </Button>
                 </div>
               </div>
@@ -122,7 +123,7 @@ export function TemplatesPage(): React.ReactElement {
         open={Boolean(inspectTemplate)}
         onOpenChange={(open) => !open && setInspectTemplate(null)}
         title={inspectTemplate ? `${inspectTemplate.slug} (v${inspectTemplate.version})` : ''}
-        subtitle="Read-only declarative SOP contract (JSON)"
+        subtitle={t('settings.templateJson')}
         width="lg"
       >
         {inspectTemplate && (
@@ -135,22 +136,22 @@ export function TemplatesPage(): React.ReactElement {
       <Drawer
         open={validateOpen}
         onOpenChange={setValidateOpen}
-        title="Validate Declarative SOP Contract"
-        subtitle="Read-only JSON schema and Kahn acyclicity validation"
+        title={t('settings.validateTemplate')}
+        subtitle={t('settings.workflowDescription')}
         width="lg"
       >
         <form onSubmit={(event) => void validateContract(event)} className="space-y-4">
           <div className="flex items-center gap-2">
             <Badge variant="attested">
               <ShieldCheck className="h-3 w-3" />
-              Read-Only Validation
+              {t('settings.validate')}
             </Badge>
-            <Badge variant="neutral">NO DRAG-AND-DROP CANVAS</Badge>
+            <Badge variant="neutral">{t('settings.noDragAndDrop')}</Badge>
           </div>
 
           <div>
             <label className="block text-[12px] text-[var(--text-secondary)] mb-1.5">
-              SOP Definition (JSON object)
+              {t('settings.templateJson')}
             </label>
             <Textarea
               className="font-mono-tabular min-h-[320px]"
@@ -175,19 +176,19 @@ export function TemplatesPage(): React.ReactElement {
                 <CheckCircle2 className="h-4 w-4" />
                 Valid {validationResult.slug} v{validationResult.version}
               </div>
-              <div className="grid grid-cols-1 gap-2 text-[11.5px]">
+              <div className="grid grid-cols-1 gap-2 text-[12px]">
                 <div className="flex items-center gap-2">
-                  <span className="text-[var(--text-muted)] w-20">Definition</span>
+                  <span className="w-24 text-[var(--text-muted)]">{t('common.description')}</span>
                   <ShaPill label="SHA" sha={validationResult.definitionSha} length={12} />
                 </div>
                 <div className="flex items-start gap-2">
-                  <span className="text-[var(--text-muted)] w-20 shrink-0">Entry nodes</span>
+                  <span className="w-24 shrink-0 text-[var(--text-muted)]">{t('runs.tasks')}</span>
                   <code className="font-mono-tabular text-[var(--text-primary)]">
                     {validationResult.entryNodeKeys.join(', ') || '(none)'}
                   </code>
                 </div>
                 <div className="flex items-start gap-2">
-                  <span className="text-[var(--text-muted)] w-20 shrink-0">Topological</span>
+                  <span className="w-24 shrink-0 text-[var(--text-muted)]">{t('common.details')}</span>
                   <code className="font-mono-tabular text-[var(--text-primary)]">
                     {validationResult.topologicalOrder.join(' → ') || '(empty)'}
                   </code>
@@ -198,10 +199,10 @@ export function TemplatesPage(): React.ReactElement {
 
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setValidateOpen(false)}>
-              Close
+              {t('common.close')}
             </Button>
             <Button type="submit" variant="primary" loading={validating}>
-              Validate JSON
+              {t('settings.validate')}
             </Button>
           </div>
         </form>

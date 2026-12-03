@@ -21,6 +21,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Input, Select, Textarea } from '../../components/ui/Input';
 import { useToast } from '../../components/ui/Toast';
 import { cn } from '../../lib/cn';
+import { useI18n } from '../../lib/i18n';
 import type { CompiledIssueDraft, OverlapPreview, SpecRevision } from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
 import { buildBatchDispatchPayload, supportsReviewerModelOverride } from './dispatch-payload';
@@ -36,6 +37,7 @@ export function SpecsPage(): React.ReactElement {
     defaultModel,
   } = useWorkspace();
   const { pushToast } = useToast();
+  const { isZh, t } = useI18n();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -128,12 +130,9 @@ export function SpecsPage(): React.ReactElement {
       const createdCount = res.created?.length ?? 0;
       const unchangedCount = res.unchanged?.length ?? 0;
       const rejectedCount = res.rejected?.length ?? 0;
-      pushToast(
-        'ok',
-        `Synced OpenSpecs from Git (${createdCount} created, ${unchangedCount} unchanged, ${rejectedCount} rejected).`,
-      );
+      pushToast('ok', `${t('common.success')} · ${createdCount + unchangedCount + rejectedCount}`);
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Git spec sync failed.');
+      pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
     } finally {
       setSyncing(false);
     }
@@ -156,10 +155,10 @@ export function SpecsPage(): React.ReactElement {
       setSelectedIds([]);
       setWaveDrawerOpen(false);
       await queryClient.invalidateQueries({ queryKey: ['runs'] });
-      pushToast('ok', `Dispatched ${selectedIds.length} OpenSpec(s) into isolated delivery runs.`);
-      navigate('/fleet');
+      pushToast('ok', t('specs.dispatchReady'));
+      navigate('/runs');
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Batch dispatch failed.');
+      pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
     } finally {
       setDispatching(false);
     }
@@ -183,9 +182,9 @@ export function SpecsPage(): React.ReactElement {
           .filter(Boolean),
       });
       setCompiledDraft(draft);
-      pushToast('ok', `Compiled draft openspec/changes/${draft.changeKey}/ (commit to Git for SSOT sync).`);
+      pushToast('ok', t('specs.compileDraft'));
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Failed to compile OpenSpec draft.');
+      pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
     } finally {
       setCompiling(false);
     }
@@ -200,11 +199,11 @@ export function SpecsPage(): React.ReactElement {
       <div className="p-6 max-w-[1200px] mx-auto">
         <EmptyState
           icon={FileCode2}
-          title="No Git repository connected"
-          description="Register a GitHub, GitHub Enterprise, GitLab, or Gitea repository to discover and freeze Repo-Native OpenSpecs."
+          title={t('nav.noRepositories')}
+          description={t('settings.repositoryDescription')}
           action={
             <Button variant="primary" size="sm" onClick={() => openSettings('repos')}>
-              Register Repository
+              {t('settings.addRepository')}
             </Button>
           }
         />
@@ -218,22 +217,20 @@ export function SpecsPage(): React.ReactElement {
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            Repo-Native OpenSpecs
+            {t('specs.title')}
           </h1>
           <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
-            Discovered from <code className="font-mono-tabular">openspec/changes/*</code> in{' '}
-            <code className="font-mono-tabular text-[var(--text-primary)]">{activeProject.forgeRepoId}</code>.
-            Select frozen specs below to plan parallel waves and dispatch runs.
+            {t('specs.subtitle')}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="secondary" size="sm" onClick={() => setCompilerOpen(true)}>
             <Sparkles className="h-3.5 w-3.5" />
-            Compile Issue Draft
+            {t('specs.compileDraft')}
           </Button>
           <Button variant="primary" size="sm" loading={syncing} onClick={() => void handleSync()}>
             <RefreshCw className="h-3.5 w-3.5" />
-            Sync from Git
+            {t('specs.syncRepository')}
           </Button>
         </div>
       </div>
@@ -242,9 +239,9 @@ export function SpecsPage(): React.ReactElement {
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="inline-flex rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] p-0.5">
           {[
-            { id: 'active' as const, label: `Active (${activeSpecs.length})` },
-            { id: 'archived' as const, label: `Archived (${archivedSpecs.length})` },
-            { id: 'all' as const, label: `All (${specs.length})` },
+            { id: 'active' as const, label: t('specs.active', { count: activeSpecs.length }) },
+            { id: 'archived' as const, label: t('specs.archived', { count: archivedSpecs.length }) },
+            { id: 'all' as const, label: t('specs.all', { count: specs.length }) },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -274,8 +271,8 @@ export function SpecsPage(): React.ReactElement {
               }
             >
               {selectedIds.length === frozenSpecs.length
-                ? 'Clear Selection'
-                : `Select All Frozen (${frozenSpecs.length})`}
+                ? t('common.clear')
+                : t('common.selectAll')}
             </Button>
           )}
           <div className="relative w-[260px]">
@@ -283,7 +280,7 @@ export function SpecsPage(): React.ReactElement {
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search change key or path..."
+              placeholder={t('specs.searchPlaceholder')}
               className="pl-8"
             />
           </div>
@@ -293,17 +290,17 @@ export function SpecsPage(): React.ReactElement {
       {/* Specs Table */}
       {specsQuery.isLoading ? (
         <div className="surface-card p-8 text-center text-[13px] text-[var(--text-muted)]">
-          Loading OpenSpecs...
+          {t('common.loading')}
         </div>
       ) : visibleSpecs.length === 0 ? (
         <EmptyState
           icon={FileCode2}
-          title="No OpenSpecs found in this view"
-          description="Push an OpenSpec change contract under openspec/changes/<id>/ in your source repository and click Sync from Git."
+          title={t('specs.empty.title')}
+          description={t('specs.empty.description')}
           action={
             <Button variant="primary" size="sm" loading={syncing} onClick={() => void handleSync()}>
               <RefreshCw className="h-3.5 w-3.5" />
-              Sync from Git
+              {t('specs.syncRepository')}
             </Button>
           }
         />
@@ -312,13 +309,15 @@ export function SpecsPage(): React.ReactElement {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-[var(--border-subtle)] bg-[var(--surface-recessed)]/60 text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
+                <tr
+                  className={`border-b border-[var(--border-subtle)] bg-[var(--surface-recessed)]/60 text-[12px] font-semibold text-[var(--text-muted)] ${isZh ? '' : 'uppercase tracking-[0.04em]'}`}
+                >
                   <th className="py-2.5 pl-4 pr-2 w-9"></th>
-                  <th className="py-2.5 px-3">Change Key &amp; Title</th>
-                  <th className="py-2.5 px-3">State / Size</th>
-                  <th className="py-2.5 px-3">Source Commit</th>
-                  <th className="py-2.5 px-3">Target Paths</th>
-                  <th className="py-2.5 px-4 text-right">Pre-Flight</th>
+                  <th className="py-2.5 px-3">{t('specs.changeKeyAndTitle')}</th>
+                  <th className="py-2.5 px-3">{t('specs.stateAndSize')}</th>
+                  <th className="py-2.5 px-3">{t('specs.sourceCommit')}</th>
+                  <th className="py-2.5 px-3">{t('specs.targetPaths')}</th>
+                  <th className="py-2.5 px-4 text-right">{t('specs.preFlight')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -342,7 +341,7 @@ export function SpecsPage(): React.ReactElement {
                           type="checkbox"
                           checked={checked}
                           disabled={!canSelect}
-                          title={canSelect ? 'Select for batch wave dispatch' : 'Only FROZEN specs can be dispatched'}
+                          title={canSelect ? t('specs.selectForDispatch') : t('specs.frozenOnly')}
                           onChange={() => toggleSelect(spec.id)}
                           className="h-3.5 w-3.5 accent-[var(--accent-primary)] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                         />
@@ -364,7 +363,12 @@ export function SpecsPage(): React.ReactElement {
                                   : 'warning'
                             }
                           >
-                            {spec.state.toUpperCase()} · r{spec.revision}
+                            {spec.state === 'frozen'
+                              ? t('specs.frozen')
+                              : spec.state === 'archived'
+                                ? t('specs.archivedState')
+                                : t('specs.draft')}{' '}
+                            · r{spec.revision}
                           </Badge>
                           <Badge
                             variant={
@@ -384,7 +388,7 @@ export function SpecsPage(): React.ReactElement {
                         <ShaPill label="SRC" sha={spec.sourceSha} length={10} />
                       </td>
                       <td className="py-2.5 px-3 max-w-[260px]">
-                        <div className="font-mono-tabular text-[11.5px] text-[var(--text-muted)] truncate">
+                        <div className="font-mono-tabular text-[12px] text-[var(--text-muted)] truncate">
                           {spec.targetPaths.length > 0 ? spec.targetPaths.join(', ') : '—'}
                         </div>
                       </td>
@@ -392,10 +396,10 @@ export function SpecsPage(): React.ReactElement {
                         {spec.lint.issues.length > 0 ? (
                           <Badge variant="warning">
                             <AlertTriangle className="h-3 w-3" />
-                            {spec.lint.issues.length} issue{spec.lint.issues.length === 1 ? '' : 's'}
+                            {t('specs.lintIssues')}: {spec.lint.issues.length}
                           </Badge>
                         ) : (
-                          <Badge variant="success">READY</Badge>
+                          <Badge variant="success">{t('specs.ready')}</Badge>
                         )}
                       </td>
                     </tr>
@@ -412,12 +416,12 @@ export function SpecsPage(): React.ReactElement {
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 w-[calc(100vw-2rem)] max-w-[920px] rounded-[var(--radius-lg)] border border-[var(--accent-primary-border)] bg-[var(--surface-elevated)] px-4 py-3 shadow-[var(--shadow-popover)] flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2.5">
             <Badge variant="accent" className="font-mono-tabular">
-              {selectedIds.length} selected
+              {t('common.selectedCount', { count: selectedIds.length })}
             </Badge>
             {overlapPreview && (
               <Badge variant={overlapPreview.conflictCount > 0 ? 'warning' : 'success'} dot>
-                {overlapPreview.waves.length} wave{overlapPreview.waves.length === 1 ? '' : 's'} ·{' '}
-                {overlapPreview.conflictCount} conflict{overlapPreview.conflictCount === 1 ? '' : 's'}
+                {t('specs.waveCount', { count: overlapPreview.waves.length })} ·{' '}
+                {t('specs.conflictCount', { count: overlapPreview.conflictCount })}
               </Badge>
             )}
           </div>
@@ -427,7 +431,7 @@ export function SpecsPage(): React.ReactElement {
               value={selectedTemplate}
               onChange={(e) => setSelectedTemplate(e.target.value)}
               className="w-[180px] h-7 text-[12px]"
-              aria-label="SOP Workflow Template"
+              aria-label={t('specs.workflowTemplate')}
             >
               {templates.map((t) => (
                 <option key={t.id} value={t.slug}>
@@ -439,9 +443,9 @@ export function SpecsPage(): React.ReactElement {
               value={backendOverride}
               onChange={(e) => setBackendOverride(e.target.value)}
               className="w-[140px] h-7 text-[12px]"
-              aria-label="Agent Backend Override"
+              aria-label={t('specs.backendOverride')}
             >
-              <option value="">Backend: Default</option>
+              <option value="">{t('specs.backendDefault')}</option>
               <option value="codex">codex</option>
               <option value="claude-code">claude-code</option>
               <option value="opencode">opencode</option>
@@ -451,25 +455,25 @@ export function SpecsPage(): React.ReactElement {
             <Input
               value={modelOverride}
               onChange={(e) => setModelOverride(e.target.value)}
-              placeholder="Model override (optional)"
+              placeholder={t('specs.modelOverride')}
               className="w-[165px] h-7 text-[12px]"
             />
             {supportsReviewerModelOverride(selectedTemplate) && (
               <Input
                 value={reviewerModelOverride}
                 onChange={(e) => setReviewerModelOverride(e.target.value)}
-                aria-label="Reviewer Model Override"
-                placeholder="Reviewer model (e.g. auto/gpt-5.6-sol)"
+                aria-label={t('specs.reviewerModelOverride')}
+                placeholder={t('specs.reviewerModelPlaceholder')}
                 className="w-[195px] h-7 text-[12px]"
               />
             )}
             <Button size="sm" variant="secondary" onClick={() => setWaveDrawerOpen(true)}>
               <Layers className="h-3.5 w-3.5" />
-              Preview Waves
+              {t('specs.batchPlan')}
             </Button>
             <Button size="sm" variant="primary" loading={dispatching} onClick={() => void handleDispatch()}>
               <Play className="h-3.5 w-3.5" />
-              Dispatch ({selectedIds.length})
+              {t('specs.dispatch')} ({selectedIds.length})
             </Button>
           </div>
         </div>
@@ -487,7 +491,7 @@ export function SpecsPage(): React.ReactElement {
             <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-recessed)] p-3 space-y-2 text-[12px]">
               <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
                 <GitCommitHorizontal className="h-3.5 w-3.5" />
-                <span>Repo-Native SSOT Path:</span>
+                <span>{t('specs.repoNativePath')}:</span>
                 <code className="font-mono-tabular text-[var(--text-primary)]">
                   openspec/changes/{inspectSpec.changeKey}/
                 </code>
@@ -499,11 +503,13 @@ export function SpecsPage(): React.ReactElement {
             </div>
 
             <div>
-              <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)] mb-1.5">
-                Declared Target Paths ({inspectSpec.targetPaths.length})
+              <div
+                className={`mb-1.5 text-[12px] font-semibold text-[var(--text-muted)] ${isZh ? '' : 'uppercase tracking-[0.04em]'}`}
+              >
+                {t('specs.targetPathScope')} ({inspectSpec.targetPaths.length})
               </div>
               {inspectSpec.targetPaths.length === 0 ? (
-                <div className="text-[12px] text-[var(--text-muted)]">No target paths declared.</div>
+                <div className="text-[12px] text-[var(--text-muted)]">{t('specs.noTargetPaths')}</div>
               ) : (
                 <div className="space-y-1">
                   {inspectSpec.targetPaths.map((p) => (
@@ -519,12 +525,14 @@ export function SpecsPage(): React.ReactElement {
             </div>
 
             <div>
-              <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)] mb-1.5">
-                Pre-Flight Lint ({inspectSpec.lint.issues.length})
+              <div
+                className={`mb-1.5 text-[12px] font-semibold text-[var(--text-muted)] ${isZh ? '' : 'uppercase tracking-[0.04em]'}`}
+              >
+                {t('specs.lintIssues')} ({inspectSpec.lint.issues.length})
               </div>
               {inspectSpec.lint.issues.length === 0 ? (
                 <Badge variant="success" dot>
-                  All pre-flight checks passed ({inspectSpec.lint.sizeClass})
+                  {t('specs.noLintIssues')} ({inspectSpec.lint.sizeClass})
                 </Badge>
               ) : (
                 <div className="space-y-1.5">
@@ -547,20 +555,20 @@ export function SpecsPage(): React.ReactElement {
       <Drawer
         open={waveDrawerOpen}
         onOpenChange={setWaveDrawerOpen}
-        title="Batch Wave Execution Plan"
-        subtitle="Enforced path-overlap barrier across selected frozen OpenSpecs"
+        title={t('specs.batchPlan')}
+        subtitle={t('specs.batchPlanSubtitle')}
         width="lg"
         headerActions={
           <Button size="sm" variant="primary" loading={dispatching} onClick={() => void handleDispatch()}>
             <Play className="h-3.5 w-3.5" />
-            Dispatch ({selectedIds.length})
+            {t('specs.dispatch')} ({selectedIds.length})
           </Button>
         }
       >
         {overlapPreview ? (
           <WaveBarrierVisualizer preview={overlapPreview} />
         ) : (
-          <div className="text-[13px] text-[var(--text-muted)]">Computing path overlap matrix...</div>
+          <div className="text-[13px] text-[var(--text-muted)]">{t('common.loading')}</div>
         )}
       </Drawer>
 
@@ -568,20 +576,21 @@ export function SpecsPage(): React.ReactElement {
       <Drawer
         open={compilerOpen}
         onOpenChange={setCompilerOpen}
-        title="Issue → OpenSpec Draft Compiler"
-        subtitle="Generates a local draft to commit to Git — never bypasses Repo-Native SSOT"
+        title={t('specs.compileTitle')}
+        subtitle={t('specs.compileDescription')}
         width="lg"
       >
         <div className="space-y-4">
           <div className="rounded-[var(--radius-sm)] border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-3 py-2 text-[12px] text-[var(--status-info-fg)]">
-            Generated files are drafts only. Commit them under <code>openspec/changes/&lt;id&gt;/</code> in your
-            Git repository and click <strong>Sync from Git</strong> to freeze at an exact <code>source_sha</code>.
+            {t('specs.generatedFiles')}: {t('specs.repoNativePath')}
           </div>
 
           <form onSubmit={(e) => void handleCompileDraft(e)} className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
-                <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">Issue #</label>
+                <label className="block text-[12px] text-[var(--text-secondary)] mb-1">
+                  {t('issues.issueNumber')}
+                </label>
                 <Input
                   value={draftInput.issueNumber}
                   onChange={(e) => setDraftInput({ ...draftInput, issueNumber: e.target.value })}
@@ -589,19 +598,21 @@ export function SpecsPage(): React.ReactElement {
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">Title</label>
+                <label className="block text-[12px] text-[var(--text-secondary)] mb-1">
+                  {t('common.title')}
+                </label>
                 <Input
                   value={draftInput.title}
                   onChange={(e) => setDraftInput({ ...draftInput, title: e.target.value })}
-                  placeholder="Add rate limiter to webhook handler"
+                  placeholder={t('common.title')}
                   required
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">
-                Target Paths (comma-separated)
+              <label className="block text-[12px] text-[var(--text-secondary)] mb-1">
+                {t('specs.targetPaths')}
               </label>
               <Input
                 value={draftInput.targetPaths}
@@ -611,8 +622,8 @@ export function SpecsPage(): React.ReactElement {
             </div>
 
             <div>
-              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">
-                Verification Commands (comma-separated)
+              <label className="block text-[12px] text-[var(--text-secondary)] mb-1">
+                {t('specs.verificationCommands')}
               </label>
               <Input
                 value={draftInput.verificationCommands}
@@ -621,8 +632,8 @@ export function SpecsPage(): React.ReactElement {
             </div>
 
             <div>
-              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">
-                Issue Body &amp; Acceptance Criteria
+              <label className="block text-[12px] text-[var(--text-secondary)] mb-1">
+                {t('common.description')}
               </label>
               <Textarea
                 rows={4}
@@ -635,7 +646,7 @@ export function SpecsPage(): React.ReactElement {
 
             <Button type="submit" variant="primary" loading={compiling}>
               <Sparkles className="h-3.5 w-3.5" />
-              Compile Draft Files
+              {t('specs.compileDraft')}
             </Button>
           </form>
 
@@ -646,7 +657,8 @@ export function SpecsPage(): React.ReactElement {
                   openspec/changes/{compiledDraft.changeKey}/
                 </code>
                 <Badge variant={compiledDraft.lint.ready ? 'success' : 'warning'}>
-                  {compiledDraft.lint.ready ? 'LINT READY' : 'DRAFT'} · {compiledDraft.lint.sizeClass}
+                  {compiledDraft.lint.ready ? t('specs.ready') : t('specs.draft')} ·{' '}
+                  {compiledDraft.lint.sizeClass}
                 </Badge>
               </div>
               {Object.entries(compiledDraft.files).map(([filePath, content]) => (
@@ -663,11 +675,11 @@ export function SpecsPage(): React.ReactElement {
                       onClick={(e) => {
                         e.preventDefault();
                         void navigator.clipboard?.writeText(content);
-                        pushToast('ok', `Copied ${filePath}`);
+                        pushToast('ok', t('common.copied'));
                       }}
                     >
                       <Copy className="h-3 w-3" />
-                      Copy
+                      {t('common.copy')}
                     </Button>
                   </summary>
                   <pre className="border-t border-[var(--border-subtle)] p-3 text-[11.5px] font-mono-tabular overflow-x-auto text-[var(--text-secondary)]">

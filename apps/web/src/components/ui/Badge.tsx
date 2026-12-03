@@ -5,7 +5,7 @@ import { cn } from '../../lib/cn';
 const badgeVariants = cva(
   [
     'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5',
-    'text-[11.5px] font-medium leading-4 whitespace-nowrap shrink-0',
+    'text-[12px] font-medium leading-4 whitespace-nowrap shrink-0',
   ],
   {
     variants: {

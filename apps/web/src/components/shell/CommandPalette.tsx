@@ -4,11 +4,11 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
-  CheckSquare,
   FileCode2,
   FolderGit2,
-  Gauge,
   GitPullRequest,
+  Inbox,
+  Languages,
   Layers,
   Moon,
   Search,
@@ -16,12 +16,50 @@ import {
   Sun,
   Workflow,
 } from 'lucide-react';
+import type { TranslationKey } from '../../lib/i18n';
+import { useI18n } from '../../lib/i18n';
 import { useTheme } from '../../lib/theme';
-import { useWorkspace } from '../../lib/workspace';
+import { resolveSettingsPath, useWorkspace } from '../../lib/workspace';
+import { BrandMark } from '../ui/BrandMark';
+
+interface PrimaryNavItem {
+  to: string;
+  translationKey: TranslationKey;
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  countKey?: 'awaitingReview' | 'active';
+  tone?: 'info' | 'warning';
+}
+
+export const PRIMARY_NAV_ITEMS: readonly PrimaryNavItem[] = [
+  {
+    to: '/inbox',
+    translationKey: 'nav.inbox',
+    icon: Inbox,
+    countKey: 'awaitingReview',
+    tone: 'warning',
+  },
+  { to: '/issues', translationKey: 'nav.issues', icon: Layers },
+  { to: '/specs', translationKey: 'nav.specs', icon: FileCode2 },
+  {
+    to: '/runs',
+    translationKey: 'nav.runs',
+    icon: Activity,
+    countKey: 'active',
+    tone: 'info',
+  },
+];
 
 export function CommandPalette(): React.ReactElement {
-  const { commandOpen, setCommandOpen, projects, runs, setActiveProjectId, openSettings } = useWorkspace();
+  const {
+    commandOpen,
+    setCommandOpen,
+    projects,
+    runs,
+    setActiveProjectId,
+    openSettings,
+  } = useWorkspace();
   const { setTheme } = useTheme();
+  const { formatEnum, isZh, t, toggleLocale } = useI18n();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -35,7 +73,7 @@ export function CommandPalette(): React.ReactElement {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [commandOpen, setCommandOpen]);
 
-  const go = (to: string) => {
+  const go = (to: string): void => {
     setCommandOpen(false);
     navigate(to);
   };
@@ -46,78 +84,60 @@ export function CommandPalette(): React.ReactElement {
         <Dialog.Overlay className="fixed inset-0 z-50 bg-[var(--backdrop-overlay)] backdrop-blur-[2px]" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed left-1/2 top-[18%] z-50 w-[calc(100vw-2rem)] max-w-[560px] -translate-x-1/2 rounded-[var(--radius-lg)] bg-[var(--surface-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] overflow-hidden focus:outline-none"
+          className="fixed left-1/2 top-[18%] z-50 w-[calc(100vw-2rem)] max-w-[560px] -translate-x-1/2 overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-popover)] focus:outline-none"
         >
-          <Dialog.Title className="sr-only">Command Palette</Dialog.Title>
-          <Command label="Global Command Menu">
+          <Dialog.Title className="sr-only">{t('nav.commandPalette')}</Dialog.Title>
+          <Command label={t('nav.commandPalette')}>
             <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-              <Search className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
+              <BrandMark size={24} />
+              <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
               <Command.Input
-                placeholder="Jump to runs, specs, repositories, or actions..."
-                className="w-full bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                placeholder={t('command.searchRun')}
+                className="w-full bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
-              <kbd className="rounded-[var(--radius-xs)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-1.5 py-0.5 text-[10.5px] font-mono-tabular text-[var(--text-muted)]">
+              <kbd className="rounded-[var(--radius-xs)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-1.5 py-0.5 text-[12px] font-mono-tabular text-[var(--text-muted)]">
                 ESC
               </kbd>
             </div>
-            <Command.List className="max-h-[380px] overflow-y-auto p-2">
-              <Command.Empty className="py-8 text-center text-[12.5px] text-[var(--text-muted)]">
-                No matching commands or entities.
+            <Command.List className="max-h-[420px] overflow-y-auto p-2">
+              <Command.Empty className="py-8 text-center text-[13px] text-[var(--text-muted)]">
+                {t('command.noResults')}
               </Command.Empty>
 
-              <Command.Group heading="Navigation">
-                <Command.Item onSelect={() => go('/fleet')}>
-                  <span className="flex items-center gap-2">
-                    <Activity className="h-4 w-4" /> Fleet Tower
-                  </span>
-                  <span className="text-[11px] text-[var(--text-muted)]">/fleet</span>
-                </Command.Item>
-                <Command.Item onSelect={() => go('/reviews')}>
-                  <span className="flex items-center gap-2">
-                    <CheckSquare className="h-4 w-4" /> Review Queue (Human Gates)
-                  </span>
-                  <span className="text-[11px] text-[var(--text-muted)]">/reviews</span>
-                </Command.Item>
-                <Command.Item onSelect={() => go('/specs')}>
-                  <span className="flex items-center gap-2">
-                    <FileCode2 className="h-4 w-4" /> OpenSpecs &amp; Batch Dispatch
-                  </span>
-                  <span className="text-[11px] text-[var(--text-muted)]">/specs</span>
-                </Command.Item>
-                <Command.Item onSelect={() => go('/issues')}>
-                  <span className="flex items-center gap-2">
-                    <Layers className="h-4 w-4" /> Issue Intake Pipeline
-                  </span>
-                  <span className="text-[11px] text-[var(--text-muted)]">/issues</span>
-                </Command.Item>
-                <Command.Item onSelect={() => go('/templates')}>
-                  <span className="flex items-center gap-2">
-                    <Workflow className="h-4 w-4" /> SOP Templates (Read-Only)
-                  </span>
-                  <span className="text-[11px] text-[var(--text-muted)]">/templates</span>
-                </Command.Item>
-                <Command.Item onSelect={() => go('/capacity')}>
-                  <span className="flex items-center gap-2">
-                    <Gauge className="h-4 w-4" /> Capacity &amp; Resource Locks
-                  </span>
-                  <span className="text-[11px] text-[var(--text-muted)]">/capacity</span>
-                </Command.Item>
+              <Command.Group heading={t('command.navigation')}>
+                {PRIMARY_NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <Command.Item
+                      key={item.to}
+                      value={`${item.to} ${t(item.translationKey)}`}
+                      onSelect={() => go(item.to)}
+                    >
+                      <span className="flex items-center gap-2 text-[13.5px]">
+                        <Icon className="h-4 w-4" />
+                        {t(item.translationKey)}
+                      </span>
+                      <span className="text-[12px] text-[var(--text-muted)]">{item.to}</span>
+                    </Command.Item>
+                  );
+                })}
               </Command.Group>
 
               {runs.length > 0 && (
-                <Command.Group heading="Recent Runs">
+                <Command.Group heading={t('command.recentRuns')}>
                   {runs.slice(0, 8).map((run) => (
                     <Command.Item
                       key={run.id}
                       value={`run ${run.specChangeKey} ${run.id} ${run.state}`}
                       onSelect={() => go(`/runs/${run.id}/g/${run.generation}`)}
                     >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <GitPullRequest className="h-3.5 w-3.5 shrink-0" />
+                      <span className="flex min-w-0 items-center gap-2">
+                        <GitPullRequest className="h-4 w-4 shrink-0" />
                         <span className="truncate font-mono-tabular">{run.specChangeKey}</span>
                       </span>
-                      <span className="text-[11px] font-mono-tabular text-[var(--text-muted)] shrink-0">
-                        g{run.generation} · {run.state}
+                      <span className="shrink-0 font-mono-tabular text-[12px] text-[var(--text-muted)]">
+                        {t('runs.generationLabel', { generation: run.generation })} ·{' '}
+                        {formatEnum('runState', run.state)}
                       </span>
                     </Command.Item>
                   ))}
@@ -125,65 +145,102 @@ export function CommandPalette(): React.ReactElement {
               )}
 
               {projects.length > 0 && (
-                <Command.Group heading="Switch Repository">
-                  {projects.map((p) => (
+                <Command.Group heading={t('command.switchRepository')}>
+                  {projects.map((project) => (
                     <Command.Item
-                      key={p.id}
-                      value={`repo ${p.forgeRepoId} ${p.forgeInstance}`}
+                      key={project.id}
+                      value={`repo ${project.forgeRepoId} ${project.forgeInstance}`}
                       onSelect={() => {
-                        setActiveProjectId(p.id);
+                        setActiveProjectId(project.id);
                         setCommandOpen(false);
                       }}
                     >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <FolderGit2 className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">{p.forgeRepoId}</span>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <FolderGit2 className="h-4 w-4 shrink-0" />
+                        <span className="truncate">{project.forgeRepoId}</span>
                       </span>
-                      <span className="text-[11px] text-[var(--text-muted)]">{p.forgeKind}</span>
+                      <span className="text-[12px] text-[var(--text-muted)]">
+                        {formatEnum('forgeKind', project.forgeKind)}
+                      </span>
                     </Command.Item>
                   ))}
                 </Command.Group>
               )}
 
-              <Command.Group heading="Preferences">
+              <Command.Group heading={t('command.preferences')}>
                 <Command.Item
+                  value="theme obsidian dark"
                   onSelect={() => {
                     setTheme('dark');
                     setCommandOpen(false);
                   }}
                 >
-                  <span className="flex items-center gap-2">
-                    <Moon className="h-3.5 w-3.5" /> Theme: Obsidian Dark
+                  <span className="flex items-center gap-2 text-[13.5px]">
+                    <Moon className="h-4 w-4" />
+                    {t('common.theme')}: Obsidian Dark
                   </span>
                 </Command.Item>
                 <Command.Item
+                  value="theme paper light"
                   onSelect={() => {
                     setTheme('light');
                     setCommandOpen(false);
                   }}
                 >
-                  <span className="flex items-center gap-2">
-                    <Sun className="h-3.5 w-3.5" /> Theme: Paper Light
+                  <span className="flex items-center gap-2 text-[13.5px]">
+                    <Sun className="h-4 w-4" />
+                    {t('common.theme')}: Paper Light
                   </span>
                 </Command.Item>
                 <Command.Item
+                  value="theme oled"
                   onSelect={() => {
                     setTheme('oled');
                     setCommandOpen(false);
                   }}
                 >
-                  <span className="flex items-center gap-2">
-                    <Moon className="h-3.5 w-3.5" /> Theme: OLED True Black
+                  <span className="flex items-center gap-2 text-[13.5px]">
+                    <Moon className="h-4 w-4" />
+                    {t('common.theme')}: OLED
                   </span>
                 </Command.Item>
                 <Command.Item
+                  value={`${t('command.toggleLocale')} chinese english`}
                   onSelect={() => {
+                    toggleLocale();
                     setCommandOpen(false);
-                    openSettings('repos');
                   }}
                 >
-                  <span className="flex items-center gap-2">
-                    <Settings className="h-3.5 w-3.5" /> Open Workspace Settings
+                  <span className="flex items-center gap-2 text-[13.5px]">
+                    <Languages className="h-4 w-4" />
+                    {t('command.toggleLocale')} · 中文 / EN
+                  </span>
+                </Command.Item>
+                <Command.Item
+                  value={`${t('command.openTemplates')} settings templates`}
+                  onSelect={() => go(resolveSettingsPath('templates'))}
+                >
+                  <span className="flex items-center gap-2 text-[13.5px]">
+                    <Workflow className="h-4 w-4" />
+                    {t('command.openTemplates')}
+                  </span>
+                  <span className="text-[12px] text-[var(--text-muted)]">
+                    {resolveSettingsPath('templates')}
+                  </span>
+                </Command.Item>
+                <Command.Item
+                  value={`${t('command.openSettings')} settings`}
+                  onSelect={() => {
+                    setCommandOpen(false);
+                    openSettings('general');
+                  }}
+                >
+                  <span className="flex items-center gap-2 text-[13.5px]">
+                    <Settings className="h-4 w-4" />
+                    {t('command.openSettings')}
+                  </span>
+                  <span className="text-[12px] text-[var(--text-muted)]">
+                    {resolveSettingsPath('general')}
                   </span>
                 </Command.Item>
               </Command.Group>

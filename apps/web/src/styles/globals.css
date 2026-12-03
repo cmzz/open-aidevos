@@ -4,7 +4,7 @@
 @import './tokens.css';
 
 @theme {
-  --font-sans: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-sans: 'Inter Variable', 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
   --color-canvas: var(--surface-canvas);
@@ -38,8 +38,8 @@ body,
   background-color: var(--surface-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 13.5px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -94,12 +94,17 @@ body,
 
 /* Command Palette (cmdk) styling */
 [cmdk-group-heading] {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-muted);
   padding: 8px 10px 4px;
+}
+
+[lang='zh-CN'] [cmdk-group-heading] {
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 [cmdk-item] {
@@ -109,7 +114,7 @@ body,
   gap: 8px;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--text-secondary);
   cursor: pointer;
   user-select: none;
