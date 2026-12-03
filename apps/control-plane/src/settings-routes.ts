@@ -3,7 +3,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
-import type { ForgeKind, GitForgeAdapter } from '@aidevos-open/contracts';
+import type {
+  CoderBackendName,
+  ForgeKind,
+  GitForgeAdapter,
+} from '@aidevos-open/contracts';
 import { withOrgTransaction } from '@aidevos-open/db';
 import { validateAndCompileWorkflow } from '@aidevos-open/openspec';
 import type { SecretResolver } from '@aidevos-open/forge';
@@ -12,13 +16,98 @@ import type { ProjectRecord, SpecStore } from './spec-sync-service.js';
 const SECRET_REF_PATTERN = /^(env|vault|kms):\/\/[^\s]+$/;
 const TRACKER_KINDS = new Set(['jira', 'linear', 'github', 'gitlab', 'gitea']);
 const FORGE_KINDS = new Set(['github', 'ghe', 'gitlab', 'gitea']);
+const CODER_BACKEND_NAMES = [
+  'codex',
+  'claude-code',
+  'opencode',
+  'internal-cli',
+  'acp',
+  'demo',
+] as const satisfies readonly CoderBackendName[];
+const CODER_BACKEND_NAMES_SET = new Set<string>(CODER_BACKEND_NAMES);
+const WIRE_APIS = ['responses', 'chat'] as const;
+const DEFAULT_RUNTIME_BACKEND: CoderBackendName = 'codex';
+const DEFAULT_RUNTIME_MODEL = 'auto/gpt-6.1-sol';
+const GATEWAY_HEALTH_TIMEOUT_MS = 2_000;
+
+export interface BackendCapability {
+  id: CoderBackendName;
+  label: string;
+  supportsWireApi: boolean;
+  recommendedModels: string[];
+}
+
+export interface GatewayRouteOption {
+  id: string;
+  protocol: string;
+}
+
+export interface RuntimeCapabilities {
+  backends: BackendCapability[];
+  wireApis: Array<(typeof WIRE_APIS)[number]>;
+  defaults: {
+    backend: CoderBackendName;
+    model: string;
+  };
+  gateway: {
+    configured: boolean;
+    reachable: boolean;
+    mode: string;
+    providers: {
+      openai: boolean;
+      anthropic: boolean;
+    };
+    routes: GatewayRouteOption[];
+  };
+}
+
+export type GatewayHealthProbe = (healthUrl: string) => Promise<unknown>;
+
+const BACKEND_CAPABILITY_DEFINITIONS: BackendCapability[] = [
+  {
+    id: 'codex',
+    label: 'Codex',
+    supportsWireApi: true,
+    recommendedModels: ['auto/gpt-6.1-sol', 'auto/gpt-5.6-sol', 'gpt-5-codex'],
+  },
+  {
+    id: 'claude-code',
+    label: 'Claude Code',
+    supportsWireApi: false,
+    recommendedModels: ['claude-sonnet-4-5', 'claude-opus-4-5', 'claude-haiku-4-5'],
+  },
+  {
+    id: 'opencode',
+    label: 'OpenCode',
+    supportsWireApi: false,
+    recommendedModels: ['1zheai/mimo-v2.6-pro', '1zheai/mimo-v2.6-flash', 'zhipu/glm-4.5'],
+  },
+  {
+    id: 'internal-cli',
+    label: 'Internal CLI',
+    supportsWireApi: false,
+    recommendedModels: ['auto/gpt-5.6-sol', 'claude-sonnet-4-5', '1zheai/mimo-v2.6-pro'],
+  },
+  {
+    id: 'acp',
+    label: 'ACP',
+    supportsWireApi: false,
+    recommendedModels: ['auto/gpt-6.1-sol', 'claude-sonnet-4-5'],
+  },
+  {
+    id: 'demo',
+    label: 'Demo',
+    supportsWireApi: false,
+    recommendedModels: ['demo-deterministic-v1'],
+  },
+];
 
 export interface RoutingPreset {
   id: string;
   name: string;
-  backend: string;
+  backend: CoderBackendName;
   model: string;
-  reviewerBackend?: string;
+  reviewerBackend?: CoderBackendName;
   reviewerModel?: string;
   wireApi?: 'responses' | 'chat';
   gatewayRoute?: string;
@@ -26,7 +115,7 @@ export interface RoutingPreset {
 
 export interface OrgSettingsDocument {
   defaultLocale?: string;
-  defaultBackend?: string;
+  defaultBackend?: CoderBackendName;
   defaultModel?: string;
   defaultReviewerModel?: string;
   routingPresets: RoutingPreset[];
@@ -82,6 +171,7 @@ export interface SettingsRouteDeps {
   listTemplates?: (orgId: string) => Promise<TemplateView[]>;
   applyCapacityPolicy?: (orgId: string, policy: CapacityPolicy) => void;
   releaseMemoryResourceLock?: (orgId: string, lockKey: string) => MemoryResourceLock | null;
+  gatewayHealthProbe?: GatewayHealthProbe;
   resolveOrgId: (request: FastifyRequest) => string;
   resolveActor: (request: FastifyRequest) => string;
   resolveUserId?: (request: FastifyRequest) => string | null;
@@ -177,6 +267,16 @@ function optionalString(value: unknown, field: string, maxLength = 500): string 
   return requiredString(value, field, maxLength);
 }
 
+function normalizeCoderBackendName(value: unknown, field: string): CoderBackendName {
+  const backend = requiredString(value, field, 120);
+  if (!CODER_BACKEND_NAMES_SET.has(backend)) {
+    throw new RequestError(
+      `${field} must be one of ${CODER_BACKEND_NAMES.join(', ')}`,
+    );
+  }
+  return backend as CoderBackendName;
+}
+
 function positiveInteger(value: unknown, field: string): number {
   if (!Number.isSafeInteger(value) || (value as number) <= 0) {
     throw new RequestError(`${field} must be a positive integer`);
@@ -228,14 +328,19 @@ function normalizeRoutingPreset(value: unknown, index: number): RoutingPreset {
   const preset: RoutingPreset = {
     id: requiredString(record.id, `routingPresets[${index}].id`, 120),
     name: requiredString(record.name, `routingPresets[${index}].name`, 200),
-    backend: requiredString(record.backend, `routingPresets[${index}].backend`, 120),
+    backend: normalizeCoderBackendName(
+      record.backend,
+      `routingPresets[${index}].backend`,
+    ),
     model: requiredString(record.model, `routingPresets[${index}].model`, 200),
   };
-  const reviewerBackend = optionalString(
-    record.reviewerBackend,
-    `routingPresets[${index}].reviewerBackend`,
-    120,
-  );
+  const reviewerBackend =
+    record.reviewerBackend === undefined
+      ? undefined
+      : normalizeCoderBackendName(
+          record.reviewerBackend,
+          `routingPresets[${index}].reviewerBackend`,
+        );
   const reviewerModel = optionalString(
     record.reviewerModel,
     `routingPresets[${index}].reviewerModel`,
@@ -268,7 +373,10 @@ function normalizeSettings(value: unknown): OrgSettingsDocument {
     routingPresets: routingValue.map(normalizeRoutingPreset),
   };
   const defaultLocale = optionalString(record.defaultLocale, 'defaultLocale', 40);
-  const defaultBackend = optionalString(record.defaultBackend, 'defaultBackend', 120);
+  const defaultBackend =
+    record.defaultBackend === undefined
+      ? undefined
+      : normalizeCoderBackendName(record.defaultBackend, 'defaultBackend');
   const defaultModel = optionalString(record.defaultModel, 'defaultModel', 200);
   const defaultReviewerModel = optionalString(
     record.defaultReviewerModel,
@@ -280,6 +388,128 @@ function normalizeSettings(value: unknown): OrgSettingsDocument {
   if (defaultModel !== undefined) settings.defaultModel = defaultModel;
   if (defaultReviewerModel !== undefined) settings.defaultReviewerModel = defaultReviewerModel;
   return settings;
+}
+
+function resolveRuntimeDefaults(): RuntimeCapabilities['defaults'] {
+  const configuredBackend = process.env.DEFAULT_AGENT_BACKEND?.trim();
+  const backend =
+    configuredBackend && CODER_BACKEND_NAMES_SET.has(configuredBackend)
+      ? (configuredBackend as CoderBackendName)
+      : DEFAULT_RUNTIME_BACKEND;
+  const model = process.env.DEFAULT_AGENT_MODEL?.trim() || DEFAULT_RUNTIME_MODEL;
+  return { backend, model };
+}
+
+function buildBackendCapabilities(defaults: RuntimeCapabilities['defaults']): BackendCapability[] {
+  const configuredModel = process.env.DEFAULT_AGENT_MODEL?.trim();
+  return BACKEND_CAPABILITY_DEFINITIONS.map((backend) => {
+    const recommendedModels =
+      configuredModel && backend.id === defaults.backend
+        ? [configuredModel, ...backend.recommendedModels]
+        : backend.recommendedModels;
+    return {
+      ...backend,
+      recommendedModels: [...new Set(recommendedModels)],
+    };
+  });
+}
+
+function resolveGatewayHealthUrl(rawEndpoint: string | undefined): string | null {
+  const endpoint = rawEndpoint?.trim();
+  if (!endpoint) return null;
+  try {
+    const healthUrl = new URL(endpoint);
+    healthUrl.pathname = '/healthz';
+    healthUrl.search = '';
+    healthUrl.hash = '';
+    return healthUrl.toString();
+  } catch {
+    return null;
+  }
+}
+
+async function fetchGatewayHealth(healthUrl: string): Promise<unknown> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), GATEWAY_HEALTH_TIMEOUT_MS);
+  try {
+    const response = await fetch(healthUrl, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`Gateway health returned HTTP ${response.status}`);
+    }
+    return await response.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function normalizeGatewayHealth(value: unknown): RuntimeCapabilities['gateway'] {
+  const record = asRecord(value);
+  if (!record) {
+    return {
+      configured: true,
+      reachable: false,
+      mode: 'unknown',
+      providers: { openai: false, anthropic: false },
+      routes: [],
+    };
+  }
+  const providers = asRecord(record.providers) ?? {};
+  const rawRoutes = Array.isArray(record.routes) ? record.routes : [];
+  const routes: GatewayRouteOption[] = [];
+  const routeIds = new Set<string>();
+  for (const rawRoute of rawRoutes) {
+    const route = asRecord(rawRoute);
+    const id = typeof route?.id === 'string' ? route.id.trim() : '';
+    const protocol = typeof route?.protocol === 'string' ? route.protocol.trim() : '';
+    if (!id || !protocol || routeIds.has(id)) continue;
+    routeIds.add(id);
+    routes.push({ id, protocol });
+  }
+  return {
+    configured: true,
+    reachable: true,
+    mode:
+      typeof record.mode === 'string' && record.mode.trim()
+        ? record.mode.trim()
+        : 'unknown',
+    providers: {
+      openai: providers.openai === true,
+      anthropic: providers.anthropic === true,
+    },
+    routes,
+  };
+}
+
+async function discoverGatewayCapabilities(
+  gatewayHealthProbe: GatewayHealthProbe | undefined,
+): Promise<RuntimeCapabilities['gateway']> {
+  const configured = Boolean(process.env.LLM_GATEWAY_ENDPOINT?.trim());
+  const healthUrl = resolveGatewayHealthUrl(process.env.LLM_GATEWAY_ENDPOINT);
+  if (!configured || !healthUrl) {
+    return {
+      configured,
+      reachable: false,
+      mode: 'unknown',
+      providers: { openai: false, anthropic: false },
+      routes: [],
+    };
+  }
+  try {
+    const health = await (gatewayHealthProbe ?? fetchGatewayHealth)(healthUrl);
+    return normalizeGatewayHealth(health);
+  } catch {
+    return {
+      configured: true,
+      reachable: false,
+      mode: 'unknown',
+      providers: { openai: false, anthropic: false },
+      routes: [],
+    };
+  }
 }
 
 function normalizeSecretRef(value: unknown, field: string): string {
@@ -481,6 +711,19 @@ export function registerSettingsRoutes(
     } catch (error) {
       return sendError(reply, error);
     }
+  });
+
+  app.get('/api/v1/settings/runtime-capabilities', async (request) => {
+    deps.resolveOrgId(request);
+    const defaults = resolveRuntimeDefaults();
+    return {
+      capabilities: {
+        backends: buildBackendCapabilities(defaults),
+        wireApis: [...WIRE_APIS],
+        defaults,
+        gateway: await discoverGatewayCapabilities(deps.gatewayHealthProbe),
+      } satisfies RuntimeCapabilities,
+    };
   });
 
   async function getProject(orgId: string, projectId: string): Promise<ProjectRecord | null> {
