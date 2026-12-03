@@ -237,7 +237,13 @@ function verifyChartInputs() {
 }
 
 function commandAvailable(command) {
-  const result = spawnSync(command, ['--version'], { encoding: 'utf8' });
+  const probeArgs =
+    command === 'helm'
+      ? ['version', '--short']
+      : command === 'kubectl'
+        ? ['version', '--client']
+        : ['--version'];
+  const result = spawnSync(command, probeArgs, { encoding: 'utf8' });
   return !result.error && result.status === 0;
 }
 

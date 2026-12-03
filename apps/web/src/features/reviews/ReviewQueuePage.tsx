@@ -434,7 +434,7 @@ export function ReviewQueuePage(): React.ReactElement {
                           }
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
-                          Open Workbench
+                          {t('workbench.title')}
                         </Button>
                         <Button
                           variant="danger"
@@ -442,7 +442,7 @@ export function ReviewQueuePage(): React.ReactElement {
                           onClick={() => setRequestChangesOpen(true)}
                         >
                           <XCircle className="h-3.5 w-3.5" />
-                          Request Changes (g+1)
+                          {t('workbench.requestChanges')}
                         </Button>
                         <Button
                           variant="primary"
@@ -452,7 +452,7 @@ export function ReviewQueuePage(): React.ReactElement {
                           onClick={() => void approveRun(evidenceView.run)}
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          Approve & Publish
+                          {t('runs.approveAndPublish')}
                         </Button>
                       </div>
                     </div>

@@ -22,7 +22,7 @@ import {
 } from '@aidevos-open/sandbox';
 import { exportCleanCandidateBundle } from './git-mirror.js';
 import {
-  buildAuthorSpecMissionPrompt,
+  buildAuthorSpecMissionPrompt as buildBaseAuthorSpecMissionPrompt,
   buildInvestigateMissionPrompt,
   buildSpecCrossReviewPrompt,
   executeLintSpecVerification,
@@ -33,6 +33,7 @@ import {
   rawIssueBodyFromInput,
   resolveSpecSlopProfile,
   stageIssueSnapshot,
+  type AuthorSpecMissionInput,
   type RoleFailureFeedback,
   type SpecSlopProfile,
   type WorkerIssueRole,
@@ -44,7 +45,6 @@ import {
 } from './spec-auditor.js';
 
 export {
-  buildAuthorSpecMissionPrompt,
   buildInvestigateMissionPrompt,
   buildSpecCrossReviewPrompt,
   executeLintSpecVerification,
@@ -80,7 +80,24 @@ export interface WorkerRuntimeConfig {
   pollIntervalMs: number;
 }
 
-export type PreviousFailureFeedback = RoleFailureFeedback;
+export interface FailureFeedbackComment {
+  filePath: string;
+  lineNumber: number;
+  body: string;
+}
+
+export interface FailureFeedback extends RoleFailureFeedback {
+  summary?: string;
+  comments?: FailureFeedbackComment[];
+}
+
+export type PreviousFailureFeedback = FailureFeedback;
+export type SpecAuthoringMissionInput = Omit<
+  AuthorSpecMissionInput,
+  'previousFailureFeedback'
+> & {
+  previousFailureFeedback?: PreviousFailureFeedback[];
+};
 
 export interface ClaimedPayload {
   run: {
@@ -271,6 +288,25 @@ function readBoundedFile(filePath: string, maxChars: number): string | null {
   }
 }
 
+function formatFailureFeedbackBlock(feedback: PreviousFailureFeedback): string {
+  const header =
+    `- Generation g${feedback.generation} [${feedback.kind}/${feedback.slot}] ` +
+    `failureCode=${feedback.failureCode ?? 'unknown'} exitCode=${feedback.exitCode ?? '?'}`;
+  const summaryLine =
+    feedback.summary === undefined ? '' : `  Review Summary: ${feedback.summary}`;
+  const commentLines = (feedback.comments ?? []).map(
+    (comment) => `  - ${comment.filePath}:${comment.lineNumber}: ${comment.body}`,
+  );
+  const cmdLine = feedback.commands?.length
+    ? `  Commands: ${feedback.commands.join(' && ')}`
+    : '';
+  const logBlock = feedback.logs
+    ? `\`\`\`\n${feedback.logs.slice(0, 3500)}\n\`\`\``
+    : '';
+
+  return [header, summaryLine, ...commentLines, cmdLine, logBlock].filter(Boolean).join('\n');
+}
+
 /**
  * Builds a deterministic, fresh-context mission prompt directly from the checked-out repository
  * at exact `baseSha`: combines in-repo `WORKFLOW.md` policy, OpenSpec proposal/design/tasks,
@@ -315,12 +351,7 @@ export function buildAgentMissionPrompt(input: {
   if (tasks) sections.push(`## OpenSpec tasks.md\n${tasks}`);
 
   if (input.previousFailureFeedback && input.previousFailureFeedback.length > 0) {
-    const blocks = input.previousFailureFeedback.map((fb) => {
-      const header = `- Generation g${fb.generation} [${fb.kind}/${fb.slot}] failureCode=${fb.failureCode ?? 'unknown'} exitCode=${fb.exitCode ?? '?'}`;
-      const cmdLine = fb.commands?.length ? `  Commands: ${fb.commands.join(' && ')}` : '';
-      const logBlock = fb.logs ? `\`\`\`\n${fb.logs.slice(0, 3500)}\n\`\`\`` : '';
-      return [header, cmdLine, logBlock].filter(Boolean).join('\n');
-    });
+    const blocks = input.previousFailureFeedback.map(formatFailureFeedbackBlock);
     sections.push(
       `## Previous Generation Verification Failure (MUST FIX IN g${input.generation})\n` +
         `The previous attempt failed deterministic verification. Analyze the exact error output below and fix the root cause:\n\n` +
@@ -330,6 +361,26 @@ export function buildAgentMissionPrompt(input: {
 
   return sections.join('\n\n');
 }
+
+export function buildSpecAuthoringMissionPrompt(input: SpecAuthoringMissionInput): string {
+  const prompt = buildBaseAuthorSpecMissionPrompt({
+    ...input,
+    previousFailureFeedback: [],
+  });
+  if (!input.previousFailureFeedback?.length) {
+    return prompt;
+  }
+
+  const blocks = input.previousFailureFeedback.map(formatFailureFeedbackBlock);
+  return (
+    prompt +
+    `\n\n## Previous Generation Verification Failure (MUST FIX IN g${input.generation})\n` +
+    blocks.join('\n\n') +
+    `\n\nResolve these exact failures before completing authoring generation g${input.generation}.`
+  );
+}
+
+export const buildAuthorSpecMissionPrompt = buildSpecAuthoringMissionPrompt;
 
 export function loadWorkerConfig(): WorkerRuntimeConfig {
   const providerEnv = process.env.SANDBOX_PROVIDER;
@@ -1034,7 +1085,7 @@ export async function runWorkerOnce(options: {
       }
 
       const missionPrompt = isAuthorSpec
-        ? buildAuthorSpecMissionPrompt({
+        ? buildSpecAuthoringMissionPrompt({
             workdir,
             generation: run.generation,
             issueSnapshot,
