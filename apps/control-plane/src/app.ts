@@ -23,7 +23,9 @@ import {
 } from '@aidevos-open/contracts';
 import {
   createDbPool,
+  createProductRepository,
   withOrgTransaction,
+  type ProductRepository,
 } from '@aidevos-open/db';
 import {
   createLocalEcdsaSigner,
@@ -126,6 +128,10 @@ import {
 } from './spec-authoring-lifecycle.js';
 import { registerSettingsRoutes, rejectSuspiciousSecrets } from './settings-routes.js';
 import {
+  registerProductRoutes,
+  type ProductAccessResolution,
+} from './product-routes.js';
+import {
   registerCollaborationRoutes,
   type ReviewCommentInput,
 } from './collaboration-routes.js';
@@ -146,6 +152,7 @@ export interface ControlPlaneOptions {
   accountRepository?: AccountRepository;
   specStore?: SpecStore;
   issueIntakeRepository?: IssueIntakeRepository;
+  productRepository?: ProductRepository;
   scheduler?: DagSchedulerEngine;
   attestor?: Attestor;
   objectStore?: ObjectStore;
@@ -832,6 +839,8 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   const specStore = options.specStore ?? (pgPool ? new PgSpecStore(pgPool) : new InMemorySpecStore());
   const issueIntakeRepository =
     options.issueIntakeRepository ?? createIssueIntakeRepository(pgPool);
+  const productRepository =
+    options.productRepository ?? createProductRepository(pgPool);
   const accountRepository =
     options.accountRepository ?? createAccountRepository(pgPool);
   const oidcStateStore = new OidcStateStore();
@@ -1172,6 +1181,27 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     const actor = request.headers['x-actor-subject'];
     return typeof actor === 'string' && actor.length > 0 ? actor : 'dev-operator@local';
   }
+
+  function resolveProductRole(request: FastifyRequest): ProductAccessResolution {
+    const authenticated = requestAuth.get(request);
+    if (!authenticated) {
+      return authMode === 'dev' ? 'owner' : null;
+    }
+    if (authenticated.method === 'dev') return 'owner';
+    if (authenticated.membershipRole === 'reviewer') return 'viewer';
+    if (authenticated.membershipRole) return authenticated.membershipRole;
+    const identity = verifiedIdentities.get(request);
+    if (!identity) return null;
+    if (hasRequiredRole(identity, 'org_admin')) return 'owner';
+    if (hasRequiredRole(identity, 'operator')) return 'maintainer';
+    return identity.roles.length > 0 ? 'viewer' : null;
+  }
+
+  registerProductRoutes(app, {
+    productRepository,
+    resolveOrgId,
+    resolveRole: resolveProductRole,
+  });
 
   const settingsState = registerSettingsRoutes(app, {
     pool: pgPool,
