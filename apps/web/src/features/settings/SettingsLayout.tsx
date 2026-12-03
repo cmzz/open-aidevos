@@ -3,15 +3,15 @@ import { NavLink, Navigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bot,
-  CheckCircle2,
   Copy,
   Database,
   Gauge,
   KeyRound,
-  Languages,
   Monitor,
   Moon,
   Plug,
+  Plus,
+  RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
@@ -29,7 +29,16 @@ import { useAuth } from '../../lib/auth';
 import { cn } from '../../lib/cn';
 import { useI18n } from '../../lib/i18n';
 import { useTheme, type ThemeMode } from '../../lib/theme';
-import type { AccountRole, ForgeKind } from '../../lib/types';
+import type {
+  AccountRole,
+  ForgeKind,
+  OrgSettingsDocument,
+  ProjectConnectionTestResult,
+  RoutingPreset,
+  TrackerConnection,
+  TrackerKind,
+  UpdateProjectInput,
+} from '../../lib/types';
 import {
   resolveSettingsPath,
   SETTINGS_SECTIONS,
@@ -130,7 +139,7 @@ export function SettingsLayout(): React.ReactElement {
     refreshAuth,
     user,
   } = useAuth();
-  const { formatEnum, locale, setLocale, t } = useI18n();
+  const { formatEnum, isZh, locale, setLocale, t } = useI18n();
   const { setTheme, theme } = useTheme();
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
@@ -145,6 +154,16 @@ export function SettingsLayout(): React.ReactElement {
     queryKey: ['org-members'],
     queryFn: () => api.listOrgMembers(),
     enabled: requestedSection === 'members',
+  });
+  const orgSettingsQuery = useQuery({
+    queryKey: ['org-settings'],
+    queryFn: () => api.getOrgSettings(),
+    enabled: requestedSection === 'general' || requestedSection === 'models',
+  });
+  const trackersQuery = useQuery({
+    queryKey: ['tracker-connections'],
+    queryFn: () => api.listTrackers(),
+    enabled: requestedSection === 'integrations',
   });
 
   const [newToken, setNewToken] = useState({
@@ -165,11 +184,43 @@ export function SettingsLayout(): React.ReactElement {
   const [memberActionId, setMemberActionId] = useState('');
   const [signingOut, setSigningOut] = useState(false);
   const [savingRepo, setSavingRepo] = useState(false);
+  const [orgSettings, setOrgSettings] = useState<OrgSettingsDocument>({});
+  const [savingOrgSettings, setSavingOrgSettings] = useState(false);
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
+  const [projectDraft, setProjectDraft] = useState<UpdateProjectInput>({});
+  const [projectActionId, setProjectActionId] = useState('');
+  const [projectTestResults, setProjectTestResults] = useState<
+    Record<string, ProjectConnectionTestResult>
+  >({});
+  const [trackerDraft, setTrackerDraft] = useState({
+    trackerKind: 'jira' as TrackerKind,
+    name: '',
+    baseUrl: '',
+    secretRef: '',
+    enabled: true,
+  });
+  const [editingTrackerId, setEditingTrackerId] = useState<string | null>(null);
+  const [trackerActionId, setTrackerActionId] = useState('');
+  const [savingTracker, setSavingTracker] = useState(false);
+  const [trackerTestResults, setTrackerTestResults] = useState<
+    Record<string, { ok: boolean; latencyMs: number; message: string }>
+  >({});
+  const [routingDraft, setRoutingDraft] = useState({
+    name: '',
+    backend: 'codex',
+    model: '',
+    reviewerBackend: '',
+    reviewerModel: '',
+    wireApi: '',
+    gatewayRoute: '',
+  });
+  const [savingRouting, setSavingRouting] = useState(false);
   const [newProject, setNewProject] = useState({
     forgeKind: 'github' as ForgeKind,
     forgeInstance: 'github.com',
     forgeRepoId: '',
     defaultBranch: 'main',
+    forgeSecretRef: '',
     localRepoPath: '',
   });
 
@@ -177,6 +228,14 @@ export function SettingsLayout(): React.ReactElement {
     setCreatedToken(null);
     return () => setCreatedToken(null);
   }, [requestedSection]);
+
+  useEffect(() => {
+    if (orgSettingsQuery.data) {
+      setOrgSettings(orgSettingsQuery.data);
+      setDefaultBackend(orgSettingsQuery.data.defaultBackend ?? '');
+      setDefaultModel(orgSettingsQuery.data.defaultModel ?? '');
+    }
+  }, [orgSettingsQuery.data, setDefaultBackend, setDefaultModel]);
 
   if (!requestedSection) {
     return <Navigate to={resolveSettingsPath('general')} replace />;
@@ -310,6 +369,7 @@ export function SettingsLayout(): React.ReactElement {
         forgeInstance: newProject.forgeInstance.trim(),
         forgeRepoId: newProject.forgeRepoId.trim(),
         defaultBranch: newProject.defaultBranch.trim() || 'main',
+        forgeSecretRef: newProject.forgeSecretRef.trim() || undefined,
         localRepoPath: newProject.localRepoPath.trim() || undefined,
       });
       await queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -319,6 +379,7 @@ export function SettingsLayout(): React.ReactElement {
         forgeInstance: 'github.com',
         forgeRepoId: '',
         defaultBranch: 'main',
+        forgeSecretRef: '',
         localRepoPath: '',
       });
       pushToast('ok', `${t('settings.addRepository')}: ${created.forgeRepoId}`);
@@ -326,6 +387,207 @@ export function SettingsLayout(): React.ReactElement {
       pushToast('err', error instanceof Error ? error.message : t('settings.saveFailed'));
     } finally {
       setSavingRepo(false);
+    }
+  }
+
+  async function saveOrgSettings(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    setSavingOrgSettings(true);
+    try {
+      const nextSettings = await api.updateOrgSettings({
+        ...orgSettings,
+        defaultLocale: locale,
+        defaultBackend: defaultBackend.trim(),
+        defaultModel: defaultModel.trim(),
+        defaultReviewerModel: orgSettings.defaultReviewerModel?.trim() ?? '',
+      });
+      setOrgSettings(nextSettings);
+      setDefaultBackend(nextSettings.defaultBackend ?? '');
+      setDefaultModel(nextSettings.defaultModel ?? '');
+      pushToast('ok', t('settings.saved'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('settings.saveFailed'));
+    } finally {
+      setSavingOrgSettings(false);
+    }
+  }
+
+  async function saveProject(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!editingProjectId) return;
+    setProjectActionId(editingProjectId);
+    try {
+      await api.updateProject(editingProjectId, {
+        ...projectDraft,
+        forgeSecretRef: projectDraft.forgeSecretRef?.trim() || null,
+        localRepoPath: projectDraft.localRepoPath?.trim() || null,
+      });
+      setEditingProjectId(null);
+      setProjectDraft({});
+      await queryClient.invalidateQueries({ queryKey: ['projects'] });
+      pushToast('ok', t('settings.projectSaved'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('settings.projectSaveFailed'));
+    } finally {
+      setProjectActionId('');
+    }
+  }
+
+  async function testProjectConnection(projectId: string): Promise<void> {
+    setProjectActionId(projectId);
+    try {
+      const result = await api.testProjectConnection(projectId);
+      setProjectTestResults((current) => ({ ...current, [projectId]: result }));
+      pushToast(result.ok ? 'ok' : 'err', result.message);
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('settings.connectionFailed'));
+    } finally {
+      setProjectActionId('');
+    }
+  }
+
+  async function removeProject(projectId: string): Promise<void> {
+    setProjectActionId(projectId);
+    try {
+      await api.deleteProject(projectId);
+      await queryClient.invalidateQueries({ queryKey: ['projects'] });
+      pushToast('ok', t('settings.projectDeleted'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('settings.projectDeleteFailed'));
+    } finally {
+      setProjectActionId('');
+    }
+  }
+
+  async function saveTracker(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    setSavingTracker(true);
+    const input = {
+      trackerKind: trackerDraft.trackerKind,
+      name: trackerDraft.name.trim(),
+      baseUrl: trackerDraft.baseUrl.trim(),
+      secretRef: trackerDraft.secretRef.trim(),
+      enabled: trackerDraft.enabled,
+    };
+    try {
+      if (editingTrackerId) {
+        await api.updateTracker(editingTrackerId, input);
+      } else {
+        await api.createTracker(input);
+      }
+      setEditingTrackerId(null);
+      setTrackerDraft({ trackerKind: 'jira', name: '', baseUrl: '', secretRef: '', enabled: true });
+      await queryClient.invalidateQueries({ queryKey: ['tracker-connections'] });
+      pushToast('ok', t('settings.trackerSaved'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('settings.trackerSaveFailed'));
+    } finally {
+      setSavingTracker(false);
+    }
+  }
+
+  async function testTracker(trackerId: string): Promise<void> {
+    setTrackerActionId(trackerId);
+    try {
+      const result = await api.testTracker(trackerId);
+      setTrackerTestResults((current) => ({ ...current, [trackerId]: result }));
+      pushToast(result.ok ? 'ok' : 'err', result.message);
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('settings.connectionFailed'));
+    } finally {
+      setTrackerActionId('');
+    }
+  }
+
+  async function removeTracker(trackerId: string): Promise<void> {
+    setTrackerActionId(trackerId);
+    try {
+      await api.deleteTracker(trackerId);
+      await queryClient.invalidateQueries({ queryKey: ['tracker-connections'] });
+      pushToast('ok', t('settings.trackerDeleted'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('settings.trackerDeleteFailed'));
+    } finally {
+      setTrackerActionId('');
+    }
+  }
+
+  function editTracker(tracker: TrackerConnection): void {
+    setEditingTrackerId(tracker.id);
+    setTrackerDraft({
+      trackerKind: tracker.trackerKind,
+      name: tracker.name,
+      baseUrl: tracker.baseUrl,
+      secretRef: tracker.secretRef,
+      enabled: tracker.enabled,
+    });
+  }
+
+  async function toggleTracker(tracker: TrackerConnection): Promise<void> {
+    setTrackerActionId(tracker.id);
+    try {
+      await api.updateTracker(tracker.id, { enabled: !tracker.enabled });
+      await queryClient.invalidateQueries({ queryKey: ['tracker-connections'] });
+      pushToast('ok', t('settings.trackerSaved'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('settings.trackerSaveFailed'));
+    } finally {
+      setTrackerActionId('');
+    }
+  }
+
+  async function saveRoutingPreset(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    setSavingRouting(true);
+    try {
+      const preset: RoutingPreset = {
+        id: `preset-${Date.now()}`,
+        name: routingDraft.name.trim(),
+        backend: routingDraft.backend.trim(),
+        model: routingDraft.model.trim(),
+        ...(routingDraft.reviewerBackend.trim()
+          ? { reviewerBackend: routingDraft.reviewerBackend.trim() }
+          : {}),
+        ...(routingDraft.reviewerModel.trim()
+          ? { reviewerModel: routingDraft.reviewerModel.trim() }
+          : {}),
+        ...(routingDraft.wireApi.trim() ? { wireApi: routingDraft.wireApi.trim() } : {}),
+        ...(routingDraft.gatewayRoute.trim()
+          ? { gatewayRoute: routingDraft.gatewayRoute.trim() }
+          : {}),
+      };
+      const nextSettings = await api.updateOrgSettings({
+        ...orgSettings,
+        routingPresets: [...(orgSettings.routingPresets ?? []), preset],
+      });
+      setOrgSettings(nextSettings);
+      setRoutingDraft({
+        name: '',
+        backend: 'codex',
+        model: '',
+        reviewerBackend: '',
+        reviewerModel: '',
+        wireApi: '',
+        gatewayRoute: '',
+      });
+      pushToast('ok', t('settings.routingPresetSaved'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('settings.routingPresetSaveFailed'));
+    } finally {
+      setSavingRouting(false);
+    }
+  }
+
+  async function deleteRoutingPreset(id: string): Promise<void> {
+    try {
+      const nextSettings = await api.updateOrgSettings({
+        ...orgSettings,
+        routingPresets: (orgSettings.routingPresets ?? []).filter((preset) => preset.id !== id),
+      });
+      setOrgSettings(nextSettings);
+      pushToast('ok', t('settings.routingPresetDeleted'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('settings.routingPresetDeleteFailed'));
     }
   }
 
@@ -428,34 +690,54 @@ export function SettingsLayout(): React.ReactElement {
                 title={t('settings.defaultBackend')}
                 description={t('settings.defaultsDescription')}
               >
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <label className="block">
-                    <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                      {t('settings.defaultBackend')}
-                    </span>
-                    <Select
-                      value={defaultBackend}
-                      onChange={(event) => setDefaultBackend(event.target.value)}
-                    >
-                      <option value="">{t('settings.templateDefault')}</option>
-                      <option value="codex">codex</option>
-                      <option value="claude-code">claude-code</option>
-                      <option value="opencode">opencode</option>
-                      <option value="internal-cli">internal-cli</option>
-                      <option value="demo">demo</option>
-                    </Select>
-                  </label>
-                  <label className="block">
-                    <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                      {t('settings.defaultModel')}
-                    </span>
-                    <Input
-                      value={defaultModel}
-                      onChange={(event) => setDefaultModel(event.target.value)}
-                      placeholder={t('settings.modelPlaceholder')}
-                    />
-                  </label>
-                </div>
+                <form onSubmit={(event) => void saveOrgSettings(event)} className="space-y-4">
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <label className="block">
+                      <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                        {t('settings.defaultBackend')}
+                      </span>
+                      <Select
+                        value={defaultBackend}
+                        onChange={(event) => setDefaultBackend(event.target.value)}
+                      >
+                        <option value="">{t('settings.templateDefault')}</option>
+                        <option value="codex">codex</option>
+                        <option value="claude-code">claude-code</option>
+                        <option value="opencode">opencode</option>
+                        <option value="internal-cli">internal-cli</option>
+                        <option value="demo">demo</option>
+                      </Select>
+                    </label>
+                    <label className="block">
+                      <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                        {t('settings.defaultModel')}
+                      </span>
+                      <Input
+                        value={defaultModel}
+                        onChange={(event) => setDefaultModel(event.target.value)}
+                        placeholder={t('settings.modelPlaceholder')}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                        {t('settings.defaultReviewerModel')}
+                      </span>
+                      <Input
+                        value={orgSettings.defaultReviewerModel ?? ''}
+                        onChange={(event) =>
+                          setOrgSettings((current) => ({
+                            ...current,
+                            defaultReviewerModel: event.target.value,
+                          }))
+                        }
+                        placeholder={t('settings.reviewerModelPlaceholder')}
+                      />
+                    </label>
+                  </div>
+                  <Button type="submit" variant="primary" loading={savingOrgSettings}>
+                    {t('settings.saveOrgSettings')}
+                  </Button>
+                </form>
               </SettingsPanel>
             </>
           )}
@@ -568,7 +850,12 @@ export function SettingsLayout(): React.ReactElement {
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[720px] text-left">
                       <thead>
-                        <tr className="border-b border-[var(--border-default)] text-[11px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
+                        <tr
+                          className={cn(
+                            'border-b border-[var(--border-default)] text-[12px] text-[var(--text-muted)]',
+                            !isZh && 'uppercase tracking-[0.04em]',
+                          )}
+                        >
                           <th className="px-3 py-2">{t('settings.tokenName')}</th>
                           <th className="px-3 py-2">{t('settings.tokenRole')}</th>
                           <th className="px-3 py-2">{t('settings.tokenStatus')}</th>
@@ -641,25 +928,181 @@ export function SettingsLayout(): React.ReactElement {
                 action={<Badge variant="info">{t('common.itemCount', { count: projects.length })}</Badge>}
               >
                 <div className="space-y-2">
-                  {projects.map((project) => (
-                    <div
-                      key={project.id}
-                      className="flex items-center justify-between gap-4 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-3.5 py-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                          {project.forgeRepoId}
+                  {projects.map((project) => {
+                    const testResult = projectTestResults[project.id];
+                    return (
+                      <div
+                        key={project.id}
+                        className="rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-3.5 py-3"
+                      >
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="min-w-0">
+                            <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                              {project.forgeRepoId}
+                            </div>
+                            <div className="truncate font-mono-tabular text-[12px] text-[var(--text-muted)]">
+                              {formatEnum('forgeKind', project.forgeKind)} · {project.forgeInstance} ·{' '}
+                              {project.defaultBranch}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                            <Button size="xs" variant="ghost" onClick={() => setActiveProjectId(project.id)}>
+                              {t('common.select')}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              onClick={() => {
+                                setEditingProjectId(project.id);
+                                setProjectDraft({
+                                  forgeInstance: project.forgeInstance,
+                                  forgeRepoId: project.forgeRepoId,
+                                  defaultBranch: project.defaultBranch,
+                                  forgeSecretRef: project.forgeSecretRef ?? '',
+                                  localRepoPath: project.localRepoPath ?? '',
+                                });
+                              }}
+                            >
+                              {t('common.edit')}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              loading={projectActionId === project.id}
+                              onClick={() => void testProjectConnection(project.id)}
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              {t('settings.testConnection')}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              loading={projectActionId === project.id}
+                              onClick={() => void removeProject(project.id)}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              {t('common.delete')}
+                            </Button>
+                          </div>
                         </div>
-                        <div className="truncate font-mono-tabular text-[12px] text-[var(--text-muted)]">
-                          {formatEnum('forgeKind', project.forgeKind)} · {project.forgeInstance} ·{' '}
-                          {project.defaultBranch}
-                        </div>
+
+                        {testResult && (
+                          <div
+                            className={`mt-3 rounded-[var(--radius-sm)] border px-3 py-2 text-[12px] ${
+                              testResult.ok
+                                ? 'border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[var(--status-success-fg)]'
+                                : 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger-fg)]'
+                            }`}
+                          >
+                            <div className="font-medium">
+                              {testResult.ok ? t('settings.connectionVerified') : t('settings.connectionFailed')}
+                            </div>
+                            <div className="mt-1 font-mono-tabular">
+                              {t('settings.connectionLatency')}: {testResult.latencyMs}ms ·{' '}
+                              {t('common.headSha')}: {testResult.headSha || t('common.notAvailable')}
+                            </div>
+                            <div className="mt-0.5">{testResult.message}</div>
+                          </div>
+                        )}
+
+                        {editingProjectId === project.id && (
+                          <form
+                            onSubmit={(event) => void saveProject(event)}
+                            className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] pt-3 md:grid-cols-2"
+                          >
+                            <label className="block">
+                              <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+                                {t('settings.forgeInstance')}
+                              </span>
+                              <Input
+                                value={projectDraft.forgeInstance ?? ''}
+                                onChange={(event) =>
+                                  setProjectDraft((current) => ({
+                                    ...current,
+                                    forgeInstance: event.target.value,
+                                  }))
+                                }
+                                required
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+                                {t('settings.repositoryId')}
+                              </span>
+                              <Input
+                                value={projectDraft.forgeRepoId ?? ''}
+                                onChange={(event) =>
+                                  setProjectDraft((current) => ({
+                                    ...current,
+                                    forgeRepoId: event.target.value,
+                                  }))
+                                }
+                                required
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+                                {t('settings.defaultBranch')}
+                              </span>
+                              <Input
+                                value={projectDraft.defaultBranch ?? ''}
+                                onChange={(event) =>
+                                  setProjectDraft((current) => ({
+                                    ...current,
+                                    defaultBranch: event.target.value,
+                                  }))
+                                }
+                                required
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+                                {t('settings.forgeSecretRef')}
+                              </span>
+                              <Input
+                                value={projectDraft.forgeSecretRef ?? ''}
+                                onChange={(event) =>
+                                  setProjectDraft((current) => ({
+                                    ...current,
+                                    forgeSecretRef: event.target.value,
+                                  }))
+                                }
+                                placeholder="env://FORGE_TOKEN"
+                              />
+                            </label>
+                            <label className="block md:col-span-2">
+                              <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+                                {t('settings.localRepositoryPath')}
+                              </span>
+                              <Input
+                                value={projectDraft.localRepoPath ?? ''}
+                                onChange={(event) =>
+                                  setProjectDraft((current) => ({
+                                    ...current,
+                                    localRepoPath: event.target.value,
+                                  }))
+                                }
+                                placeholder="/workspace/repo"
+                              />
+                            </label>
+                            <div className="flex gap-2 md:col-span-2">
+                              <Button
+                                type="submit"
+                                size="sm"
+                                variant="primary"
+                                loading={projectActionId === project.id}
+                              >
+                                {t('settings.saveProject')}
+                              </Button>
+                              <Button size="sm" variant="secondary" onClick={() => setEditingProjectId(null)}>
+                                {t('common.cancel')}
+                              </Button>
+                            </div>
+                          </form>
+                        )}
                       </div>
-                      <Button size="sm" variant="ghost" onClick={() => setActiveProjectId(project.id)}>
-                        {t('common.select')}
-                      </Button>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {projects.length === 0 && (
                     <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-default)] px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">
                       {t('nav.noRepositories')}
@@ -734,6 +1177,21 @@ export function SettingsLayout(): React.ReactElement {
                   </div>
                   <label className="block">
                     <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                      {t('settings.forgeSecretRef')}
+                    </span>
+                    <Input
+                      value={newProject.forgeSecretRef}
+                      onChange={(event) =>
+                        setNewProject({ ...newProject, forgeSecretRef: event.target.value })
+                      }
+                      placeholder="env://FORGE_TOKEN"
+                    />
+                    <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
+                      {t('settings.secretRefHelp')}
+                    </span>
+                  </label>
+                  <label className="block">
+                    <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
                       {t('settings.localRepositoryPath')}
                     </span>
                     <Input
@@ -756,40 +1214,377 @@ export function SettingsLayout(): React.ReactElement {
             <SettingsPanel
               title={t('settings.issueSources')}
               description={t('settings.issueSourceDescription')}
-              action={<Badge variant="neutral">{t('common.pending')}</Badge>}
+              action={
+                <Badge variant="info">
+                  {t('common.itemCount', { count: trackersQuery.data?.length ?? 0 })}
+                </Badge>
+              }
             >
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                {[
-                  { label: t('settings.integrationKind'), value: t('common.default') },
-                  { label: t('settings.integrationName'), value: t('common.none') },
-                  { label: t('settings.lastSync'), value: t('common.notAvailable') },
-                ].map((item) => (
-                  <div
-                    key={item.label}
-                    className="rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] p-3.5"
-                  >
-                    <div className="text-[12px] text-[var(--text-muted)]">{item.label}</div>
-                    <div className="mt-1 text-[13px] text-[var(--text-primary)]">{item.value}</div>
+              <form onSubmit={(event) => void saveTracker(event)} className="space-y-4">
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <label className="block">
+                    <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                      {t('settings.integrationKind')}
+                    </span>
+                    <Select
+                      value={trackerDraft.trackerKind}
+                      onChange={(event) =>
+                        setTrackerDraft((current) => ({
+                          ...current,
+                          trackerKind: event.target.value as TrackerKind,
+                        }))
+                      }
+                    >
+                      <option value="jira">Jira</option>
+                      <option value="linear">Linear</option>
+                      <option value="github">GitHub</option>
+                      <option value="gitlab">GitLab</option>
+                      <option value="gitea">Gitea</option>
+                    </Select>
+                  </label>
+                  <label className="block">
+                    <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                      {t('settings.integrationName')}
+                    </span>
+                    <Input
+                      value={trackerDraft.name}
+                      onChange={(event) =>
+                        setTrackerDraft((current) => ({ ...current, name: event.target.value }))
+                      }
+                      required
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                      {t('settings.baseUrl')}
+                    </span>
+                    <Input
+                      type="url"
+                      value={trackerDraft.baseUrl}
+                      onChange={(event) =>
+                        setTrackerDraft((current) => ({ ...current, baseUrl: event.target.value }))
+                      }
+                      placeholder="https://issues.example.test"
+                      required
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                      {t('settings.secretRef')}
+                    </span>
+                    <Input
+                      value={trackerDraft.secretRef}
+                      onChange={(event) =>
+                        setTrackerDraft((current) => ({ ...current, secretRef: event.target.value }))
+                      }
+                      placeholder="env://JIRA_TOKEN"
+                      pattern="^(env|vault|kms)://[^\\s]+$"
+                      required
+                    />
+                    <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
+                      {t('settings.secretRefHelp')}
+                    </span>
+                  </label>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={trackerDraft.enabled}
+                      onChange={(event) =>
+                        setTrackerDraft((current) => ({ ...current, enabled: event.target.checked }))
+                      }
+                    />
+                    {t('settings.trackerEnabled')}
+                  </label>
+                  <div className="flex gap-2">
+                    {editingTrackerId && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => {
+                          setEditingTrackerId(null);
+                          setTrackerDraft({
+                            trackerKind: 'jira',
+                            name: '',
+                            baseUrl: '',
+                            secretRef: '',
+                            enabled: true,
+                          });
+                        }}
+                      >
+                        {t('common.cancel')}
+                      </Button>
+                    )}
+                    <Button type="submit" variant="primary" loading={savingTracker}>
+                      <Plus className="h-3.5 w-3.5" />
+                      {editingTrackerId ? t('settings.saveTracker') : t('settings.addTracker')}
+                    </Button>
                   </div>
-                ))}
+                </div>
+              </form>
+
+              <div className="mt-5 space-y-2">
+                {trackersQuery.data?.map((tracker) => {
+                  const testResult = trackerTestResults[tracker.id];
+                  return (
+                    <div
+                      key={tracker.id}
+                      className="rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] p-3.5"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                              {tracker.name}
+                            </span>
+                            <Badge variant={tracker.enabled ? 'success' : 'neutral'}>
+                              {tracker.enabled ? t('common.enabled') : t('common.disabled')}
+                            </Badge>
+                          </div>
+                          <div className="mt-1 truncate text-[12px] text-[var(--text-secondary)]">
+                            {tracker.trackerKind} · {tracker.baseUrl}
+                          </div>
+                          <code className="mt-1 block truncate text-[11px] text-[var(--text-muted)]">
+                            {tracker.secretRef}
+                          </code>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                          <Button size="xs" variant="secondary" onClick={() => editTracker(tracker)}>
+                            {t('common.edit')}
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            loading={trackerActionId === tracker.id}
+                            onClick={() => void testTracker(tracker.id)}
+                          >
+                            {t('settings.testConnection')}
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            loading={trackerActionId === tracker.id}
+                            onClick={() => void toggleTracker(tracker)}
+                          >
+                            {tracker.enabled ? t('settings.disable') : t('settings.enable')}
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="danger"
+                            loading={trackerActionId === tracker.id}
+                            onClick={() => void removeTracker(tracker.id)}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            {t('common.delete')}
+                          </Button>
+                        </div>
+                      </div>
+                      {testResult && (
+                        <div
+                          className={`mt-2 text-[12px] ${
+                            testResult.ok
+                              ? 'text-[var(--status-success-fg)]'
+                              : 'text-[var(--status-danger-fg)]'
+                          }`}
+                        >
+                          {testResult.ok
+                            ? t('settings.connectionVerified')
+                            : t('settings.connectionFailed')}
+                          · {testResult.latencyMs}ms · {testResult.message}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {!trackersQuery.data?.length && (
+                  <div
+                    className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-default)] px-4 py-6 text-center text-[13px] text-[var(--text-muted)]"
+                  >
+                    {t('settings.noTrackers')}
+                  </div>
+                )}
               </div>
             </SettingsPanel>
           )}
 
           {activeSection === 'models' && (
-            <SettingsPanel
-              title={t('settings.modelRouting')}
-              description={t('settings.modelRoutingDescription')}
-              action={<Badge variant="attested">{t('settings.credentialBoundary')}</Badge>}
-            >
-              <div className="space-y-1">
-                <DetailRow label={t('settings.coderBackend')} value={defaultBackend || t('settings.templateDefault')} />
-                <DetailRow label={t('settings.modelRoute')} value={defaultModel || t('common.default')} />
-                <DetailRow label={t('settings.reviewerRoute')} value={t('common.default')} />
-                <DetailRow label={t('settings.llmGateway')} value={t('common.notAvailable')} />
-                <DetailRow label={t('settings.airGappedMode')} value={t('common.disabled')} />
-              </div>
-            </SettingsPanel>
+            <>
+              <SettingsPanel
+                title={t('settings.routingPresets')}
+                description={t('settings.modelRoutingDescription')}
+                action={<Badge variant="attested">{t('settings.credentialBoundary')}</Badge>}
+              >
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[900px] text-left">
+                    <thead>
+                      <tr
+                        className={cn(
+                          'border-b border-[var(--border-default)] text-[12px] text-[var(--text-muted)]',
+                          !isZh && 'uppercase tracking-[0.04em]',
+                        )}
+                      >
+                        <th className="px-3 py-2">{t('common.name')}</th>
+                        <th className="px-3 py-2">{t('settings.coderBackend')}</th>
+                        <th className="px-3 py-2">{t('settings.modelRoute')}</th>
+                        <th className="px-3 py-2">{t('settings.reviewerBackend')}</th>
+                        <th className="px-3 py-2">{t('settings.reviewerRoute')}</th>
+                        <th className="px-3 py-2">{t('settings.wireApi')}</th>
+                        <th className="px-3 py-2">{t('settings.gatewayRoute')}</th>
+                        <th className="px-3 py-2 text-right">{t('common.actions')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(orgSettings.routingPresets ?? []).map((preset) => (
+                        <tr
+                          key={preset.id}
+                          className="border-b border-[var(--border-subtle)] last:border-b-0"
+                        >
+                          <td className="px-3 py-3 text-[13px] font-medium text-[var(--text-primary)]">
+                            {preset.name}
+                          </td>
+                          <td className="px-3 py-3 font-mono-tabular text-[12px]">{preset.backend}</td>
+                          <td className="px-3 py-3 font-mono-tabular text-[12px]">{preset.model}</td>
+                          <td className="px-3 py-3 font-mono-tabular text-[12px]">
+                            {preset.reviewerBackend || '—'}
+                          </td>
+                          <td className="px-3 py-3 font-mono-tabular text-[12px]">
+                            {preset.reviewerModel || '—'}
+                          </td>
+                          <td className="px-3 py-3 font-mono-tabular text-[12px]">
+                            {preset.wireApi || '—'}
+                          </td>
+                          <td className="px-3 py-3 font-mono-tabular text-[12px]">
+                            {preset.gatewayRoute || '—'}
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              onClick={() => void deleteRoutingPreset(preset.id)}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              {t('common.delete')}
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {(orgSettings.routingPresets ?? []).length === 0 && (
+                  <div className="py-6 text-center text-[13px] text-[var(--text-muted)]">
+                    {t('settings.noRoutingPresets')}
+                  </div>
+                )}
+              </SettingsPanel>
+
+              <SettingsPanel
+                title={t('settings.addRoutingPreset')}
+                description={t('settings.zeroSecretRouting')}
+              >
+                <form onSubmit={(event) => void saveRoutingPreset(event)} className="space-y-4">
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <label className="block">
+                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                        {t('common.name')}
+                      </span>
+                      <Input
+                        value={routingDraft.name}
+                        onChange={(event) =>
+                          setRoutingDraft((current) => ({ ...current, name: event.target.value }))
+                        }
+                        required
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                        {t('settings.coderBackend')}
+                      </span>
+                      <Input
+                        value={routingDraft.backend}
+                        onChange={(event) =>
+                          setRoutingDraft((current) => ({ ...current, backend: event.target.value }))
+                        }
+                        required
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                        {t('settings.modelRoute')}
+                      </span>
+                      <Input
+                        value={routingDraft.model}
+                        onChange={(event) =>
+                          setRoutingDraft((current) => ({ ...current, model: event.target.value }))
+                        }
+                        placeholder={t('settings.modelPlaceholder')}
+                        required
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                        {t('settings.reviewerBackend')}
+                      </span>
+                      <Input
+                        value={routingDraft.reviewerBackend}
+                        onChange={(event) =>
+                          setRoutingDraft((current) => ({
+                            ...current,
+                            reviewerBackend: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                        {t('settings.reviewerRoute')}
+                      </span>
+                      <Input
+                        value={routingDraft.reviewerModel}
+                        onChange={(event) =>
+                          setRoutingDraft((current) => ({
+                            ...current,
+                            reviewerModel: event.target.value,
+                          }))
+                        }
+                        placeholder={t('settings.reviewerModelPlaceholder')}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                        {t('settings.wireApi')}
+                      </span>
+                      <Input
+                        value={routingDraft.wireApi}
+                        onChange={(event) =>
+                          setRoutingDraft((current) => ({ ...current, wireApi: event.target.value }))
+                        }
+                        placeholder="openai"
+                      />
+                    </label>
+                    <label className="block md:col-span-2">
+                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                        {t('settings.gatewayRoute')}
+                      </span>
+                      <Input
+                        value={routingDraft.gatewayRoute}
+                        onChange={(event) =>
+                          setRoutingDraft((current) => ({
+                            ...current,
+                            gatewayRoute: event.target.value,
+                          }))
+                        }
+                        placeholder="corporate-anthropic"
+                      />
+                    </label>
+                  </div>
+                  <Button type="submit" variant="primary" loading={savingRouting}>
+                    <Plus className="h-3.5 w-3.5" />
+                    {t('settings.createRoutingPreset')}
+                  </Button>
+                </form>
+              </SettingsPanel>
+            </>
           )}
 
           {activeSection === 'templates' && <TemplatesPage embedded />}
@@ -889,7 +1684,12 @@ export function SettingsLayout(): React.ReactElement {
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[720px] text-left">
                       <thead>
-                        <tr className="border-b border-[var(--border-default)] text-[11px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
+                        <tr
+                          className={cn(
+                            'border-b border-[var(--border-default)] text-[12px] text-[var(--text-muted)]',
+                            !isZh && 'uppercase tracking-[0.04em]',
+                          )}
+                        >
                           <th className="px-3 py-2">{t('settings.memberUser')}</th>
                           <th className="px-3 py-2">{t('settings.memberEmail')}</th>
                           <th className="px-3 py-2">{t('settings.memberRole')}</th>

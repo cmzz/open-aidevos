@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Gauge, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
@@ -6,6 +6,7 @@ import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { useToast } from '../../components/ui/Toast';
 import { useI18n } from '../../lib/i18n';
+import type { UpdateCapacityPolicyInput } from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
 
 export function CapacityPage({ embedded = false }: { embedded?: boolean }): React.ReactElement {
@@ -14,6 +15,15 @@ export function CapacityPage({ embedded = false }: { embedded?: boolean }): Reac
   const { pushToast } = useToast();
   const { isZh, t } = useI18n();
   const [reapingLeases, setReapingLeases] = useState(false);
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [releasingLockKey, setReleasingLockKey] = useState('');
+  const [policyDraft, setPolicyDraft] = useState<UpdateCapacityPolicyInput>({
+    maxConcurrentRuns: 10,
+    maxConcurrentTasks: 20,
+    maxReworkLoops: 2,
+    sandboxTimeoutSec: 900,
+    dailyTokenBudget: 10_000_000,
+  });
 
   const capacityQuery = useQuery({
     queryKey: ['capacity'],
@@ -27,6 +37,18 @@ export function CapacityPage({ embedded = false }: { embedded?: boolean }): Reac
   const locks = snapshot?.activeLocks ?? [];
   const policies = snapshot?.quotaPolicies ?? [];
 
+  useEffect(() => {
+    const policy = snapshot?.quotaPolicies?.[0];
+    if (!policy) return;
+    setPolicyDraft({
+      maxConcurrentRuns: policy.maxConcurrentRuns ?? 10,
+      maxConcurrentTasks: policy.maxConcurrentTasks ?? 20,
+      maxReworkLoops: policy.maxReworkLoops ?? 2,
+      sandboxTimeoutSec: policy.sandboxTimeoutSec ?? 900,
+      dailyTokenBudget: policy.dailyTokenBudget ?? 10_000_000,
+    });
+  }, [snapshot?.quotaPolicies]);
+
   async function reapExpiredLeases(): Promise<void> {
     setReapingLeases(true);
     try {
@@ -38,6 +60,33 @@ export function CapacityPage({ embedded = false }: { embedded?: boolean }): Reac
       pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
     } finally {
       setReapingLeases(false);
+    }
+  }
+
+  async function saveCapacityPolicy(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    setSavingPolicy(true);
+    try {
+      await api.updateCapacityPolicy(policyDraft);
+      await queryClient.invalidateQueries({ queryKey: ['capacity'] });
+      pushToast('ok', t('settings.capacityPolicySaved'));
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : t('settings.capacityPolicySaveFailed'));
+    } finally {
+      setSavingPolicy(false);
+    }
+  }
+
+  async function releaseLock(lockKey: string): Promise<void> {
+    setReleasingLockKey(lockKey);
+    try {
+      await api.releaseResourceLock(lockKey);
+      await queryClient.invalidateQueries({ queryKey: ['capacity'] });
+      pushToast('ok', t('settings.lockReleased'));
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : t('settings.lockReleaseFailed'));
+    } finally {
+      setReleasingLockKey('');
     }
   }
 
@@ -97,6 +146,42 @@ export function CapacityPage({ embedded = false }: { embedded?: boolean }): Reac
           </Badge>
         </div>
 
+        <form
+          onSubmit={(event) => void saveCapacityPolicy(event)}
+          className="rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] p-3.5"
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
+            {([
+              ['maxConcurrentRuns', t('settings.maxConcurrentRuns')],
+              ['maxConcurrentTasks', t('settings.maxConcurrentTasks')],
+              ['maxReworkLoops', t('settings.maxReworkLoops')],
+              ['sandboxTimeoutSec', t('settings.sandboxTimeout')],
+              ['dailyTokenBudget', t('settings.dailyTokenBudget')],
+            ] as Array<[keyof UpdateCapacityPolicyInput, string]>).map(([field, label]) => (
+              <label key={field} className="block">
+                <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">{label}</span>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  className="h-8 w-full rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-canvas)] px-2.5 font-mono-tabular text-[13px] text-[var(--text-primary)] focus:border-[var(--border-focus)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary-muted)]"
+                  value={policyDraft[field]}
+                  onChange={(event) =>
+                    setPolicyDraft((current) => ({
+                      ...current,
+                      [field]: Math.max(1, Number(event.target.value) || 1),
+                    }))
+                  }
+                  required
+                />
+              </label>
+            ))}
+          </div>
+          <Button type="submit" variant="primary" size="sm" className="mt-3" loading={savingPolicy}>
+            {t('settings.saveCapacityPolicy')}
+          </Button>
+        </form>
+
         {policies.length === 0 ? (
           <p className="text-[12.5px] text-[var(--text-muted)]">
             {t('settings.capacityDescription')}
@@ -128,6 +213,9 @@ export function CapacityPage({ embedded = false }: { embedded?: boolean }): Reac
                       ? '—'
                       : t('settings.secondsSuffix', { value: pol.sandboxTimeoutSec })}
                   </div>
+                  <div>
+                    {t('settings.dailyTokenBudget')}: {pol.dailyTokenBudget ?? '—'}
+                  </div>
                 </div>
               </div>
             ))}
@@ -158,6 +246,7 @@ export function CapacityPage({ embedded = false }: { embedded?: boolean }): Reac
                   <th className="py-2.5 px-3">{t('settings.ownerRun')}</th>
                   <th className="py-2.5 px-3">{t('runs.leaseEpoch')}</th>
                   <th className="py-2.5 px-4 text-right">{t('runs.leaseUntil')}</th>
+                  <th className="py-2.5 px-4 text-right">{t('common.actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)] font-mono-tabular text-[12px]">
@@ -168,6 +257,17 @@ export function CapacityPage({ embedded = false }: { embedded?: boolean }): Reac
                     <td className="py-2.5 px-3 text-[var(--text-secondary)]">e{lk.leaseEpoch ?? 0}</td>
                     <td className="py-2.5 px-4 text-right text-[var(--text-muted)]">
                       {lk.leaseUntil ? new Date(lk.leaseUntil).toLocaleTimeString() : '—'}
+                    </td>
+                    <td className="py-2.5 px-4 text-right">
+                      <Button
+                        size="xs"
+                        variant="danger"
+                        loading={releasingLockKey === lk.lockKey}
+                        onClick={() => void releaseLock(lk.lockKey)}
+                      >
+                        <Lock className="h-3 w-3" />
+                        {t('settings.releaseLock')}
+                      </Button>
                     </td>
                   </tr>
                 ))}

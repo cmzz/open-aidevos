@@ -11,6 +11,7 @@ import { createApiClient } from './api';
 import type {
   AccountRole,
   AuthInfo,
+  AuthMeResponse,
   AuthSessionResponse,
   AuthStatusInfo,
   HealthInfo,
@@ -29,6 +30,19 @@ export function resolveAuthGateMode(
   if (resolvedMode === 'oidc') return 'oidc_login';
   if (resolvedMode === 'local' && authStatus?.setupRequired) return 'setup';
   return 'local_login';
+}
+
+export function isVerifiedMeAuthenticated(
+  authMode: AuthMeResponse['authMode'] | string,
+  meResponse: AuthMeResponse | null | undefined,
+): boolean {
+  const subject = meResponse?.identity?.subject?.trim();
+  const hasVerifiedIdentity = Boolean(
+    subject &&
+    subject.toLowerCase() !== 'unauthenticated',
+  );
+  return hasVerifiedIdentity &&
+    (authMode === 'dev' || authMode === 'local' || authMode === 'oidc');
 }
 
 interface AuthContextValue {
@@ -107,9 +121,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
       const authMode = statusResponse?.authMode ?? meResponse?.authMode ?? detectedMode;
       const identity = meResponse?.identity ?? null;
       const subject = identity?.subject ?? 'unauthenticated';
-      const hasIdentity = Boolean(identity && subject && subject !== 'unauthenticated');
-      const isAuthenticated =
-        hasIdentity && (authMode === 'dev' || statusResponse?.authenticated === true);
+      const isAuthenticated = isVerifiedMeAuthenticated(authMode, meResponse);
 
       setAuth({
         authMode,
