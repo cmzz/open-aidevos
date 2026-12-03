@@ -1,5 +1,44 @@
 export type ForgeKind = 'github' | 'ghe' | 'gitlab' | 'gitea';
 
+export type CoderBackendName =
+  | 'codex'
+  | 'claude-code'
+  | 'opencode'
+  | 'internal-cli'
+  | 'acp'
+  | 'demo';
+
+export interface BackendCapability {
+  id: CoderBackendName;
+  label: string;
+  supportsWireApi: boolean;
+  recommendedModels: string[];
+}
+
+export interface GatewayRouteOption {
+  id: string;
+  protocol: string;
+}
+
+export interface RuntimeCapabilities {
+  backends: BackendCapability[];
+  wireApis: Array<'responses' | 'chat'>;
+  defaults: {
+    backend: CoderBackendName;
+    model: string;
+  };
+  gateway: {
+    configured: boolean;
+    reachable: boolean;
+    mode: string;
+    providers: {
+      openai: boolean;
+      anthropic: boolean;
+    };
+    routes: GatewayRouteOption[];
+  };
+}
+
 export interface Project {
   id: string;
   forgeKind: ForgeKind;

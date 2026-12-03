@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiClient } from './lib/api';
 import { isVerifiedMeAuthenticated } from './lib/auth';
+import { enUS } from './lib/locales/en-US';
+import { zhCN } from './lib/locales/zh-CN';
+import {
+  deriveGatewayRouteSelection,
+  resolveRecommendedModels,
+} from './features/settings/SettingsLayout';
 import type {
   AuthMeResponse,
   CapacityPolicy,
@@ -8,6 +14,7 @@ import type {
   Project,
   ProjectConnectionTestResult,
   ProjectRefsSnapshot,
+  RuntimeCapabilities,
   TrackerConnection,
   WorkflowTemplate,
 } from './lib/types';
@@ -155,6 +162,88 @@ describe('organization and project settings API requests', () => {
     for (const call of fetchMock.mock.calls) {
       expect(call[1]?.credentials).toBe('same-origin');
     }
+  });
+});
+
+describe('runtime capabilities and routing preset discovery', () => {
+  it('unwraps runtime capabilities from the settings API', async () => {
+    const capabilities: RuntimeCapabilities = {
+      backends: [
+        {
+          id: 'codex',
+          label: 'Codex',
+          supportsWireApi: true,
+          recommendedModels: ['model-primary'],
+        },
+        {
+          id: 'opencode',
+          label: 'OpenCode',
+          supportsWireApi: false,
+          recommendedModels: ['model-shared', 'model-alternative'],
+        },
+      ],
+      wireApis: ['responses', 'chat'],
+      defaults: { backend: 'opencode', model: 'model-shared' },
+      gateway: {
+        configured: true,
+        reachable: true,
+        mode: 'live-proxy',
+        providers: { openai: true, anthropic: false },
+        routes: [
+          { id: 'primary', protocol: 'openai' },
+          { id: 'review', protocol: 'anthropic' },
+        ],
+      },
+    };
+    const fetchMock = vi.fn(async () => jsonResponse({ capabilities }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApiClient((extra) => ({ ...extra }));
+
+    await expect(api.getRuntimeCapabilities()).resolves.toEqual(capabilities);
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/settings/runtime-capabilities',
+      expect.objectContaining({
+        method: 'GET',
+        credentials: 'same-origin',
+      }),
+    );
+  });
+
+  it('resolves backend model suggestions and gateway route selection modes', () => {
+    const capabilities: RuntimeCapabilities = {
+      backends: [
+        {
+          id: 'opencode',
+          label: 'OpenCode',
+          supportsWireApi: false,
+          recommendedModels: ['model-shared', 'model-alternative'],
+        },
+      ],
+      wireApis: ['responses', 'chat'],
+      defaults: { backend: 'opencode', model: 'model-shared' },
+      gateway: {
+        configured: true,
+        reachable: true,
+        mode: 'live-proxy',
+        providers: { openai: true, anthropic: false },
+        routes: [{ id: 'primary', protocol: 'openai' }],
+      },
+    };
+
+    expect(resolveRecommendedModels(capabilities, 'opencode')).toEqual([
+      'model-shared',
+      'model-alternative',
+    ]);
+    expect(resolveRecommendedModels(undefined, 'codex')).toContain('auto/gpt-6.1-sol');
+    expect(deriveGatewayRouteSelection(capabilities.gateway.routes, '')).toBe('default');
+    expect(deriveGatewayRouteSelection(capabilities.gateway.routes, 'primary')).toBe('route');
+    expect(deriveGatewayRouteSelection(capabilities.gateway.routes, 'custom-route')).toBe('custom');
+  });
+
+  it('uses protocol-oriented Wire API localization with strict key parity', () => {
+    expect(enUS['settings.wireApi']).toBe('Wire API');
+    expect(zhCN['settings.wireApi']).toBe('接口协议 (Wire API)');
+    expect(Object.keys(zhCN).sort()).toEqual(Object.keys(enUS).sort());
   });
 });
 

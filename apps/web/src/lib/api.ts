@@ -26,6 +26,7 @@ import type {
   ReviewComment,
   ReviewCommentInput,
   ReviseSpecInput,
+  RuntimeCapabilities,
   RunSummary,
   SetupLocalAdminInput,
   SpecRevision,
@@ -289,6 +290,15 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
         onUnauthorized,
       );
       return 'settings' in data ? data.settings : data;
+    },
+    getRuntimeCapabilities: async (): Promise<RuntimeCapabilities> => {
+      const data = await requestJson<{ capabilities: RuntimeCapabilities }>(
+        '/api/v1/settings/runtime-capabilities',
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+      return data.capabilities;
     },
     updateProject: async (projectId: string, input: UpdateProjectInput): Promise<Project> => {
       return requestJson<Project>(

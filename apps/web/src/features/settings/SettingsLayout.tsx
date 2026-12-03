@@ -23,9 +23,13 @@ import { useI18n } from '../../lib/i18n';
 import { useTheme, type ThemeMode } from '../../lib/theme';
 import type {
   AccountRole,
+  BackendCapability,
+  CoderBackendName,
   ForgeKind,
+  GatewayRouteOption,
   OrgSettingsDocument,
   ProjectConnectionTestResult,
+  RuntimeCapabilities,
   RoutingPreset,
   TrackerConnection,
   TrackerKind,
@@ -53,6 +57,94 @@ const themeOptions: Array<{
 ];
 
 const accountRoles: AccountRole[] = ['viewer', 'reviewer', 'maintainer', 'owner'];
+
+const STATIC_BACKEND_CAPABILITIES: BackendCapability[] = [
+  {
+    id: 'codex',
+    label: 'Codex',
+    supportsWireApi: true,
+    recommendedModels: ['auto/gpt-6.1-sol', 'auto/gpt-5.6-sol', 'gpt-5-codex'],
+  },
+  {
+    id: 'claude-code',
+    label: 'Claude Code',
+    supportsWireApi: false,
+    recommendedModels: ['claude-sonnet-4-5', 'claude-opus-4-5', 'claude-haiku-4-5'],
+  },
+  {
+    id: 'opencode',
+    label: 'OpenCode',
+    supportsWireApi: false,
+    recommendedModels: ['1zheai/mimo-v2.6-pro', '1zheai/mimo-v2.6-flash', 'zhipu/glm-4.5'],
+  },
+  {
+    id: 'internal-cli',
+    label: 'Internal CLI',
+    supportsWireApi: false,
+    recommendedModels: ['auto/gpt-5.6-sol', 'claude-sonnet-4-5', '1zheai/mimo-v2.6-pro'],
+  },
+  {
+    id: 'acp',
+    label: 'ACP',
+    supportsWireApi: false,
+    recommendedModels: ['auto/gpt-6.1-sol', 'claude-sonnet-4-5'],
+  },
+  {
+    id: 'demo',
+    label: 'Demo',
+    supportsWireApi: false,
+    recommendedModels: ['demo-deterministic-v1'],
+  },
+];
+
+const STATIC_RUNTIME_CAPABILITIES: RuntimeCapabilities = {
+  backends: STATIC_BACKEND_CAPABILITIES,
+  wireApis: ['responses', 'chat'],
+  defaults: {
+    backend: 'codex',
+    model: 'auto/gpt-6.1-sol',
+  },
+  gateway: {
+    configured: false,
+    reachable: false,
+    mode: 'unknown',
+    providers: { openai: false, anthropic: false },
+    routes: [],
+  },
+};
+
+export type GatewayRouteSelection = 'default' | 'route' | 'custom';
+
+const DEFAULT_GATEWAY_ROUTE_VALUE = '__default_gateway_route__';
+const CUSTOM_GATEWAY_ROUTE_VALUE = '__custom_gateway_route__';
+
+export function resolveRecommendedModels(
+  capabilities: RuntimeCapabilities | undefined,
+  backend: CoderBackendName,
+): string[] {
+  const resolvedCapabilities = capabilities ?? STATIC_RUNTIME_CAPABILITIES;
+  const backendCapability = resolvedCapabilities.backends.find((candidate) => candidate.id === backend);
+  const defaultModel =
+    resolvedCapabilities.defaults.backend === backend
+      ? resolvedCapabilities.defaults.model
+      : undefined;
+  return [
+    ...new Set(
+      [defaultModel, ...(backendCapability?.recommendedModels ?? [])].filter(
+        (model): model is string => Boolean(model),
+      ),
+    ),
+  ];
+}
+
+export function deriveGatewayRouteSelection(
+  routes: GatewayRouteOption[],
+  gatewayRoute: string,
+): GatewayRouteSelection {
+  const normalizedRoute = gatewayRoute.trim();
+  if (!normalizedRoute) return 'default';
+  return routes.some((route) => route.id === normalizedRoute) ? 'route' : 'custom';
+}
 
 function isSettingsSection(value: string | undefined): value is SettingsSection {
   return SETTINGS_SECTIONS.includes(value as SettingsSection);
@@ -100,6 +192,78 @@ function DetailRow({
   );
 }
 
+function ModelField({
+  hint,
+  id,
+  label,
+  onChange,
+  placeholder,
+  quickPicksLabel,
+  required,
+  showQuickPicks = false,
+  suggestions,
+  value,
+}: {
+  hint?: string;
+  id: string;
+  label: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  quickPicksLabel?: string;
+  required?: boolean;
+  showQuickPicks?: boolean;
+  suggestions: string[];
+  value: string;
+}): React.ReactElement {
+  return (
+    <div className="block">
+      <label
+        className="mb-1.5 block text-[12px] text-[var(--text-secondary)]"
+        htmlFor={id}
+      >
+        {label}
+      </label>
+      <Input
+        id={id}
+        list={`${id}-options`}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        required={required}
+        value={value}
+      />
+      <datalist id={`${id}-options`}>
+        {suggestions.map((model) => (
+          <option key={model} value={model} />
+        ))}
+      </datalist>
+      {showQuickPicks && suggestions.length > 0 && (
+        <div className="mt-2">
+          {quickPicksLabel && (
+            <div className="text-[11px] text-[var(--text-muted)]">{quickPicksLabel}</div>
+          )}
+          <div className="mt-1 flex flex-wrap gap-1">
+            {suggestions.map((model) => (
+              <Button
+                className="max-w-full font-mono-tabular"
+                key={model}
+                onClick={() => onChange(model)}
+                size="xs"
+                type="button"
+                variant="secondary"
+              >
+                {model}
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+      {hint && (
+        <span className="mt-1 block text-[11px] text-[var(--text-muted)]">{hint}</span>
+      )}
+    </div>
+  );
+}
+
 export function SettingsLayout(): React.ReactElement {
   const { section } = useParams();
   const {
@@ -138,6 +302,11 @@ export function SettingsLayout(): React.ReactElement {
   const orgSettingsQuery = useQuery({
     queryKey: ['org-settings'],
     queryFn: () => api.getOrgSettings(),
+    enabled: requestedSection === 'general' || requestedSection === 'models',
+  });
+  const runtimeCapabilitiesQuery = useQuery({
+    queryKey: ['runtime-capabilities'],
+    queryFn: () => api.getRuntimeCapabilities(),
     enabled: requestedSection === 'general' || requestedSection === 'models',
   });
   const trackersQuery = useQuery({
@@ -194,6 +363,7 @@ export function SettingsLayout(): React.ReactElement {
     wireApi: '',
     gatewayRoute: '',
   });
+  const [gatewayRouteMode, setGatewayRouteMode] = useState<GatewayRouteSelection>('default');
   const [savingRouting, setSavingRouting] = useState(false);
   const [newProject, setNewProject] = useState({
     forgeKind: 'github' as ForgeKind,
@@ -223,6 +393,30 @@ export function SettingsLayout(): React.ReactElement {
 
   const activeSection = requestedSection;
   const accountAuthMode = authStatus?.authMode ?? auth?.authMode;
+  const runtimeCapabilities = runtimeCapabilitiesQuery.data ?? STATIC_RUNTIME_CAPABILITIES;
+  const backendCapabilities = runtimeCapabilities.backends;
+  const gatewayRoutes = runtimeCapabilities.gateway.routes;
+  const selectedRoutingBackend =
+    backendCapabilities.find((backend) => backend.id === routingDraft.backend) ??
+    backendCapabilities[0];
+  const reviewerSuggestionBackend = (
+    routingDraft.reviewerBackend || routingDraft.backend
+  ) as CoderBackendName;
+  const defaultSuggestionBackend = (
+    defaultBackend || runtimeCapabilities.defaults.backend
+  ) as CoderBackendName;
+  const routingModelSuggestions = resolveRecommendedModels(
+    runtimeCapabilities,
+    routingDraft.backend as CoderBackendName,
+  );
+  const reviewerModelSuggestions = resolveRecommendedModels(
+    runtimeCapabilities,
+    reviewerSuggestionBackend,
+  );
+  const defaultModelSuggestions = resolveRecommendedModels(
+    runtimeCapabilities,
+    defaultSuggestionBackend,
+  );
 
   async function handleCreateToken(event: React.FormEvent): Promise<void> {
     event.preventDefault();
@@ -374,13 +568,29 @@ export function SettingsLayout(): React.ReactElement {
     event.preventDefault();
     setSavingOrgSettings(true);
     try {
-      const nextSettings = await api.updateOrgSettings({
+      const settingsPayload: OrgSettingsDocument = {
         ...orgSettings,
         defaultLocale: locale,
-        defaultBackend: defaultBackend.trim(),
-        defaultModel: defaultModel.trim(),
-        defaultReviewerModel: orgSettings.defaultReviewerModel?.trim() ?? '',
-      });
+      };
+      const trimmedDefaultBackend = defaultBackend.trim();
+      const trimmedDefaultModel = defaultModel.trim();
+      const trimmedDefaultReviewerModel = orgSettings.defaultReviewerModel?.trim();
+      if (trimmedDefaultBackend) {
+        settingsPayload.defaultBackend = trimmedDefaultBackend;
+      } else {
+        delete settingsPayload.defaultBackend;
+      }
+      if (trimmedDefaultModel) {
+        settingsPayload.defaultModel = trimmedDefaultModel;
+      } else {
+        delete settingsPayload.defaultModel;
+      }
+      if (trimmedDefaultReviewerModel) {
+        settingsPayload.defaultReviewerModel = trimmedDefaultReviewerModel;
+      } else {
+        delete settingsPayload.defaultReviewerModel;
+      }
+      const nextSettings = await api.updateOrgSettings(settingsPayload);
       setOrgSettings(nextSettings);
       setDefaultBackend(nextSettings.defaultBackend ?? '');
       setDefaultModel(nextSettings.defaultModel ?? '');
@@ -516,6 +726,21 @@ export function SettingsLayout(): React.ReactElement {
     }
   }
 
+  function selectGatewayRoute(value: string): void {
+    if (value === CUSTOM_GATEWAY_ROUTE_VALUE) {
+      setGatewayRouteMode('custom');
+      setRoutingDraft((current) => ({ ...current, gatewayRoute: '' }));
+      return;
+    }
+    const gatewayRoute = value === DEFAULT_GATEWAY_ROUTE_VALUE ? '' : value;
+    setGatewayRouteMode(deriveGatewayRouteSelection(gatewayRoutes, gatewayRoute));
+    setRoutingDraft((current) => ({ ...current, gatewayRoute }));
+  }
+
+  function changeCustomGatewayRoute(value: string): void {
+    setRoutingDraft((current) => ({ ...current, gatewayRoute: value }));
+  }
+
   async function saveRoutingPreset(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     setSavingRouting(true);
@@ -550,6 +775,7 @@ export function SettingsLayout(): React.ReactElement {
         wireApi: '',
         gatewayRoute: '',
       });
+      setGatewayRouteMode('default');
       pushToast('ok', t('settings.routingPresetSaved'));
     } catch (error) {
       pushToast('err', error instanceof Error ? error.message : t('settings.routingPresetSaveFailed'));
@@ -642,38 +868,34 @@ export function SettingsLayout(): React.ReactElement {
                     onChange={(event) => setDefaultBackend(event.target.value)}
                   >
                     <option value="">{t('settings.templateDefault')}</option>
-                    <option value="codex">codex</option>
-                    <option value="claude-code">claude-code</option>
-                    <option value="opencode">opencode</option>
-                    <option value="internal-cli">internal-cli</option>
-                    <option value="demo">demo</option>
+                    {backendCapabilities.map((backend) => (
+                      <option key={backend.id} value={backend.id}>
+                        {backend.label}
+                      </option>
+                    ))}
                   </Select>
                 </label>
-                <label className="block">
-                  <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                    {t('settings.defaultModel')}
-                  </span>
-                  <Input
-                    value={defaultModel}
-                    onChange={(event) => setDefaultModel(event.target.value)}
-                    placeholder={t('settings.modelPlaceholder')}
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                    {t('settings.defaultReviewerModel')}
-                  </span>
-                  <Input
-                    value={orgSettings.defaultReviewerModel ?? ''}
-                    onChange={(event) =>
-                      setOrgSettings((current) => ({
-                        ...current,
-                        defaultReviewerModel: event.target.value,
-                      }))
-                    }
-                    placeholder={t('settings.reviewerModelPlaceholder')}
-                  />
-                </label>
+                <ModelField
+                  id="default-model-route"
+                  label={t('settings.defaultModel')}
+                  onChange={setDefaultModel}
+                  placeholder={t('settings.modelPlaceholder')}
+                  suggestions={defaultModelSuggestions}
+                  value={defaultModel}
+                />
+                <ModelField
+                  id="default-reviewer-model-route"
+                  label={t('settings.defaultReviewerModel')}
+                  onChange={(value) =>
+                    setOrgSettings((current) => ({
+                      ...current,
+                      defaultReviewerModel: value,
+                    }))
+                  }
+                  placeholder={t('settings.reviewerModelPlaceholder')}
+                  suggestions={defaultModelSuggestions}
+                  value={orgSettings.defaultReviewerModel ?? ''}
+                />
               </div>
               <Button type="submit" variant="primary" loading={savingOrgSettings}>
                 {t('settings.saveOrgSettings')}
@@ -1443,32 +1665,39 @@ export function SettingsLayout(): React.ReactElement {
                   <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
                     {t('settings.coderBackend')}
                   </span>
-                  <Input
+                  <Select
                     value={routingDraft.backend}
                     onChange={(event) =>
                       setRoutingDraft((current) => ({ ...current, backend: event.target.value }))
                     }
                     required
-                  />
+                  >
+                    {backendCapabilities.map((backend) => (
+                      <option key={backend.id} value={backend.id}>
+                        {backend.label}
+                      </option>
+                    ))}
+                  </Select>
                 </label>
-                <label className="block">
-                  <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
-                    {t('settings.modelRoute')}
-                  </span>
-                  <Input
-                    value={routingDraft.model}
-                    onChange={(event) =>
-                      setRoutingDraft((current) => ({ ...current, model: event.target.value }))
-                    }
-                    placeholder={t('settings.modelPlaceholder')}
-                    required
-                  />
-                </label>
+                <ModelField
+                  hint={t('settings.customModelHint')}
+                  id="routing-model-route"
+                  label={t('settings.modelRoute')}
+                  onChange={(value) =>
+                    setRoutingDraft((current) => ({ ...current, model: value }))
+                  }
+                  placeholder={t('settings.modelPlaceholder')}
+                  quickPicksLabel={t('settings.recommendedModels')}
+                  required
+                  showQuickPicks
+                  suggestions={routingModelSuggestions}
+                  value={routingDraft.model}
+                />
                 <label className="block">
                   <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
                     {t('settings.reviewerBackend')}
                   </span>
-                  <Input
+                  <Select
                     value={routingDraft.reviewerBackend}
                     onChange={(event) =>
                       setRoutingDraft((current) => ({
@@ -1476,23 +1705,28 @@ export function SettingsLayout(): React.ReactElement {
                         reviewerBackend: event.target.value,
                       }))
                     }
-                  />
+                  >
+                    <option value="">{t('settings.sameAsCodingBackend')}</option>
+                    {backendCapabilities.map((backend) => (
+                      <option key={backend.id} value={backend.id}>
+                        {backend.label}
+                      </option>
+                    ))}
+                  </Select>
                 </label>
-                <label className="block">
-                  <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
-                    {t('settings.reviewerRoute')}
-                  </span>
-                  <Input
-                    value={routingDraft.reviewerModel}
-                    onChange={(event) =>
-                      setRoutingDraft((current) => ({
-                        ...current,
-                        reviewerModel: event.target.value,
-                      }))
-                    }
-                    placeholder={t('settings.reviewerModelPlaceholder')}
-                  />
-                </label>
+                <ModelField
+                  hint={t('settings.customModelHint')}
+                  id="routing-reviewer-model-route"
+                  label={t('settings.reviewerRoute')}
+                  onChange={(value) =>
+                    setRoutingDraft((current) => ({ ...current, reviewerModel: value }))
+                  }
+                  placeholder={t('settings.reviewerModelPlaceholder')}
+                  quickPicksLabel={t('settings.recommendedModels')}
+                  showQuickPicks
+                  suggestions={reviewerModelSuggestions}
+                  value={routingDraft.reviewerModel}
+                />
                 <label className="block">
                   <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
                     {t('settings.wireApi')}
@@ -1507,22 +1741,70 @@ export function SettingsLayout(): React.ReactElement {
                     <option value="responses">responses</option>
                     <option value="chat">chat</option>
                   </Select>
-                </label>
-                <label className="block md:col-span-2">
-                  <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
-                    {t('settings.gatewayRoute')}
+                  <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
+                    {selectedRoutingBackend?.supportsWireApi === false
+                      ? t('settings.wireApiNotSupported')
+                      : t('settings.wireApiHint')}
                   </span>
-                  <Input
-                    value={routingDraft.gatewayRoute}
-                    onChange={(event) =>
-                      setRoutingDraft((current) => ({
-                        ...current,
-                        gatewayRoute: event.target.value,
-                      }))
-                    }
-                    placeholder="corporate-anthropic"
-                  />
                 </label>
+                <div className="block md:col-span-2">
+                  <div className="mb-1.5 flex items-center justify-between gap-3">
+                    <label
+                      className="text-[12px] text-[var(--text-secondary)]"
+                      htmlFor="routing-gateway-route"
+                    >
+                      {t('settings.gatewayRoute')}
+                    </label>
+                    <Badge
+                      variant={
+                        runtimeCapabilities.gateway.reachable
+                          ? 'success'
+                          : runtimeCapabilities.gateway.configured
+                            ? 'warning'
+                            : 'neutral'
+                      }
+                    >
+                      {runtimeCapabilitiesQuery.isLoading
+                        ? t('settings.gatewayStatusChecking')
+                        : runtimeCapabilities.gateway.reachable
+                          ? t('settings.gatewayStatusReachable')
+                          : runtimeCapabilities.gateway.configured
+                            ? t('settings.gatewayStatusUnreachable')
+                            : t('settings.gatewayStatusUnconfigured')}
+                    </Badge>
+                  </div>
+                  <Select
+                    id="routing-gateway-route"
+                    onChange={(event) => selectGatewayRoute(event.target.value)}
+                    value={
+                      gatewayRouteMode === 'custom'
+                        ? CUSTOM_GATEWAY_ROUTE_VALUE
+                        : gatewayRouteMode === 'route'
+                          ? routingDraft.gatewayRoute
+                          : DEFAULT_GATEWAY_ROUTE_VALUE
+                    }
+                  >
+                    <option value={DEFAULT_GATEWAY_ROUTE_VALUE}>
+                      {t('settings.gatewayRouteDefault')}
+                    </option>
+                    {gatewayRoutes.map((route) => (
+                      <option key={route.id} value={route.id}>
+                        {route.id} · {route.protocol}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_GATEWAY_ROUTE_VALUE}>
+                      {t('settings.gatewayRouteCustom')}
+                    </option>
+                  </Select>
+                  {gatewayRouteMode === 'custom' && (
+                    <Input
+                      className="mt-2"
+                      onChange={(event) => changeCustomGatewayRoute(event.target.value)}
+                      placeholder={t('settings.gatewayRouteCustomPlaceholder')}
+                      value={routingDraft.gatewayRoute}
+                    />
+                  )}
+                </div>
               </div>
               <Button type="submit" variant="primary" loading={savingRouting}>
                 <Plus className="h-3.5 w-3.5" />

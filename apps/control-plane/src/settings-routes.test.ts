@@ -4,7 +4,7 @@ import path from 'node:path';
 import Fastify from 'fastify';
 import type { Pool } from 'pg';
 import type { GitForgeAdapter } from '@aidevos-open/contracts';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createAccountRepository,
   generatePersonalAccessToken,
@@ -26,6 +26,7 @@ function makeTemporaryDirectory(prefix = 'aidevos-settings-'): string {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const directory of temporaryDirectories.splice(0)) {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -159,6 +160,164 @@ describe('settings backend CRUD in memory mode', () => {
         },
       });
       expect(rawModel.statusCode).toBe(400);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('rejects invalid coding and reviewer backend names', async () => {
+    const app = buildControlPlaneApp({
+      authMode: 'dev',
+      objectStoreRoot: makeTemporaryDirectory(),
+    });
+    const invalidSettings = [
+      { defaultBackend: 'unknown-backend', routingPresets: [] },
+      {
+        routingPresets: [
+          {
+            id: 'invalid-coding-backend',
+            name: 'Invalid coding backend',
+            backend: 'unknown-backend',
+            model: 'model-primary',
+          },
+        ],
+      },
+      {
+        routingPresets: [
+          {
+            id: 'invalid-reviewer-backend',
+            name: 'Invalid reviewer backend',
+            backend: 'codex',
+            model: 'model-primary',
+            reviewerBackend: 'unknown-backend',
+          },
+        ],
+      },
+    ];
+
+    try {
+      for (const settings of invalidSettings) {
+        const rejected = await app.inject({
+          method: 'PUT',
+          url: '/api/v1/settings',
+          payload: settings,
+        });
+        expect(rejected.statusCode).toBe(400);
+        expect(rejected.json().error).toBe('invalid_request');
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('discovers runtime backend and gateway capabilities without leaking health secrets', async () => {
+    vi.stubEnv('DEFAULT_AGENT_BACKEND', 'opencode');
+    vi.stubEnv('DEFAULT_AGENT_MODEL', '1zheai/mimo-v2.6-pro');
+    vi.stubEnv('LLM_GATEWAY_ENDPOINT', 'https://gateway.example.test/routes/primary/v1');
+    const app = Fastify();
+    let probedUrl = '';
+    registerSettingsRoutes(app, {
+      specStore: new InMemorySpecStore(),
+      gatewayHealthProbe: async (healthUrl) => {
+        probedUrl = healthUrl;
+        return {
+          status: 'ok',
+          mode: 'live-proxy',
+          providers: { openai: true, anthropic: false },
+          routes: [
+            { id: 'primary-openai', protocol: 'openai' },
+            { id: 'primary-anthropic', protocol: 'anthropic' },
+          ],
+          apiKey: ['sk-', 'gateway-health-secret'].join(''),
+        };
+      },
+      resolveOrgId: () => 'org-capabilities',
+      resolveActor: () => 'admin@example.test',
+    });
+
+    try {
+      const response = await app.inject({
+        method: 'GET',
+        url: '/api/v1/settings/runtime-capabilities',
+      });
+      expect(response.statusCode).toBe(200);
+      const capabilities = response.json().capabilities;
+      expect(probedUrl).toBe('https://gateway.example.test/healthz');
+      expect(capabilities.backends.map((backend: { id: string }) => backend.id)).toEqual([
+        'codex',
+        'claude-code',
+        'opencode',
+        'internal-cli',
+        'acp',
+        'demo',
+      ]);
+      expect(capabilities.defaults).toEqual({
+        backend: 'opencode',
+        model: '1zheai/mimo-v2.6-pro',
+      });
+      expect(capabilities.wireApis).toEqual(['responses', 'chat']);
+      expect(capabilities.backends[2].recommendedModels).toEqual([
+        '1zheai/mimo-v2.6-pro',
+        '1zheai/mimo-v2.6-flash',
+        'zhipu/glm-4.5',
+      ]);
+      expect(capabilities.gateway).toEqual({
+        configured: true,
+        reachable: true,
+        mode: 'live-proxy',
+        providers: { openai: true, anthropic: false },
+        routes: [
+          { id: 'primary-openai', protocol: 'openai' },
+          { id: 'primary-anthropic', protocol: 'anthropic' },
+        ],
+      });
+      expect(JSON.stringify(capabilities)).not.toContain('gateway-health-secret');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('returns empty gateway discovery when unconfigured or unreachable', async () => {
+    vi.stubEnv('LLM_GATEWAY_ENDPOINT', 'https://gateway.example.test');
+    const app = Fastify();
+    const gatewayHealthProbe = vi.fn(async () => {
+      throw new Error('gateway unavailable');
+    });
+    registerSettingsRoutes(app, {
+      specStore: new InMemorySpecStore(),
+      gatewayHealthProbe,
+      resolveOrgId: () => 'org-unreachable',
+      resolveActor: () => 'admin@example.test',
+    });
+
+    try {
+      const unreachable = await app.inject({
+        method: 'GET',
+        url: '/api/v1/settings/runtime-capabilities',
+      });
+      expect(unreachable.statusCode).toBe(200);
+      expect(unreachable.json().capabilities.gateway).toEqual({
+        configured: true,
+        reachable: false,
+        mode: 'unknown',
+        providers: { openai: false, anthropic: false },
+        routes: [],
+      });
+
+      vi.stubEnv('LLM_GATEWAY_ENDPOINT', '');
+      const unconfigured = await app.inject({
+        method: 'GET',
+        url: '/api/v1/settings/runtime-capabilities',
+      });
+      expect(unconfigured.statusCode).toBe(200);
+      expect(unconfigured.json().capabilities.gateway).toEqual({
+        configured: false,
+        reachable: false,
+        mode: 'unknown',
+        providers: { openai: false, anthropic: false },
+        routes: [],
+      });
+      expect(gatewayHealthProbe).toHaveBeenCalledTimes(1);
     } finally {
       await app.close();
     }
