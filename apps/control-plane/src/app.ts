@@ -126,6 +126,10 @@ import {
 } from './spec-authoring-lifecycle.js';
 import { registerSettingsRoutes, rejectSuspiciousSecrets } from './settings-routes.js';
 import {
+  registerCollaborationRoutes,
+  type ReviewCommentInput,
+} from './collaboration-routes.js';
+import {
   registerTrackerRoutes,
   type TriageCapacityPolicyOverrides,
   type TrackerWebhookSecrets,
@@ -1111,7 +1115,8 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       !isAccountRoute
     ) {
       const identity = authenticated.identity;
-      const isApprovalRoute = /^\/api\/v1\/runs\/[^/]+\/(approve|reject)(?:\?|$)/.test(url);
+      const isApprovalRoute =
+        /^\/api\/v1\/runs\/[^/]+\/(approve|reject|request-changes)(?:\?|$)/.test(url);
       const isAdminRoute = url.startsWith('/api/v1/admin/');
       const isCapacityAdminRoute =
         (request.method === 'PUT' && requestPath === '/api/v1/capacity/policy') ||
@@ -1242,6 +1247,21 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     resolveOrgId,
     resolveActor,
     appendAudit: appendIssueIntakeAudit,
+  });
+
+  registerCollaborationRoutes(app, {
+    pool: pgPool,
+    authMode,
+    issueIntakeRepository,
+    specStore,
+    orchestrator,
+    publisher,
+    resolveOrgId,
+    resolveActor,
+    hasApproverRole: (request) => {
+      const identity = verifiedIdentities.get(request);
+      return identity ? hasRequiredRole(identity, 'approver') : authMode === 'dev';
+    },
   });
 
   async function saveIssueIntake(input: {
@@ -3111,6 +3131,8 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       exitCode?: number;
       commands?: string[];
       logs?: string;
+      summary?: string;
+      comments?: ReviewCommentInput[];
     }> = [];
     if (claimed.run.generation > 1) {
       const prevGen = claimed.run.generation - 1;
@@ -3126,15 +3148,29 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           const approved = e.payload?.approved;
           return (typeof exitCode === 'number' && exitCode !== 0) || approved === false || Boolean(e.payload?.failureCode);
         })
-        .map((e) => ({
-          generation: prevGen,
-          kind: e.slot.startsWith('review-') ? 'review' : e.kind,
-          slot: e.slot,
-          failureCode: typeof e.payload?.failureCode === 'string' ? e.payload.failureCode : undefined,
-          exitCode: typeof e.payload?.exitCode === 'number' ? e.payload.exitCode : undefined,
-          commands: Array.isArray(e.payload?.commands) ? (e.payload.commands as string[]) : undefined,
-          logs: typeof e.payload?.logs === 'string' ? e.payload.logs.slice(0, 8000) : undefined,
-        }));
+        .map((e) => {
+          const isHumanReview = e.slot.startsWith('human-review-');
+          const comments = Array.isArray(e.payload?.comments)
+            ? (e.payload.comments as ReviewCommentInput[])
+            : [];
+          return {
+            generation: prevGen,
+            kind: isHumanReview
+              ? 'human_review'
+              : e.slot.startsWith('review-')
+                ? 'review'
+                : e.kind,
+            slot: e.slot,
+            failureCode: typeof e.payload?.failureCode === 'string' ? e.payload.failureCode : undefined,
+            exitCode: typeof e.payload?.exitCode === 'number' ? e.payload.exitCode : undefined,
+            commands: Array.isArray(e.payload?.commands) ? (e.payload.commands as string[]) : undefined,
+            logs: typeof e.payload?.logs === 'string' ? e.payload.logs.slice(0, 8000) : undefined,
+            ...(typeof e.payload?.summary === 'string'
+              ? { summary: e.payload.summary.slice(0, 8000) }
+              : {}),
+            ...(comments.length > 0 ? { comments } : {}),
+          };
+        });
     }
 
     return {
