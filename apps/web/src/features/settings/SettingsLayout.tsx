@@ -1,24 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { NavLink, Navigate, useParams } from 'react-router-dom';
+import { Navigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Bot,
   Copy,
-  Database,
-  Gauge,
   KeyRound,
   Monitor,
   Moon,
-  Plug,
   Plus,
   RefreshCw,
-  ShieldCheck,
-  SlidersHorizontal,
   Sun,
   Trash2,
   UserPlus,
-  Users,
-  Workflow,
 } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -49,18 +41,6 @@ import { CapacityPage } from '../governance/CapacityPage';
 import { TemplatesPage } from '../governance/TemplatesPage';
 
 export { resolveSettingsPath, SETTINGS_SECTIONS } from '../../lib/workspace';
-
-const sectionIcons: Record<SettingsSection, React.ComponentType<{ className?: string }>> = {
-  general: SlidersHorizontal,
-  tokens: KeyRound,
-  repos: Database,
-  integrations: Plug,
-  models: Bot,
-  templates: Workflow,
-  capacity: Gauge,
-  members: Users,
-  auth: ShieldCheck,
-};
 
 const themeOptions: Array<{
   id: ThemeMode;
@@ -592,1236 +572,1195 @@ export function SettingsLayout(): React.ReactElement {
   }
 
   return (
-    <div className="min-h-full bg-[var(--surface-canvas)]">
-      <header className="border-b border-[var(--border-subtle)] bg-[var(--surface-sidebar)] px-6 py-5">
-        <div className="mx-auto max-w-[1440px]">
-          <div className="flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
-            <span>{t('nav.console')}</span>
-            <span>/</span>
-            <span>{t('settings.title')}</span>
-          </div>
-          <h1 className="mt-1 text-[22px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            {t('settings.title')}
-          </h1>
-          <p className="mt-1 text-[13.5px] text-[var(--text-secondary)]">{t('settings.subtitle')}</p>
-        </div>
-      </header>
-
-      <div className="mx-auto grid max-w-[1440px] grid-cols-1 gap-6 px-6 py-6 lg:grid-cols-[230px_minmax(0,1fr)]">
-        <nav className="h-fit lg:sticky lg:top-6">
-          <div className="grid grid-cols-2 gap-1 lg:grid-cols-1">
-            {SETTINGS_SECTIONS.map((item) => {
-              const Icon = sectionIcons[item];
-              return (
-                <NavLink
-                  key={item}
-                  to={resolveSettingsPath(item)}
-                  className={cn(
-                    'flex items-center gap-2.5 rounded-[var(--radius-sm)] px-3 py-2.5 text-[13px] font-medium transition-colors',
-                    activeSection === item
-                      ? 'bg-[var(--surface-active)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
-                  )}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{t(`settings.section.${item}`)}</span>
-                </NavLink>
-              );
-            })}
-          </div>
-        </nav>
-
-        <main className="min-w-0 space-y-4">
-          {activeSection === 'general' && (
-            <>
-              <SettingsPanel
-                title={t('settings.section.general')}
-                description={t('settings.generalDescription')}
-              >
-                <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-                  <div>
-                    <div className="text-[13px] font-medium text-[var(--text-primary)]">
-                      {t('settings.localePreference')}
-                    </div>
-                    <div className="mt-2 grid grid-cols-2 gap-2">
-                      <Button
-                        variant={locale === 'zh-CN' ? 'primary' : 'secondary'}
-                        onClick={() => setLocale('zh-CN')}
-                      >
-                        简体中文
-                      </Button>
-                      <Button
-                        variant={locale === 'en-US' ? 'primary' : 'secondary'}
-                        onClick={() => setLocale('en-US')}
-                      >
-                        English
-                      </Button>
-                    </div>
-                    <p className="mt-2 text-[12px] text-[var(--text-muted)]">
-                      {t('settings.localeStoredSafely')}
-                    </p>
-                  </div>
-
-                  <div>
-                    <div className="text-[13px] font-medium text-[var(--text-primary)]">
-                      {t('common.theme')}
-                    </div>
-                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      {themeOptions.map((option) => {
-                        const Icon = option.icon;
-                        return (
-                          <Button
-                            key={option.id}
-                            size="sm"
-                            variant={theme === option.id ? 'primary' : 'secondary'}
-                            onClick={() => setTheme(option.id)}
-                          >
-                            <Icon className="h-4 w-4" />
-                            {option.label}
-                          </Button>
-                        );
-                      })}
-                    </div>
-                  </div>
+    <div className="mx-auto w-full max-w-[1040px] px-6 py-6 space-y-4">
+      {activeSection === 'general' && (
+        <>
+          <SettingsPanel
+            title={t('settings.section.general')}
+            description={t('settings.generalDescription')}
+          >
+            <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+              <div>
+                <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                  {t('settings.localePreference')}
                 </div>
-              </SettingsPanel>
-
-              <SettingsPanel
-                title={t('settings.defaultBackend')}
-                description={t('settings.defaultsDescription')}
-              >
-                <form onSubmit={(event) => void saveOrgSettings(event)} className="space-y-4">
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    <label className="block">
-                      <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                        {t('settings.defaultBackend')}
-                      </span>
-                      <Select
-                        value={defaultBackend}
-                        onChange={(event) => setDefaultBackend(event.target.value)}
-                      >
-                        <option value="">{t('settings.templateDefault')}</option>
-                        <option value="codex">codex</option>
-                        <option value="claude-code">claude-code</option>
-                        <option value="opencode">opencode</option>
-                        <option value="internal-cli">internal-cli</option>
-                        <option value="demo">demo</option>
-                      </Select>
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                        {t('settings.defaultModel')}
-                      </span>
-                      <Input
-                        value={defaultModel}
-                        onChange={(event) => setDefaultModel(event.target.value)}
-                        placeholder={t('settings.modelPlaceholder')}
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                        {t('settings.defaultReviewerModel')}
-                      </span>
-                      <Input
-                        value={orgSettings.defaultReviewerModel ?? ''}
-                        onChange={(event) =>
-                          setOrgSettings((current) => ({
-                            ...current,
-                            defaultReviewerModel: event.target.value,
-                          }))
-                        }
-                        placeholder={t('settings.reviewerModelPlaceholder')}
-                      />
-                    </label>
-                  </div>
-                  <Button type="submit" variant="primary" loading={savingOrgSettings}>
-                    {t('settings.saveOrgSettings')}
-                  </Button>
-                </form>
-              </SettingsPanel>
-            </>
-          )}
-
-          {activeSection === 'tokens' && (
-            <>
-              <SettingsPanel
-                title={t('settings.personalTokens')}
-                description={t('settings.tokenDescription')}
-                action={<Badge variant="attested">{t('settings.tokenMemoryOnly')}</Badge>}
-              >
-                <form onSubmit={(event) => void handleCreateToken(event)} className="space-y-4">
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
-                        {t('settings.tokenName')}
-                      </span>
-                      <Input
-                        value={newToken.name}
-                        onChange={(event) =>
-                          setNewToken((current) => ({ ...current, name: event.target.value }))
-                        }
-                        required
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
-                        {t('settings.tokenRole')}
-                      </span>
-                      <Select
-                        value={newToken.role}
-                        onChange={(event) =>
-                          setNewToken((current) => ({
-                            ...current,
-                            role: event.target.value as AccountRole,
-                          }))
-                        }
-                      >
-                        {accountRoles.map((role) => (
-                          <option key={role} value={role}>
-                            {formatEnum('memberRole', role)}
-                          </option>
-                        ))}
-                      </Select>
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
-                        {t('settings.tokenExpiresOptional')}
-                      </span>
-                      <Input
-                        type="datetime-local"
-                        value={newToken.expiresAt}
-                        onChange={(event) =>
-                          setNewToken((current) => ({ ...current, expiresAt: event.target.value }))
-                        }
-                      />
-                    </label>
-                  </div>
-                  <Button type="submit" variant="primary" loading={creatingToken}>
-                    <KeyRound className="h-3.5 w-3.5" />
-                    {t('settings.createToken')}
-                  </Button>
-                </form>
-              </SettingsPanel>
-
-              {createdToken && (
-                <section
-                  aria-live="polite"
-                  className="rounded-[var(--radius-md)] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-4"
-                >
-                  <div className="flex items-start justify-between gap-4">
-                    <div>
-                      <div className="text-[13px] font-semibold text-[var(--status-warning-fg)]">
-                        {t('settings.tokenCreatedOnce')}
-                      </div>
-                      <code className="mt-2 block break-all rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-3 py-2 text-[12px] text-[var(--text-primary)]">
-                        {createdToken}
-                      </code>
-                    </div>
-                    <Button variant="ghost" size="xs" onClick={() => setCreatedToken(null)}>
-                      {t('common.dismiss')}
-                    </Button>
-                  </div>
+                <div className="mt-2 grid grid-cols-2 gap-2">
                   <Button
-                    variant="secondary"
-                    size="sm"
-                    className="mt-3"
-                    onClick={() => void copyCreatedToken()}
+                    variant={locale === 'zh-CN' ? 'primary' : 'secondary'}
+                    onClick={() => setLocale('zh-CN')}
                   >
-                    <Copy className="h-3.5 w-3.5" />
-                    {t('settings.copyToken')}
+                    简体中文
                   </Button>
-                </section>
-              )}
+                  <Button
+                    variant={locale === 'en-US' ? 'primary' : 'secondary'}
+                    onClick={() => setLocale('en-US')}
+                  >
+                    English
+                  </Button>
+                </div>
+                <p className="mt-2 text-[12px] text-[var(--text-muted)]">
+                  {t('settings.localeStoredSafely')}
+                </p>
+              </div>
 
-              <SettingsPanel
-                title={t('settings.tokenTable')}
-                description={t('settings.tokenMemoryOnly')}
-                action={
-                  <Badge variant="info">
-                    {t('common.itemCount', { count: tokensQuery.data?.length ?? 0 })}
-                  </Badge>
-                }
-              >
-                {tokensQuery.isLoading ? (
-                  <div className="py-8 text-center text-[13px] text-[var(--text-muted)]">
-                    {t('common.loading')}
-                  </div>
-                ) : tokensQuery.data?.length ? (
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[720px] text-left">
-                      <thead>
-                        <tr
-                          className={cn(
-                            'border-b border-[var(--border-default)] text-[12px] text-[var(--text-muted)]',
-                            !isZh && 'uppercase tracking-[0.04em]',
-                          )}
-                        >
-                          <th className="px-3 py-2">{t('settings.tokenName')}</th>
-                          <th className="px-3 py-2">{t('settings.tokenRole')}</th>
-                          <th className="px-3 py-2">{t('settings.tokenStatus')}</th>
-                          <th className="px-3 py-2">{t('settings.tokenLastUsed')}</th>
-                          <th className="px-3 py-2 text-right">{t('common.actions')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {tokensQuery.data.map((token) => {
-                          const expired = Boolean(
-                            token.expiresAt && new Date(token.expiresAt).getTime() <= Date.now(),
-                          );
-                          const status = token.revokedAt
-                            ? t('settings.tokenRevoked')
-                            : expired
-                              ? t('settings.tokenExpired')
-                              : t('settings.tokenActive');
-                          return (
-                            <tr key={token.id} className="border-b border-[var(--border-subtle)] last:border-b-0">
-                              <td className="px-3 py-3 text-[13px] font-medium text-[var(--text-primary)]">
-                                {token.name}
-                              </td>
-                              <td className="px-3 py-3 text-[12px] text-[var(--text-secondary)]">
-                                {formatEnum('memberRole', token.role)}
-                              </td>
-                              <td className="px-3 py-3">
-                                <Badge variant={token.revokedAt || expired ? 'neutral' : 'success'}>
-                                  {status}
-                                </Badge>
-                              </td>
-                              <td className="px-3 py-3 font-mono-tabular text-[12px] text-[var(--text-muted)]">
-                                {token.lastUsedAt
-                                  ? new Date(token.lastUsedAt).toLocaleString(locale)
-                                  : t('common.none')}
-                              </td>
-                              <td className="px-3 py-3 text-right">
-                                <Button
-                                  variant="danger"
-                                  size="xs"
-                                  disabled={Boolean(token.revokedAt)}
-                                  loading={tokenActionId === token.id}
-                                  onClick={() => void revokeToken(token.id)}
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                  {t('settings.revokeToken')}
-                                </Button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="py-8 text-center text-[13px] text-[var(--text-muted)]">
-                    {tokensQuery.error instanceof Error
-                      ? tokensQuery.error.message
-                      : t('settings.noTokens')}
-                  </div>
-                )}
-              </SettingsPanel>
-            </>
-          )}
-
-          {activeSection === 'repos' && (
-            <>
-              <SettingsPanel
-                title={t('settings.repositories')}
-                description={t('settings.repositoryDescription')}
-                action={<Badge variant="info">{t('common.itemCount', { count: projects.length })}</Badge>}
-              >
-                <div className="space-y-2">
-                  {projects.map((project) => {
-                    const testResult = projectTestResults[project.id];
+              <div>
+                <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                  {t('common.theme')}
+                </div>
+                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {themeOptions.map((option) => {
+                    const Icon = option.icon;
                     return (
-                      <div
-                        key={project.id}
-                        className="rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-3.5 py-3"
+                      <Button
+                        key={option.id}
+                        size="sm"
+                        variant={theme === option.id ? 'primary' : 'secondary'}
+                        onClick={() => setTheme(option.id)}
                       >
-                        <div className="flex items-center justify-between gap-4">
-                          <div className="min-w-0">
-                            <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                              {project.forgeRepoId}
-                            </div>
-                            <div className="truncate font-mono-tabular text-[12px] text-[var(--text-muted)]">
-                              {formatEnum('forgeKind', project.forgeKind)} · {project.forgeInstance} ·{' '}
-                              {project.defaultBranch}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
-                            <Button size="xs" variant="ghost" onClick={() => setActiveProjectId(project.id)}>
-                              {t('common.select')}
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="secondary"
-                              onClick={() => {
-                                setEditingProjectId(project.id);
-                                setProjectDraft({
-                                  forgeInstance: project.forgeInstance,
-                                  forgeRepoId: project.forgeRepoId,
-                                  defaultBranch: project.defaultBranch,
-                                  forgeSecretRef: project.forgeSecretRef ?? '',
-                                  localRepoPath: project.localRepoPath ?? '',
-                                });
-                              }}
-                            >
-                              {t('common.edit')}
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="secondary"
-                              loading={projectActionId === project.id}
-                              onClick={() => void testProjectConnection(project.id)}
-                            >
-                              <RefreshCw className="h-3 w-3" />
-                              {t('settings.testConnection')}
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="danger"
-                              loading={projectActionId === project.id}
-                              onClick={() => void removeProject(project.id)}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                              {t('common.delete')}
-                            </Button>
-                          </div>
-                        </div>
-
-                        {testResult && (
-                          <div
-                            className={`mt-3 rounded-[var(--radius-sm)] border px-3 py-2 text-[12px] ${
-                              testResult.ok
-                                ? 'border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[var(--status-success-fg)]'
-                                : 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger-fg)]'
-                            }`}
-                          >
-                            <div className="font-medium">
-                              {testResult.ok ? t('settings.connectionVerified') : t('settings.connectionFailed')}
-                            </div>
-                            <div className="mt-1 font-mono-tabular">
-                              {t('settings.connectionLatency')}: {testResult.latencyMs}ms ·{' '}
-                              {t('common.headSha')}: {testResult.headSha || t('common.notAvailable')}
-                            </div>
-                            <div className="mt-0.5">{testResult.message}</div>
-                          </div>
-                        )}
-
-                        {editingProjectId === project.id && (
-                          <form
-                            onSubmit={(event) => void saveProject(event)}
-                            className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] pt-3 md:grid-cols-2"
-                          >
-                            <label className="block">
-                              <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
-                                {t('settings.forgeInstance')}
-                              </span>
-                              <Input
-                                value={projectDraft.forgeInstance ?? ''}
-                                onChange={(event) =>
-                                  setProjectDraft((current) => ({
-                                    ...current,
-                                    forgeInstance: event.target.value,
-                                  }))
-                                }
-                                required
-                              />
-                            </label>
-                            <label className="block">
-                              <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
-                                {t('settings.repositoryId')}
-                              </span>
-                              <Input
-                                value={projectDraft.forgeRepoId ?? ''}
-                                onChange={(event) =>
-                                  setProjectDraft((current) => ({
-                                    ...current,
-                                    forgeRepoId: event.target.value,
-                                  }))
-                                }
-                                required
-                              />
-                            </label>
-                            <label className="block">
-                              <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
-                                {t('settings.defaultBranch')}
-                              </span>
-                              <Input
-                                value={projectDraft.defaultBranch ?? ''}
-                                onChange={(event) =>
-                                  setProjectDraft((current) => ({
-                                    ...current,
-                                    defaultBranch: event.target.value,
-                                  }))
-                                }
-                                required
-                              />
-                            </label>
-                            <label className="block">
-                              <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
-                                {t('settings.forgeSecretRef')}
-                              </span>
-                              <Input
-                                value={projectDraft.forgeSecretRef ?? ''}
-                                onChange={(event) =>
-                                  setProjectDraft((current) => ({
-                                    ...current,
-                                    forgeSecretRef: event.target.value,
-                                  }))
-                                }
-                                placeholder="env://FORGE_TOKEN"
-                                pattern="^(env|vault|kms)://[^\s]+$"
-                              />
-                            </label>
-                            <label className="block md:col-span-2">
-                              <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
-                                {t('settings.localRepositoryPath')}
-                              </span>
-                              <Input
-                                value={projectDraft.localRepoPath ?? ''}
-                                onChange={(event) =>
-                                  setProjectDraft((current) => ({
-                                    ...current,
-                                    localRepoPath: event.target.value,
-                                  }))
-                                }
-                                placeholder="/workspace/repo"
-                              />
-                            </label>
-                            <div className="flex gap-2 md:col-span-2">
-                              <Button
-                                type="submit"
-                                size="sm"
-                                variant="primary"
-                                loading={projectActionId === project.id}
-                              >
-                                {t('settings.saveProject')}
-                              </Button>
-                              <Button size="sm" variant="secondary" onClick={() => setEditingProjectId(null)}>
-                                {t('common.cancel')}
-                              </Button>
-                            </div>
-                          </form>
-                        )}
-                      </div>
+                        <Icon className="h-4 w-4" />
+                        {option.label}
+                      </Button>
                     );
                   })}
-                  {projects.length === 0 && (
-                    <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-default)] px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">
-                      {t('nav.noRepositories')}
-                    </div>
-                  )}
                 </div>
-              </SettingsPanel>
-
-              <SettingsPanel
-                title={t('settings.addRepository')}
-                description={t('settings.repositoryDescription')}
-              >
-                <form onSubmit={(event) => void handleRegisterRepository(event)} className="space-y-4">
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    <label className="block">
-                      <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                        {t('settings.forgeKind')}
-                      </span>
-                      <Select
-                        value={newProject.forgeKind}
-                        onChange={(event) =>
-                          setNewProject({
-                            ...newProject,
-                            forgeKind: event.target.value as ForgeKind,
-                          })
-                        }
-                      >
-                        <option value="github">GitHub</option>
-                        <option value="ghe">GitHub Enterprise</option>
-                        <option value="gitlab">GitLab</option>
-                        <option value="gitea">Gitea</option>
-                      </Select>
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                        {t('settings.forgeInstance')}
-                      </span>
-                      <Input
-                        value={newProject.forgeInstance}
-                        onChange={(event) =>
-                          setNewProject({ ...newProject, forgeInstance: event.target.value })
-                        }
-                        placeholder="github.com"
-                        required
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                        {t('settings.repositoryId')}
-                      </span>
-                      <Input
-                        value={newProject.forgeRepoId}
-                        onChange={(event) =>
-                          setNewProject({ ...newProject, forgeRepoId: event.target.value })
-                        }
-                        placeholder="org/repository"
-                        required
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                        {t('settings.defaultBranch')}
-                      </span>
-                      <Input
-                        value={newProject.defaultBranch}
-                        onChange={(event) =>
-                          setNewProject({ ...newProject, defaultBranch: event.target.value })
-                        }
-                        placeholder="main"
-                      />
-                    </label>
-                  </div>
-                  <label className="block">
-                    <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                      {t('settings.forgeSecretRef')}
-                    </span>
-                    <Input
-                      value={newProject.forgeSecretRef}
-                      onChange={(event) =>
-                        setNewProject({ ...newProject, forgeSecretRef: event.target.value })
-                      }
-                      placeholder="env://FORGE_TOKEN"
-                      pattern="^(env|vault|kms)://[^\s]+$"
-                    />
-                    <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
-                      {t('settings.secretRefHelp')}
-                    </span>
-                  </label>
-                  <label className="block">
-                    <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
-                      {t('settings.localRepositoryPath')}
-                    </span>
-                    <Input
-                      value={newProject.localRepoPath}
-                      onChange={(event) =>
-                        setNewProject({ ...newProject, localRepoPath: event.target.value })
-                      }
-                      placeholder="/workspace/repo"
-                    />
-                  </label>
-                  <Button type="submit" variant="primary" loading={savingRepo}>
-                    {t('settings.addRepository')}
-                  </Button>
-                </form>
-              </SettingsPanel>
-            </>
-          )}
-
-          {activeSection === 'integrations' && (
-            <SettingsPanel
-              title={t('settings.issueSources')}
-              description={t('settings.issueSourceDescription')}
-              action={
-                <Badge variant="info">
-                  {t('common.itemCount', { count: trackersQuery.data?.length ?? 0 })}
-                </Badge>
-              }
-            >
-              <form onSubmit={(event) => void saveTracker(event)} className="space-y-4">
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <label className="block">
-                    <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
-                      {t('settings.integrationKind')}
-                    </span>
-                    <Select
-                      value={trackerDraft.trackerKind}
-                      onChange={(event) =>
-                        setTrackerDraft((current) => ({
-                          ...current,
-                          trackerKind: event.target.value as TrackerKind,
-                        }))
-                      }
-                    >
-                      <option value="jira">Jira</option>
-                      <option value="linear">Linear</option>
-                      <option value="github">GitHub</option>
-                      <option value="gitlab">GitLab</option>
-                      <option value="gitea">Gitea</option>
-                    </Select>
-                  </label>
-                  <label className="block">
-                    <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
-                      {t('settings.integrationName')}
-                    </span>
-                    <Input
-                      value={trackerDraft.name}
-                      onChange={(event) =>
-                        setTrackerDraft((current) => ({ ...current, name: event.target.value }))
-                      }
-                      required
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
-                      {t('settings.baseUrl')}
-                    </span>
-                    <Input
-                      type="url"
-                      value={trackerDraft.baseUrl}
-                      onChange={(event) =>
-                        setTrackerDraft((current) => ({ ...current, baseUrl: event.target.value }))
-                      }
-                      placeholder="https://issues.example.test"
-                      required
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
-                      {t('settings.secretRef')}
-                    </span>
-                    <Input
-                      value={trackerDraft.secretRef}
-                      onChange={(event) =>
-                        setTrackerDraft((current) => ({ ...current, secretRef: event.target.value }))
-                      }
-                      placeholder="env://JIRA_TOKEN"
-                      pattern="^(env|vault|kms)://[^\s]+$"
-                      required
-                    />
-                    <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
-                      {t('settings.secretRefHelp')}
-                    </span>
-                  </label>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
-                    <input
-                      type="checkbox"
-                      checked={trackerDraft.enabled}
-                      onChange={(event) =>
-                        setTrackerDraft((current) => ({ ...current, enabled: event.target.checked }))
-                      }
-                    />
-                    {t('settings.trackerEnabled')}
-                  </label>
-                  <div className="flex gap-2">
-                    {editingTrackerId && (
-                      <Button
-                        variant="secondary"
-                        onClick={() => {
-                          setEditingTrackerId(null);
-                          setTrackerDraft({
-                            trackerKind: 'jira',
-                            name: '',
-                            baseUrl: '',
-                            secretRef: '',
-                            enabled: true,
-                          });
-                        }}
-                      >
-                        {t('common.cancel')}
-                      </Button>
-                    )}
-                    <Button type="submit" variant="primary" loading={savingTracker}>
-                      <Plus className="h-3.5 w-3.5" />
-                      {editingTrackerId ? t('settings.saveTracker') : t('settings.addTracker')}
-                    </Button>
-                  </div>
-                </div>
-              </form>
-
-              <div className="mt-5 space-y-2">
-                {trackersQuery.data?.map((tracker) => {
-                  const testResult = trackerTestResults[tracker.id];
-                  return (
-                    <div
-                      key={tracker.id}
-                      className="rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] p-3.5"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                              {tracker.name}
-                            </span>
-                            <Badge variant={tracker.enabled ? 'success' : 'neutral'}>
-                              {tracker.enabled ? t('common.enabled') : t('common.disabled')}
-                            </Badge>
-                          </div>
-                          <div className="mt-1 truncate text-[12px] text-[var(--text-secondary)]">
-                            {tracker.trackerKind} · {tracker.baseUrl}
-                          </div>
-                          <code className="mt-1 block truncate text-[11px] text-[var(--text-muted)]">
-                            {tracker.secretRef}
-                          </code>
-                        </div>
-                        <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
-                          <Button size="xs" variant="secondary" onClick={() => editTracker(tracker)}>
-                            {t('common.edit')}
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="secondary"
-                            loading={trackerActionId === tracker.id}
-                            onClick={() => void testTracker(tracker.id)}
-                          >
-                            {t('settings.testConnection')}
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="secondary"
-                            loading={trackerActionId === tracker.id}
-                            onClick={() => void toggleTracker(tracker)}
-                          >
-                            {tracker.enabled ? t('settings.disable') : t('settings.enable')}
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="danger"
-                            loading={trackerActionId === tracker.id}
-                            onClick={() => void removeTracker(tracker.id)}
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            {t('common.delete')}
-                          </Button>
-                        </div>
-                      </div>
-                      {testResult && (
-                        <div
-                          className={`mt-2 text-[12px] ${
-                            testResult.ok
-                              ? 'text-[var(--status-success-fg)]'
-                              : 'text-[var(--status-danger-fg)]'
-                          }`}
-                        >
-                          {testResult.ok
-                            ? t('settings.connectionVerified')
-                            : t('settings.connectionFailed')}
-                          · {testResult.latencyMs}ms · {testResult.message}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-                {!trackersQuery.data?.length && (
-                  <div
-                    className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-default)] px-4 py-6 text-center text-[13px] text-[var(--text-muted)]"
-                  >
-                    {t('settings.noTrackers')}
-                  </div>
-                )}
               </div>
-            </SettingsPanel>
+            </div>
+          </SettingsPanel>
+
+          <SettingsPanel
+            title={t('settings.defaultBackend')}
+            description={t('settings.defaultsDescription')}
+          >
+            <form onSubmit={(event) => void saveOrgSettings(event)} className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                    {t('settings.defaultBackend')}
+                  </span>
+                  <Select
+                    value={defaultBackend}
+                    onChange={(event) => setDefaultBackend(event.target.value)}
+                  >
+                    <option value="">{t('settings.templateDefault')}</option>
+                    <option value="codex">codex</option>
+                    <option value="claude-code">claude-code</option>
+                    <option value="opencode">opencode</option>
+                    <option value="internal-cli">internal-cli</option>
+                    <option value="demo">demo</option>
+                  </Select>
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                    {t('settings.defaultModel')}
+                  </span>
+                  <Input
+                    value={defaultModel}
+                    onChange={(event) => setDefaultModel(event.target.value)}
+                    placeholder={t('settings.modelPlaceholder')}
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                    {t('settings.defaultReviewerModel')}
+                  </span>
+                  <Input
+                    value={orgSettings.defaultReviewerModel ?? ''}
+                    onChange={(event) =>
+                      setOrgSettings((current) => ({
+                        ...current,
+                        defaultReviewerModel: event.target.value,
+                      }))
+                    }
+                    placeholder={t('settings.reviewerModelPlaceholder')}
+                  />
+                </label>
+              </div>
+              <Button type="submit" variant="primary" loading={savingOrgSettings}>
+                {t('settings.saveOrgSettings')}
+              </Button>
+            </form>
+          </SettingsPanel>
+        </>
+      )}
+
+      {activeSection === 'tokens' && (
+        <>
+          <SettingsPanel
+            title={t('settings.personalTokens')}
+            description={t('settings.tokenDescription')}
+            action={<Badge variant="attested">{t('settings.tokenMemoryOnly')}</Badge>}
+          >
+            <form onSubmit={(event) => void handleCreateToken(event)} className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                    {t('settings.tokenName')}
+                  </span>
+                  <Input
+                    value={newToken.name}
+                    onChange={(event) =>
+                      setNewToken((current) => ({ ...current, name: event.target.value }))
+                    }
+                    required
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                    {t('settings.tokenRole')}
+                  </span>
+                  <Select
+                    value={newToken.role}
+                    onChange={(event) =>
+                      setNewToken((current) => ({
+                        ...current,
+                        role: event.target.value as AccountRole,
+                      }))
+                    }
+                  >
+                    {accountRoles.map((role) => (
+                      <option key={role} value={role}>
+                        {formatEnum('memberRole', role)}
+                      </option>
+                    ))}
+                  </Select>
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                    {t('settings.tokenExpiresOptional')}
+                  </span>
+                  <Input
+                    type="datetime-local"
+                    value={newToken.expiresAt}
+                    onChange={(event) =>
+                      setNewToken((current) => ({ ...current, expiresAt: event.target.value }))
+                    }
+                  />
+                </label>
+              </div>
+              <Button type="submit" variant="primary" loading={creatingToken}>
+                <KeyRound className="h-3.5 w-3.5" />
+                {t('settings.createToken')}
+              </Button>
+            </form>
+          </SettingsPanel>
+
+          {createdToken && (
+            <section
+              aria-live="polite"
+              className="rounded-[var(--radius-md)] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-4"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-semibold text-[var(--status-warning-fg)]">
+                    {t('settings.tokenCreatedOnce')}
+                  </div>
+                  <code className="mt-2 block break-all rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-3 py-2 text-[12px] text-[var(--text-primary)]">
+                    {createdToken}
+                  </code>
+                </div>
+                <Button variant="ghost" size="xs" onClick={() => setCreatedToken(null)}>
+                  {t('common.dismiss')}
+                </Button>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="mt-3"
+                onClick={() => void copyCreatedToken()}
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {t('settings.copyToken')}
+              </Button>
+            </section>
           )}
 
-          {activeSection === 'models' && (
-            <>
-              <SettingsPanel
-                title={t('settings.routingPresets')}
-                description={t('settings.modelRoutingDescription')}
-                action={<Badge variant="attested">{t('settings.credentialBoundary')}</Badge>}
-              >
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[900px] text-left">
-                    <thead>
-                      <tr
-                        className={cn(
-                          'border-b border-[var(--border-default)] text-[12px] text-[var(--text-muted)]',
-                          !isZh && 'uppercase tracking-[0.04em]',
-                        )}
-                      >
-                        <th className="px-3 py-2">{t('common.name')}</th>
-                        <th className="px-3 py-2">{t('settings.coderBackend')}</th>
-                        <th className="px-3 py-2">{t('settings.modelRoute')}</th>
-                        <th className="px-3 py-2">{t('settings.reviewerBackend')}</th>
-                        <th className="px-3 py-2">{t('settings.reviewerRoute')}</th>
-                        <th className="px-3 py-2">{t('settings.wireApi')}</th>
-                        <th className="px-3 py-2">{t('settings.gatewayRoute')}</th>
-                        <th className="px-3 py-2 text-right">{t('common.actions')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(orgSettings.routingPresets ?? []).map((preset) => (
-                        <tr
-                          key={preset.id}
-                          className="border-b border-[var(--border-subtle)] last:border-b-0"
-                        >
+          <SettingsPanel
+            title={t('settings.tokenTable')}
+            description={t('settings.tokenMemoryOnly')}
+            action={
+              <Badge variant="info">
+                {t('common.itemCount', { count: tokensQuery.data?.length ?? 0 })}
+              </Badge>
+            }
+          >
+            {tokensQuery.isLoading ? (
+              <div className="py-8 text-center text-[13px] text-[var(--text-muted)]">
+                {t('common.loading')}
+              </div>
+            ) : tokensQuery.data?.length ? (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[720px] text-left">
+                  <thead>
+                    <tr
+                      className={cn(
+                        'border-b border-[var(--border-default)] text-[12px] text-[var(--text-muted)]',
+                        !isZh && 'uppercase tracking-[0.04em]',
+                      )}
+                    >
+                      <th className="px-3 py-2">{t('settings.tokenName')}</th>
+                      <th className="px-3 py-2">{t('settings.tokenRole')}</th>
+                      <th className="px-3 py-2">{t('settings.tokenStatus')}</th>
+                      <th className="px-3 py-2">{t('settings.tokenLastUsed')}</th>
+                      <th className="px-3 py-2 text-right">{t('common.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tokensQuery.data.map((token) => {
+                      const expired = Boolean(
+                        token.expiresAt && new Date(token.expiresAt).getTime() <= Date.now(),
+                      );
+                      const status = token.revokedAt
+                        ? t('settings.tokenRevoked')
+                        : expired
+                          ? t('settings.tokenExpired')
+                          : t('settings.tokenActive');
+                      return (
+                        <tr key={token.id} className="border-b border-[var(--border-subtle)] last:border-b-0">
                           <td className="px-3 py-3 text-[13px] font-medium text-[var(--text-primary)]">
-                            {preset.name}
+                            {token.name}
                           </td>
-                          <td className="px-3 py-3 font-mono-tabular text-[12px]">{preset.backend}</td>
-                          <td className="px-3 py-3 font-mono-tabular text-[12px]">{preset.model}</td>
-                          <td className="px-3 py-3 font-mono-tabular text-[12px]">
-                            {preset.reviewerBackend || '—'}
+                          <td className="px-3 py-3 text-[12px] text-[var(--text-secondary)]">
+                            {formatEnum('memberRole', token.role)}
                           </td>
-                          <td className="px-3 py-3 font-mono-tabular text-[12px]">
-                            {preset.reviewerModel || '—'}
+                          <td className="px-3 py-3">
+                            <Badge variant={token.revokedAt || expired ? 'neutral' : 'success'}>
+                              {status}
+                            </Badge>
                           </td>
-                          <td className="px-3 py-3 font-mono-tabular text-[12px]">
-                            {preset.wireApi || '—'}
-                          </td>
-                          <td className="px-3 py-3 font-mono-tabular text-[12px]">
-                            {preset.gatewayRoute || '—'}
+                          <td className="px-3 py-3 font-mono-tabular text-[12px] text-[var(--text-muted)]">
+                            {token.lastUsedAt
+                              ? new Date(token.lastUsedAt).toLocaleString(locale)
+                              : t('common.none')}
                           </td>
                           <td className="px-3 py-3 text-right">
                             <Button
-                              size="xs"
                               variant="danger"
-                              onClick={() => void deleteRoutingPreset(preset.id)}
+                              size="xs"
+                              disabled={Boolean(token.revokedAt)}
+                              loading={tokenActionId === token.id}
+                              onClick={() => void revokeToken(token.id)}
                             >
-                              <Trash2 className="h-3 w-3" />
-                              {t('common.delete')}
+                              <Trash2 className="h-3.5 w-3.5" />
+                              {t('settings.revokeToken')}
                             </Button>
                           </td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {(orgSettings.routingPresets ?? []).length === 0 && (
-                  <div className="py-6 text-center text-[13px] text-[var(--text-muted)]">
-                    {t('settings.noRoutingPresets')}
-                  </div>
-                )}
-              </SettingsPanel>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="py-8 text-center text-[13px] text-[var(--text-muted)]">
+                {tokensQuery.error instanceof Error
+                  ? tokensQuery.error.message
+                  : t('settings.noTokens')}
+              </div>
+            )}
+          </SettingsPanel>
+        </>
+      )}
 
-              <SettingsPanel
-                title={t('settings.addRoutingPreset')}
-                description={t('settings.zeroSecretRouting')}
-              >
-                <form onSubmit={(event) => void saveRoutingPreset(event)} className="space-y-4">
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
-                        {t('common.name')}
-                      </span>
-                      <Input
-                        value={routingDraft.name}
-                        onChange={(event) =>
-                          setRoutingDraft((current) => ({ ...current, name: event.target.value }))
-                        }
-                        required
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
-                        {t('settings.coderBackend')}
-                      </span>
-                      <Input
-                        value={routingDraft.backend}
-                        onChange={(event) =>
-                          setRoutingDraft((current) => ({ ...current, backend: event.target.value }))
-                        }
-                        required
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
-                        {t('settings.modelRoute')}
-                      </span>
-                      <Input
-                        value={routingDraft.model}
-                        onChange={(event) =>
-                          setRoutingDraft((current) => ({ ...current, model: event.target.value }))
-                        }
-                        placeholder={t('settings.modelPlaceholder')}
-                        required
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
-                        {t('settings.reviewerBackend')}
-                      </span>
-                      <Input
-                        value={routingDraft.reviewerBackend}
-                        onChange={(event) =>
-                          setRoutingDraft((current) => ({
-                            ...current,
-                            reviewerBackend: event.target.value,
-                          }))
-                        }
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
-                        {t('settings.reviewerRoute')}
-                      </span>
-                      <Input
-                        value={routingDraft.reviewerModel}
-                        onChange={(event) =>
-                          setRoutingDraft((current) => ({
-                            ...current,
-                            reviewerModel: event.target.value,
-                          }))
-                        }
-                        placeholder={t('settings.reviewerModelPlaceholder')}
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
-                        {t('settings.wireApi')}
-                      </span>
-                      <Select
-                        value={routingDraft.wireApi}
-                        onChange={(event) =>
-                          setRoutingDraft((current) => ({ ...current, wireApi: event.target.value }))
-                        }
-                      >
-                        <option value="">{t('common.default')}</option>
-                        <option value="responses">responses</option>
-                        <option value="chat">chat</option>
-                      </Select>
-                    </label>
-                    <label className="block md:col-span-2">
-                      <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
-                        {t('settings.gatewayRoute')}
-                      </span>
-                      <Input
-                        value={routingDraft.gatewayRoute}
-                        onChange={(event) =>
-                          setRoutingDraft((current) => ({
-                            ...current,
-                            gatewayRoute: event.target.value,
-                          }))
-                        }
-                        placeholder="corporate-anthropic"
-                      />
-                    </label>
-                  </div>
-                  <Button type="submit" variant="primary" loading={savingRouting}>
-                    <Plus className="h-3.5 w-3.5" />
-                    {t('settings.createRoutingPreset')}
-                  </Button>
-                </form>
-              </SettingsPanel>
-            </>
-          )}
-
-          {activeSection === 'templates' && <TemplatesPage embedded />}
-
-          {activeSection === 'capacity' && <CapacityPage embedded />}
-
-          {activeSection === 'members' && (
-            <>
-              <SettingsPanel
-                title={t('settings.addMember')}
-                description={t('settings.membersDescription')}
-              >
-                <form onSubmit={(event) => void addMember(event)} className="space-y-4">
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
-                        {t('settings.memberEmail')}
-                      </span>
-                      <Input
-                        type="email"
-                        autoComplete="email"
-                        value={newMember.email}
-                        onChange={(event) =>
-                          setNewMember((current) => ({ ...current, email: event.target.value }))
-                        }
-                        required
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
-                        {t('settings.memberDisplayName')}
-                      </span>
-                      <Input
-                        autoComplete="name"
-                        value={newMember.displayName}
-                        onChange={(event) =>
-                          setNewMember((current) => ({ ...current, displayName: event.target.value }))
-                        }
-                        required
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
-                        {t('settings.memberPassword')}
-                      </span>
-                      <Input
-                        type="password"
-                        autoComplete="new-password"
-                        value={newMember.password}
-                        onChange={(event) =>
-                          setNewMember((current) => ({ ...current, password: event.target.value }))
-                        }
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
-                        {t('settings.memberRole')}
-                      </span>
-                      <Select
-                        value={newMember.role}
-                        onChange={(event) =>
-                          setNewMember((current) => ({
-                            ...current,
-                            role: event.target.value as AccountRole,
-                          }))
-                        }
-                      >
-                        {accountRoles.map((role) => (
-                          <option key={role} value={role}>
-                            {formatEnum('memberRole', role)}
-                          </option>
-                        ))}
-                      </Select>
-                    </label>
-                  </div>
-                  <Button type="submit" variant="primary" loading={addingMember}>
-                    <UserPlus className="h-3.5 w-3.5" />
-                    {t('settings.inviteMember')}
-                  </Button>
-                </form>
-              </SettingsPanel>
-
-              <SettingsPanel
-                title={t('settings.members')}
-                description={t('settings.membersDescription')}
-                action={
-                  <Badge variant="info">
-                    {t('settings.memberCount', { count: membersQuery.data?.length ?? 0 })}
-                  </Badge>
-                }
-              >
-                {membersQuery.isLoading ? (
-                  <div className="py-8 text-center text-[13px] text-[var(--text-muted)]">
-                    {t('common.loading')}
-                  </div>
-                ) : membersQuery.data?.length ? (
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[720px] text-left">
-                      <thead>
-                        <tr
-                          className={cn(
-                            'border-b border-[var(--border-default)] text-[12px] text-[var(--text-muted)]',
-                            !isZh && 'uppercase tracking-[0.04em]',
-                          )}
+      {activeSection === 'repos' && (
+        <>
+          <SettingsPanel
+            title={t('settings.repositories')}
+            description={t('settings.repositoryDescription')}
+            action={<Badge variant="info">{t('common.itemCount', { count: projects.length })}</Badge>}
+          >
+            <div className="space-y-2">
+              {projects.map((project) => {
+                const testResult = projectTestResults[project.id];
+                return (
+                  <div
+                    key={project.id}
+                    className="rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-3.5 py-3"
+                  >
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                          {project.forgeRepoId}
+                        </div>
+                        <div className="truncate font-mono-tabular text-[12px] text-[var(--text-muted)]">
+                          {formatEnum('forgeKind', project.forgeKind)} · {project.forgeInstance} ·{' '}
+                          {project.defaultBranch}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                        <Button size="xs" variant="ghost" onClick={() => setActiveProjectId(project.id)}>
+                          {t('common.select')}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => {
+                            setEditingProjectId(project.id);
+                            setProjectDraft({
+                              forgeInstance: project.forgeInstance,
+                              forgeRepoId: project.forgeRepoId,
+                              defaultBranch: project.defaultBranch,
+                              forgeSecretRef: project.forgeSecretRef ?? '',
+                              localRepoPath: project.localRepoPath ?? '',
+                            });
+                          }}
                         >
-                          <th className="px-3 py-2">{t('settings.memberUser')}</th>
-                          <th className="px-3 py-2">{t('settings.memberEmail')}</th>
-                          <th className="px-3 py-2">{t('settings.memberRole')}</th>
-                          <th className="px-3 py-2 text-right">{t('common.actions')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {membersQuery.data.map((member) => (
-                          <tr
-                            key={member.userId}
-                            className="border-b border-[var(--border-subtle)] last:border-b-0"
+                          {t('common.edit')}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          loading={projectActionId === project.id}
+                          onClick={() => void testProjectConnection(project.id)}
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          {t('settings.testConnection')}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="danger"
+                          loading={projectActionId === project.id}
+                          onClick={() => void removeProject(project.id)}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          {t('common.delete')}
+                        </Button>
+                      </div>
+                    </div>
+
+                    {testResult && (
+                      <div
+                        className={`mt-3 rounded-[var(--radius-sm)] border px-3 py-2 text-[12px] ${
+                          testResult.ok
+                            ? 'border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[var(--status-success-fg)]'
+                            : 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger-fg)]'
+                        }`}
+                      >
+                        <div className="font-medium">
+                          {testResult.ok ? t('settings.connectionVerified') : t('settings.connectionFailed')}
+                        </div>
+                        <div className="mt-1 font-mono-tabular">
+                          {t('settings.connectionLatency')}: {testResult.latencyMs}ms ·{' '}
+                          {t('common.headSha')}: {testResult.headSha || t('common.notAvailable')}
+                        </div>
+                        <div className="mt-0.5">{testResult.message}</div>
+                      </div>
+                    )}
+
+                    {editingProjectId === project.id && (
+                      <form
+                        onSubmit={(event) => void saveProject(event)}
+                        className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] pt-3 md:grid-cols-2"
+                      >
+                        <label className="block">
+                          <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+                            {t('settings.forgeInstance')}
+                          </span>
+                          <Input
+                            value={projectDraft.forgeInstance ?? ''}
+                            onChange={(event) =>
+                              setProjectDraft((current) => ({
+                                ...current,
+                                forgeInstance: event.target.value,
+                              }))
+                            }
+                            required
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+                            {t('settings.repositoryId')}
+                          </span>
+                          <Input
+                            value={projectDraft.forgeRepoId ?? ''}
+                            onChange={(event) =>
+                              setProjectDraft((current) => ({
+                                ...current,
+                                forgeRepoId: event.target.value,
+                              }))
+                            }
+                            required
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+                            {t('settings.defaultBranch')}
+                          </span>
+                          <Input
+                            value={projectDraft.defaultBranch ?? ''}
+                            onChange={(event) =>
+                              setProjectDraft((current) => ({
+                                ...current,
+                                defaultBranch: event.target.value,
+                              }))
+                            }
+                            required
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+                            {t('settings.forgeSecretRef')}
+                          </span>
+                          <Input
+                            value={projectDraft.forgeSecretRef ?? ''}
+                            onChange={(event) =>
+                              setProjectDraft((current) => ({
+                                ...current,
+                                forgeSecretRef: event.target.value,
+                              }))
+                            }
+                            placeholder="env://FORGE_TOKEN"
+                            pattern="^(env|vault|kms)://[^\s]+$"
+                          />
+                        </label>
+                        <label className="block md:col-span-2">
+                          <span className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+                            {t('settings.localRepositoryPath')}
+                          </span>
+                          <Input
+                            value={projectDraft.localRepoPath ?? ''}
+                            onChange={(event) =>
+                              setProjectDraft((current) => ({
+                                ...current,
+                                localRepoPath: event.target.value,
+                              }))
+                            }
+                            placeholder="/workspace/repo"
+                          />
+                        </label>
+                        <div className="flex gap-2 md:col-span-2">
+                          <Button
+                            type="submit"
+                            size="sm"
+                            variant="primary"
+                            loading={projectActionId === project.id}
                           >
-                            <td className="px-3 py-3 text-[13px] font-medium text-[var(--text-primary)]">
-                              {member.user?.displayName ?? member.userId}
-                            </td>
-                            <td className="px-3 py-3 text-[12px] text-[var(--text-secondary)]">
-                              {member.user?.email ?? t('common.unknown')}
-                            </td>
-                            <td className="px-3 py-3">
-                              <Select
-                                aria-label={t('settings.changeRole')}
-                                value={member.role}
-                                disabled={memberActionId === member.userId}
-                                onChange={(event) =>
-                                  void changeMemberRole(
-                                    member.userId,
-                                    event.target.value as AccountRole,
-                                  )
-                                }
-                              >
-                                {accountRoles.map((role) => (
-                                  <option key={role} value={role}>
-                                    {formatEnum('memberRole', role)}
-                                  </option>
-                                ))}
-                              </Select>
-                            </td>
-                            <td className="px-3 py-3 text-right">
-                              <Button
-                                variant="danger"
-                                size="xs"
-                                loading={memberActionId === member.userId}
-                                onClick={() => void removeMember(member.userId)}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                {t('settings.removeMember')}
-                              </Button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                            {t('settings.saveProject')}
+                          </Button>
+                          <Button size="sm" variant="secondary" onClick={() => setEditingProjectId(null)}>
+                            {t('common.cancel')}
+                          </Button>
+                        </div>
+                      </form>
+                    )}
                   </div>
-                ) : (
-                  <div className="py-8 text-center text-[13px] text-[var(--text-muted)]">
-                    {membersQuery.error instanceof Error
-                      ? membersQuery.error.message
-                      : t('settings.noMembers')}
-                  </div>
-                )}
-              </SettingsPanel>
-            </>
-          )}
-
-          {activeSection === 'auth' && (
-            <>
-              <SettingsPanel
-                title={t('settings.auth')}
-                description={t('settings.authDescription')}
-                action={
-                  <Badge variant={accountAuthMode === 'oidc' ? 'attested' : 'neutral'}>
-                    {formatEnum('authMode', accountAuthMode)}
-                  </Badge>
-                }
-              >
-                <div className="space-y-1">
-                  <DetailRow label={t('settings.authMode')} value={formatEnum('authMode', accountAuthMode)} />
-                  <DetailRow label={t('settings.currentUser')} value={user?.displayName ?? auth?.subject ?? t('common.unknown')} />
-                  <DetailRow label={t('settings.userEmail')} value={user?.email ?? t('common.unknown')} />
-                  <DetailRow label={t('auth.organization')} value={auth?.orgId ?? t('common.none')} />
-                  <DetailRow
-                    label={t('settings.membershipRole')}
-                    value={membershipRole ? formatEnum('memberRole', membershipRole) : t('common.none')}
-                  />
-                  <DetailRow
-                    label={t('auth.roles')}
-                    value={
-                      auth?.roles.length
-                        ? auth.roles.map((role) => formatEnum('memberRole', role)).join(', ')
-                        : t('common.none')
-                    }
-                  />
-                  <DetailRow
-                    label={t('settings.oidcVerifier')}
-                    value={authStatus?.oidc.verifierConfigured ? t('settings.configured') : t('settings.notConfigured')}
-                  />
-                  <DetailRow
-                    label={t('settings.oidcBrowser')}
-                    value={authStatus?.oidc.browserConfigured ? t('settings.configured') : t('settings.notConfigured')}
-                  />
+                );
+              })}
+              {projects.length === 0 && (
+                <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-default)] px-4 py-6 text-center text-[13px] text-[var(--text-muted)]">
+                  {t('nav.noRepositories')}
                 </div>
-              </SettingsPanel>
+              )}
+            </div>
+          </SettingsPanel>
 
-              <SettingsPanel
-                title={t('settings.sessionSecurity')}
-                description={t('settings.failClosedAuth')}
-                action={<Badge variant="success">{t('settings.noTenantFallback')}</Badge>}
-              >
-                <div className="flex flex-wrap gap-2">
-                  <Button variant="secondary" onClick={() => void refreshAuth()}>
-                    {t('auth.refreshSession')}
+          <SettingsPanel
+            title={t('settings.addRepository')}
+            description={t('settings.repositoryDescription')}
+          >
+            <form onSubmit={(event) => void handleRegisterRepository(event)} className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                    {t('settings.forgeKind')}
+                  </span>
+                  <Select
+                    value={newProject.forgeKind}
+                    onChange={(event) =>
+                      setNewProject({
+                        ...newProject,
+                        forgeKind: event.target.value as ForgeKind,
+                      })
+                    }
+                  >
+                    <option value="github">GitHub</option>
+                    <option value="ghe">GitHub Enterprise</option>
+                    <option value="gitlab">GitLab</option>
+                    <option value="gitea">Gitea</option>
+                  </Select>
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                    {t('settings.forgeInstance')}
+                  </span>
+                  <Input
+                    value={newProject.forgeInstance}
+                    onChange={(event) =>
+                      setNewProject({ ...newProject, forgeInstance: event.target.value })
+                    }
+                    placeholder="github.com"
+                    required
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                    {t('settings.repositoryId')}
+                  </span>
+                  <Input
+                    value={newProject.forgeRepoId}
+                    onChange={(event) =>
+                      setNewProject({ ...newProject, forgeRepoId: event.target.value })
+                    }
+                    placeholder="org/repository"
+                    required
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                    {t('settings.defaultBranch')}
+                  </span>
+                  <Input
+                    value={newProject.defaultBranch}
+                    onChange={(event) =>
+                      setNewProject({ ...newProject, defaultBranch: event.target.value })
+                    }
+                    placeholder="main"
+                  />
+                </label>
+              </div>
+              <label className="block">
+                <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                  {t('settings.forgeSecretRef')}
+                </span>
+                <Input
+                  value={newProject.forgeSecretRef}
+                  onChange={(event) =>
+                    setNewProject({ ...newProject, forgeSecretRef: event.target.value })
+                  }
+                  placeholder="env://FORGE_TOKEN"
+                  pattern="^(env|vault|kms)://[^\s]+$"
+                />
+                <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
+                  {t('settings.secretRefHelp')}
+                </span>
+              </label>
+              <label className="block">
+                <span className="mb-1.5 block text-[13px] text-[var(--text-secondary)]">
+                  {t('settings.localRepositoryPath')}
+                </span>
+                <Input
+                  value={newProject.localRepoPath}
+                  onChange={(event) =>
+                    setNewProject({ ...newProject, localRepoPath: event.target.value })
+                  }
+                  placeholder="/workspace/repo"
+                />
+              </label>
+              <Button type="submit" variant="primary" loading={savingRepo}>
+                {t('settings.addRepository')}
+              </Button>
+            </form>
+          </SettingsPanel>
+        </>
+      )}
+
+      {activeSection === 'integrations' && (
+        <SettingsPanel
+          title={t('settings.issueSources')}
+          description={t('settings.issueSourceDescription')}
+          action={
+            <Badge variant="info">
+              {t('common.itemCount', { count: trackersQuery.data?.length ?? 0 })}
+            </Badge>
+          }
+        >
+          <form onSubmit={(event) => void saveTracker(event)} className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <label className="block">
+                <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                  {t('settings.integrationKind')}
+                </span>
+                <Select
+                  value={trackerDraft.trackerKind}
+                  onChange={(event) =>
+                    setTrackerDraft((current) => ({
+                      ...current,
+                      trackerKind: event.target.value as TrackerKind,
+                    }))
+                  }
+                >
+                  <option value="jira">Jira</option>
+                  <option value="linear">Linear</option>
+                  <option value="github">GitHub</option>
+                  <option value="gitlab">GitLab</option>
+                  <option value="gitea">Gitea</option>
+                </Select>
+              </label>
+              <label className="block">
+                <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                  {t('settings.integrationName')}
+                </span>
+                <Input
+                  value={trackerDraft.name}
+                  onChange={(event) =>
+                    setTrackerDraft((current) => ({ ...current, name: event.target.value }))
+                  }
+                  required
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                  {t('settings.baseUrl')}
+                </span>
+                <Input
+                  type="url"
+                  value={trackerDraft.baseUrl}
+                  onChange={(event) =>
+                    setTrackerDraft((current) => ({ ...current, baseUrl: event.target.value }))
+                  }
+                  placeholder="https://issues.example.test"
+                  required
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                  {t('settings.secretRef')}
+                </span>
+                <Input
+                  value={trackerDraft.secretRef}
+                  onChange={(event) =>
+                    setTrackerDraft((current) => ({ ...current, secretRef: event.target.value }))
+                  }
+                  placeholder="env://JIRA_TOKEN"
+                  pattern="^(env|vault|kms)://[^\s]+$"
+                  required
+                />
+                <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
+                  {t('settings.secretRefHelp')}
+                </span>
+              </label>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={trackerDraft.enabled}
+                  onChange={(event) =>
+                    setTrackerDraft((current) => ({ ...current, enabled: event.target.checked }))
+                  }
+                />
+                {t('settings.trackerEnabled')}
+              </label>
+              <div className="flex gap-2">
+                {editingTrackerId && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setEditingTrackerId(null);
+                      setTrackerDraft({
+                        trackerKind: 'jira',
+                        name: '',
+                        baseUrl: '',
+                        secretRef: '',
+                        enabled: true,
+                      });
+                    }}
+                  >
+                    {t('common.cancel')}
                   </Button>
-                  {accountAuthMode !== 'dev' && (
-                    <Button
-                      variant="danger"
-                      loading={signingOut}
-                      onClick={() => void signOut()}
+                )}
+                <Button type="submit" variant="primary" loading={savingTracker}>
+                  <Plus className="h-3.5 w-3.5" />
+                  {editingTrackerId ? t('settings.saveTracker') : t('settings.addTracker')}
+                </Button>
+              </div>
+            </div>
+          </form>
+
+          <div className="mt-5 space-y-2">
+            {trackersQuery.data?.map((tracker) => {
+              const testResult = trackerTestResults[tracker.id];
+              return (
+                <div
+                  key={tracker.id}
+                  className="rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] p-3.5"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                          {tracker.name}
+                        </span>
+                        <Badge variant={tracker.enabled ? 'success' : 'neutral'}>
+                          {tracker.enabled ? t('common.enabled') : t('common.disabled')}
+                        </Badge>
+                      </div>
+                      <div className="mt-1 truncate text-[12px] text-[var(--text-secondary)]">
+                        {tracker.trackerKind} · {tracker.baseUrl}
+                      </div>
+                      <code className="mt-1 block truncate text-[11px] text-[var(--text-muted)]">
+                        {tracker.secretRef}
+                      </code>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                      <Button size="xs" variant="secondary" onClick={() => editTracker(tracker)}>
+                        {t('common.edit')}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        loading={trackerActionId === tracker.id}
+                        onClick={() => void testTracker(tracker.id)}
+                      >
+                        {t('settings.testConnection')}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        loading={trackerActionId === tracker.id}
+                        onClick={() => void toggleTracker(tracker)}
+                      >
+                        {tracker.enabled ? t('settings.disable') : t('settings.enable')}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="danger"
+                        loading={trackerActionId === tracker.id}
+                        onClick={() => void removeTracker(tracker.id)}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        {t('common.delete')}
+                      </Button>
+                    </div>
+                  </div>
+                  {testResult && (
+                    <div
+                      className={`mt-2 text-[12px] ${
+                        testResult.ok
+                          ? 'text-[var(--status-success-fg)]'
+                          : 'text-[var(--status-danger-fg)]'
+                      }`}
                     >
-                      {t('auth.signOut')}
-                    </Button>
+                      {testResult.ok
+                        ? t('settings.connectionVerified')
+                        : t('settings.connectionFailed')}
+                      · {testResult.latencyMs}ms · {testResult.message}
+                    </div>
                   )}
                 </div>
-              </SettingsPanel>
-            </>
-          )}
-        </main>
-      </div>
+              );
+            })}
+            {!trackersQuery.data?.length && (
+              <div
+                className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-default)] px-4 py-6 text-center text-[13px] text-[var(--text-muted)]"
+              >
+                {t('settings.noTrackers')}
+              </div>
+            )}
+          </div>
+        </SettingsPanel>
+      )}
+
+      {activeSection === 'models' && (
+        <>
+          <SettingsPanel
+            title={t('settings.routingPresets')}
+            description={t('settings.modelRoutingDescription')}
+            action={<Badge variant="attested">{t('settings.credentialBoundary')}</Badge>}
+          >
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[900px] text-left">
+                <thead>
+                  <tr
+                    className={cn(
+                      'border-b border-[var(--border-default)] text-[12px] text-[var(--text-muted)]',
+                      !isZh && 'uppercase tracking-[0.04em]',
+                    )}
+                  >
+                    <th className="px-3 py-2">{t('common.name')}</th>
+                    <th className="px-3 py-2">{t('settings.coderBackend')}</th>
+                    <th className="px-3 py-2">{t('settings.modelRoute')}</th>
+                    <th className="px-3 py-2">{t('settings.reviewerBackend')}</th>
+                    <th className="px-3 py-2">{t('settings.reviewerRoute')}</th>
+                    <th className="px-3 py-2">{t('settings.wireApi')}</th>
+                    <th className="px-3 py-2">{t('settings.gatewayRoute')}</th>
+                    <th className="px-3 py-2 text-right">{t('common.actions')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(orgSettings.routingPresets ?? []).map((preset) => (
+                    <tr
+                      key={preset.id}
+                      className="border-b border-[var(--border-subtle)] last:border-b-0"
+                    >
+                      <td className="px-3 py-3 text-[13px] font-medium text-[var(--text-primary)]">
+                        {preset.name}
+                      </td>
+                      <td className="px-3 py-3 font-mono-tabular text-[12px]">{preset.backend}</td>
+                      <td className="px-3 py-3 font-mono-tabular text-[12px]">{preset.model}</td>
+                      <td className="px-3 py-3 font-mono-tabular text-[12px]">
+                        {preset.reviewerBackend || '—'}
+                      </td>
+                      <td className="px-3 py-3 font-mono-tabular text-[12px]">
+                        {preset.reviewerModel || '—'}
+                      </td>
+                      <td className="px-3 py-3 font-mono-tabular text-[12px]">
+                        {preset.wireApi || '—'}
+                      </td>
+                      <td className="px-3 py-3 font-mono-tabular text-[12px]">
+                        {preset.gatewayRoute || '—'}
+                      </td>
+                      <td className="px-3 py-3 text-right">
+                        <Button
+                          size="xs"
+                          variant="danger"
+                          onClick={() => void deleteRoutingPreset(preset.id)}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          {t('common.delete')}
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {(orgSettings.routingPresets ?? []).length === 0 && (
+              <div className="py-6 text-center text-[13px] text-[var(--text-muted)]">
+                {t('settings.noRoutingPresets')}
+              </div>
+            )}
+          </SettingsPanel>
+
+          <SettingsPanel
+            title={t('settings.addRoutingPreset')}
+            description={t('settings.zeroSecretRouting')}
+          >
+            <form onSubmit={(event) => void saveRoutingPreset(event)} className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                    {t('common.name')}
+                  </span>
+                  <Input
+                    value={routingDraft.name}
+                    onChange={(event) =>
+                      setRoutingDraft((current) => ({ ...current, name: event.target.value }))
+                    }
+                    required
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                    {t('settings.coderBackend')}
+                  </span>
+                  <Input
+                    value={routingDraft.backend}
+                    onChange={(event) =>
+                      setRoutingDraft((current) => ({ ...current, backend: event.target.value }))
+                    }
+                    required
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                    {t('settings.modelRoute')}
+                  </span>
+                  <Input
+                    value={routingDraft.model}
+                    onChange={(event) =>
+                      setRoutingDraft((current) => ({ ...current, model: event.target.value }))
+                    }
+                    placeholder={t('settings.modelPlaceholder')}
+                    required
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                    {t('settings.reviewerBackend')}
+                  </span>
+                  <Input
+                    value={routingDraft.reviewerBackend}
+                    onChange={(event) =>
+                      setRoutingDraft((current) => ({
+                        ...current,
+                        reviewerBackend: event.target.value,
+                      }))
+                    }
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                    {t('settings.reviewerRoute')}
+                  </span>
+                  <Input
+                    value={routingDraft.reviewerModel}
+                    onChange={(event) =>
+                      setRoutingDraft((current) => ({
+                        ...current,
+                        reviewerModel: event.target.value,
+                      }))
+                    }
+                    placeholder={t('settings.reviewerModelPlaceholder')}
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                    {t('settings.wireApi')}
+                  </span>
+                  <Select
+                    value={routingDraft.wireApi}
+                    onChange={(event) =>
+                      setRoutingDraft((current) => ({ ...current, wireApi: event.target.value }))
+                    }
+                  >
+                    <option value="">{t('common.default')}</option>
+                    <option value="responses">responses</option>
+                    <option value="chat">chat</option>
+                  </Select>
+                </label>
+                <label className="block md:col-span-2">
+                  <span className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+                    {t('settings.gatewayRoute')}
+                  </span>
+                  <Input
+                    value={routingDraft.gatewayRoute}
+                    onChange={(event) =>
+                      setRoutingDraft((current) => ({
+                        ...current,
+                        gatewayRoute: event.target.value,
+                      }))
+                    }
+                    placeholder="corporate-anthropic"
+                  />
+                </label>
+              </div>
+              <Button type="submit" variant="primary" loading={savingRouting}>
+                <Plus className="h-3.5 w-3.5" />
+                {t('settings.createRoutingPreset')}
+              </Button>
+            </form>
+          </SettingsPanel>
+        </>
+      )}
+
+      {activeSection === 'templates' && <TemplatesPage embedded />}
+
+      {activeSection === 'capacity' && <CapacityPage embedded />}
+
+      {activeSection === 'members' && (
+        <>
+          <SettingsPanel
+            title={t('settings.addMember')}
+            description={t('settings.membersDescription')}
+          >
+            <form onSubmit={(event) => void addMember(event)} className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                    {t('settings.memberEmail')}
+                  </span>
+                  <Input
+                    type="email"
+                    autoComplete="email"
+                    value={newMember.email}
+                    onChange={(event) =>
+                      setNewMember((current) => ({ ...current, email: event.target.value }))
+                    }
+                    required
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                    {t('settings.memberDisplayName')}
+                  </span>
+                  <Input
+                    autoComplete="name"
+                    value={newMember.displayName}
+                    onChange={(event) =>
+                      setNewMember((current) => ({ ...current, displayName: event.target.value }))
+                    }
+                    required
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                    {t('settings.memberPassword')}
+                  </span>
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    value={newMember.password}
+                    onChange={(event) =>
+                      setNewMember((current) => ({ ...current, password: event.target.value }))
+                    }
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+                    {t('settings.memberRole')}
+                  </span>
+                  <Select
+                    value={newMember.role}
+                    onChange={(event) =>
+                      setNewMember((current) => ({
+                        ...current,
+                        role: event.target.value as AccountRole,
+                      }))
+                    }
+                  >
+                    {accountRoles.map((role) => (
+                      <option key={role} value={role}>
+                        {formatEnum('memberRole', role)}
+                      </option>
+                    ))}
+                  </Select>
+                </label>
+              </div>
+              <Button type="submit" variant="primary" loading={addingMember}>
+                <UserPlus className="h-3.5 w-3.5" />
+                {t('settings.inviteMember')}
+              </Button>
+            </form>
+          </SettingsPanel>
+
+          <SettingsPanel
+            title={t('settings.members')}
+            description={t('settings.membersDescription')}
+            action={
+              <Badge variant="info">
+                {t('settings.memberCount', { count: membersQuery.data?.length ?? 0 })}
+              </Badge>
+            }
+          >
+            {membersQuery.isLoading ? (
+              <div className="py-8 text-center text-[13px] text-[var(--text-muted)]">
+                {t('common.loading')}
+              </div>
+            ) : membersQuery.data?.length ? (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[720px] text-left">
+                  <thead>
+                    <tr
+                      className={cn(
+                        'border-b border-[var(--border-default)] text-[12px] text-[var(--text-muted)]',
+                        !isZh && 'uppercase tracking-[0.04em]',
+                      )}
+                    >
+                      <th className="px-3 py-2">{t('settings.memberUser')}</th>
+                      <th className="px-3 py-2">{t('settings.memberEmail')}</th>
+                      <th className="px-3 py-2">{t('settings.memberRole')}</th>
+                      <th className="px-3 py-2 text-right">{t('common.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {membersQuery.data.map((member) => (
+                      <tr
+                        key={member.userId}
+                        className="border-b border-[var(--border-subtle)] last:border-b-0"
+                      >
+                        <td className="px-3 py-3 text-[13px] font-medium text-[var(--text-primary)]">
+                          {member.user?.displayName ?? member.userId}
+                        </td>
+                        <td className="px-3 py-3 text-[12px] text-[var(--text-secondary)]">
+                          {member.user?.email ?? t('common.unknown')}
+                        </td>
+                        <td className="px-3 py-3">
+                          <Select
+                            aria-label={t('settings.changeRole')}
+                            value={member.role}
+                            disabled={memberActionId === member.userId}
+                            onChange={(event) =>
+                              void changeMemberRole(
+                                member.userId,
+                                event.target.value as AccountRole,
+                              )
+                            }
+                          >
+                            {accountRoles.map((role) => (
+                              <option key={role} value={role}>
+                                {formatEnum('memberRole', role)}
+                              </option>
+                            ))}
+                          </Select>
+                        </td>
+                        <td className="px-3 py-3 text-right">
+                          <Button
+                            variant="danger"
+                            size="xs"
+                            loading={memberActionId === member.userId}
+                            onClick={() => void removeMember(member.userId)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {t('settings.removeMember')}
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="py-8 text-center text-[13px] text-[var(--text-muted)]">
+                {membersQuery.error instanceof Error
+                  ? membersQuery.error.message
+                  : t('settings.noMembers')}
+              </div>
+            )}
+          </SettingsPanel>
+        </>
+      )}
+
+      {activeSection === 'auth' && (
+        <>
+          <SettingsPanel
+            title={t('settings.auth')}
+            description={t('settings.authDescription')}
+            action={
+              <Badge variant={accountAuthMode === 'oidc' ? 'attested' : 'neutral'}>
+                {formatEnum('authMode', accountAuthMode)}
+              </Badge>
+            }
+          >
+            <div className="space-y-1">
+              <DetailRow label={t('settings.authMode')} value={formatEnum('authMode', accountAuthMode)} />
+              <DetailRow label={t('settings.currentUser')} value={user?.displayName ?? auth?.subject ?? t('common.unknown')} />
+              <DetailRow label={t('settings.userEmail')} value={user?.email ?? t('common.unknown')} />
+              <DetailRow label={t('auth.organization')} value={auth?.orgId ?? t('common.none')} />
+              <DetailRow
+                label={t('settings.membershipRole')}
+                value={membershipRole ? formatEnum('memberRole', membershipRole) : t('common.none')}
+              />
+              <DetailRow
+                label={t('auth.roles')}
+                value={
+                  auth?.roles.length
+                    ? auth.roles.map((role) => formatEnum('memberRole', role)).join(', ')
+                    : t('common.none')
+                }
+              />
+              <DetailRow
+                label={t('settings.oidcVerifier')}
+                value={authStatus?.oidc.verifierConfigured ? t('settings.configured') : t('settings.notConfigured')}
+              />
+              <DetailRow
+                label={t('settings.oidcBrowser')}
+                value={authStatus?.oidc.browserConfigured ? t('settings.configured') : t('settings.notConfigured')}
+              />
+            </div>
+          </SettingsPanel>
+
+          <SettingsPanel
+            title={t('settings.sessionSecurity')}
+            description={t('settings.failClosedAuth')}
+            action={<Badge variant="success">{t('settings.noTenantFallback')}</Badge>}
+          >
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => void refreshAuth()}>
+                {t('auth.refreshSession')}
+              </Button>
+              {accountAuthMode !== 'dev' && (
+                <Button
+                  variant="danger"
+                  loading={signingOut}
+                  onClick={() => void signOut()}
+                >
+                  {t('auth.signOut')}
+                </Button>
+              )}
+            </div>
+          </SettingsPanel>
+        </>
+      )}
     </div>
   );
 }

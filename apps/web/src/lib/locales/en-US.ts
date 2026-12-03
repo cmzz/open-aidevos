@@ -492,6 +492,11 @@ export const enUS = {
 
   'settings.title': 'System Settings',
   'settings.subtitle': 'Configure language, access, integrations, model routing, workflows, capacity, and authentication.',
+  'settings.backToWorkspace': 'Back to workspace',
+  'settings.group.personal': 'Personal',
+  'settings.group.integrations': 'Integrations',
+  'settings.group.engine': 'Delivery Engine',
+  'settings.group.organization': 'Organization',
   'settings.section.general': 'General & language',
   'settings.section.tokens': 'Personal access tokens',
   'settings.section.repos': 'Repositories & Git platforms',
