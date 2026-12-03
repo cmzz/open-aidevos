@@ -271,6 +271,363 @@ export const ProductTopologySchema = z.object({
 });
 export type ProductTopology = z.infer<typeof ProductTopologySchema>;
 
+export const RequirementStatusSchema = z.enum([
+  'draft',
+  'in_review',
+  'confirmed',
+  'in_delivery',
+  'delivered',
+  'archived',
+]);
+export type RequirementStatus = z.infer<typeof RequirementStatusSchema>;
+
+export const RequirementSourceSchema = z.enum(['cli', 'web', 'api', 'import']);
+export type RequirementSource = z.infer<typeof RequirementSourceSchema>;
+
+export const RequirementPrioritySchema = z.enum(['P0', 'P1', 'P2', 'P3']);
+export type RequirementPriority = z.infer<typeof RequirementPrioritySchema>;
+
+export const RequirementDefectStatusSchema = z.enum([
+  'open',
+  'in_progress',
+  'resolved',
+  'closed',
+]);
+export type RequirementDefectStatus = z.infer<typeof RequirementDefectStatusSchema>;
+
+export const RequirementCommentTargetKindSchema = z.enum([
+  'snapshot_section',
+  'defect',
+]);
+export type RequirementCommentTargetKind = z.infer<
+  typeof RequirementCommentTargetKindSchema
+>;
+
+const RequirementIdSchema = z.string().min(1);
+const RequirementTimestampSchema = z.string().min(1);
+const RequirementVersionLabelSchema = z.string().trim().min(1).max(100);
+const RequirementSlugSchema = z
+  .string()
+  .min(1)
+  .max(63)
+  .regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+const RequirementModuleSchema = z.string().trim().max(200);
+const RequirementNotesSchema = z.string().max(20000);
+const RequirementTagsSchema = z.array(z.string().trim().min(1).max(64)).max(64);
+const RequirementUriSchema = z.string().min(1).max(2000);
+const RequirementPathSchema = z.string().trim().min(1).max(1000);
+const RequirementTextSchema = z.string().max(20000);
+const RequirementWarningsSchema = z.array(z.record(z.string(), z.unknown())).max(200);
+const RequirementChangedSectionsSchema = z
+  .array(z.record(z.string(), z.unknown()))
+  .max(500);
+
+export const RequirementAttachmentSchema = z.object({
+  id: z.string().min(1).max(200),
+  objectUri: RequirementUriSchema,
+  sha256: Sha256HexSchema,
+  filename: z.string().trim().min(1).max(255),
+  contentType: z.string().trim().min(1).max(255),
+  sizeBytes: z.number().int().nonnegative(),
+});
+export type RequirementAttachment = z.infer<typeof RequirementAttachmentSchema>;
+
+export const RequirementSnapshotFileSchema = z.object({
+  path: RequirementPathSchema,
+  objectUri: RequirementUriSchema,
+  sha256: Sha256HexSchema,
+  contentType: z.string().trim().min(1).max(255),
+  sizeBytes: z.number().int().nonnegative(),
+});
+export type RequirementSnapshotFile = z.infer<typeof RequirementSnapshotFileSchema>;
+
+export const RequirementSchema = z.object({
+  orgId: RequirementIdSchema,
+  productId: RequirementIdSchema,
+  id: RequirementIdSchema,
+  slug: RequirementSlugSchema,
+  status: RequirementStatusSchema,
+  latestVersionLabel: RequirementVersionLabelSchema.nullable(),
+  latestSnapshotId: RequirementIdSchema.nullable(),
+  confirmedSnapshotId: RequirementIdSchema.nullable(),
+  archived: z.boolean(),
+  notes: RequirementNotesSchema,
+  module: RequirementModuleSchema,
+  businessTags: RequirementTagsSchema,
+  createdAt: RequirementTimestampSchema,
+  updatedAt: RequirementTimestampSchema,
+});
+export type Requirement = z.infer<typeof RequirementSchema>;
+
+export const CreateRequirementInputSchema = z.object({
+  orgId: RequirementIdSchema,
+  productId: RequirementIdSchema,
+  id: RequirementIdSchema.optional(),
+  slug: RequirementSlugSchema,
+  status: RequirementStatusSchema.optional(),
+  notes: RequirementNotesSchema.optional(),
+  module: RequirementModuleSchema.optional(),
+  businessTags: RequirementTagsSchema.optional(),
+});
+export type CreateRequirementInput = z.infer<typeof CreateRequirementInputSchema>;
+
+export const UpdateRequirementInputSchema = z.object({
+  orgId: RequirementIdSchema,
+  requirementId: RequirementIdSchema,
+  baseSnapshotId: RequirementIdSchema.nullable().optional(),
+  slug: RequirementSlugSchema.optional(),
+  status: RequirementStatusSchema.optional(),
+  notes: RequirementNotesSchema.optional(),
+  module: RequirementModuleSchema.optional(),
+  businessTags: RequirementTagsSchema.optional(),
+  archived: z.boolean().optional(),
+});
+export type UpdateRequirementInput = z.infer<typeof UpdateRequirementInputSchema>;
+
+export const RequirementSnapshotSchema = z.object({
+  orgId: RequirementIdSchema,
+  requirementId: RequirementIdSchema,
+  id: RequirementIdSchema,
+  requestId: z.string().min(1).max(200),
+  versionLabel: RequirementVersionLabelSchema,
+  baseSnapshotId: RequirementIdSchema.nullable(),
+  snapshotSha: Sha256HexSchema,
+  manifestUri: RequirementUriSchema,
+  aiContextUri: z.string().max(2000),
+  entryPrdPath: RequirementPathSchema,
+  entryDemoPath: z.string().max(1000),
+  filesManifest: z.array(RequirementSnapshotFileSchema),
+  changeSummary: RequirementTextSchema,
+  changeReason: RequirementTextSchema,
+  source: RequirementSourceSchema,
+  warnings: RequirementWarningsSchema,
+  changedSections: RequirementChangedSectionsSchema,
+  submittedByUserId: RequirementIdSchema,
+  createdAt: RequirementTimestampSchema,
+});
+export type RequirementSnapshot = z.infer<typeof RequirementSnapshotSchema>;
+
+export const CreateRequirementSnapshotInputSchema = z.object({
+  orgId: RequirementIdSchema,
+  requirementId: RequirementIdSchema,
+  id: RequirementIdSchema.optional(),
+  requestId: z.string().min(1).max(200),
+  versionLabel: RequirementVersionLabelSchema,
+  baseSnapshotId: RequirementIdSchema.nullable(),
+  snapshotSha: Sha256HexSchema,
+  manifestUri: RequirementUriSchema,
+  aiContextUri: z.string().max(2000).optional(),
+  entryPrdPath: RequirementPathSchema,
+  entryDemoPath: z.string().max(1000).optional(),
+  filesManifest: z.array(RequirementSnapshotFileSchema).optional(),
+  changeSummary: RequirementTextSchema.optional(),
+  changeReason: RequirementTextSchema.optional(),
+  source: RequirementSourceSchema.optional(),
+  warnings: RequirementWarningsSchema.optional(),
+  changedSections: RequirementChangedSectionsSchema.optional(),
+  submittedByUserId: RequirementIdSchema,
+});
+export type CreateRequirementSnapshotInput = z.infer<
+  typeof CreateRequirementSnapshotInputSchema
+>;
+
+export const PublishRequirementSnapshotInputSchema =
+  CreateRequirementSnapshotInputSchema;
+export type PublishRequirementSnapshotInput = CreateRequirementSnapshotInput;
+
+export const RequirementConfirmationSchema = z.object({
+  orgId: RequirementIdSchema,
+  id: RequirementIdSchema,
+  snapshotId: RequirementIdSchema,
+  snapshotSha: Sha256HexSchema,
+  actorUserId: RequirementIdSchema,
+  createdAt: RequirementTimestampSchema,
+});
+export type RequirementConfirmation = z.infer<typeof RequirementConfirmationSchema>;
+
+export const CreateRequirementConfirmationInputSchema = z.object({
+  orgId: RequirementIdSchema,
+  id: RequirementIdSchema.optional(),
+  snapshotId: RequirementIdSchema,
+  snapshotSha: Sha256HexSchema,
+  actorUserId: RequirementIdSchema,
+});
+export type CreateRequirementConfirmationInput = z.infer<
+  typeof CreateRequirementConfirmationInputSchema
+>;
+
+export const RequirementDefectSchema = z.object({
+  orgId: RequirementIdSchema,
+  requirementId: RequirementIdSchema,
+  id: RequirementIdSchema,
+  snapshotId: RequirementIdSchema.nullable(),
+  title: z.string().trim().min(1).max(300),
+  description: RequirementTextSchema,
+  priority: RequirementPrioritySchema,
+  status: RequirementDefectStatusSchema,
+  attachments: z.array(RequirementAttachmentSchema).max(8),
+  linkedIssueIntakeId: RequirementIdSchema.nullable(),
+  createdByUserId: RequirementIdSchema,
+  createdAt: RequirementTimestampSchema,
+  updatedAt: RequirementTimestampSchema,
+});
+export type RequirementDefect = z.infer<typeof RequirementDefectSchema>;
+
+export const CreateRequirementDefectInputSchema = z.object({
+  orgId: RequirementIdSchema,
+  requirementId: RequirementIdSchema,
+  id: RequirementIdSchema.optional(),
+  snapshotId: RequirementIdSchema.nullable().optional(),
+  title: z.string().trim().min(1).max(300),
+  description: RequirementTextSchema.optional(),
+  priority: RequirementPrioritySchema.optional(),
+  status: RequirementDefectStatusSchema.optional(),
+  attachments: z.array(RequirementAttachmentSchema).optional(),
+  linkedIssueIntakeId: RequirementIdSchema.nullable().optional(),
+  createdByUserId: RequirementIdSchema,
+});
+export type CreateRequirementDefectInput = z.infer<
+  typeof CreateRequirementDefectInputSchema
+>;
+
+export const UpdateRequirementDefectInputSchema = z.object({
+  orgId: RequirementIdSchema,
+  defectId: RequirementIdSchema,
+  title: z.string().trim().min(1).max(300).optional(),
+  description: RequirementTextSchema.optional(),
+  priority: RequirementPrioritySchema.optional(),
+  status: RequirementDefectStatusSchema.optional(),
+  attachments: z.array(RequirementAttachmentSchema).optional(),
+  linkedIssueIntakeId: RequirementIdSchema.nullable().optional(),
+});
+export type UpdateRequirementDefectInput = z.infer<
+  typeof UpdateRequirementDefectInputSchema
+>;
+
+export const AppendRequirementDefectAttachmentsInputSchema = z.object({
+  orgId: RequirementIdSchema,
+  defectId: RequirementIdSchema,
+  attachments: z.array(RequirementAttachmentSchema).min(1).max(8),
+});
+export type AppendRequirementDefectAttachmentsInput = z.infer<
+  typeof AppendRequirementDefectAttachmentsInputSchema
+>;
+
+export const RequirementCommentSchema = z
+  .object({
+    orgId: RequirementIdSchema,
+    id: RequirementIdSchema,
+    targetKind: RequirementCommentTargetKindSchema,
+    snapshotId: RequirementIdSchema.nullable(),
+    requirementId: RequirementIdSchema,
+    defectId: RequirementIdSchema.nullable(),
+    parentId: RequirementIdSchema.nullable(),
+    documentPath: z.string().max(1000),
+    sectionAnchor: z.string().max(500),
+    sectionTitle: z.string().max(500),
+    quote: z.string().max(2000),
+    body: z.string().trim().min(1).max(20000),
+    attachments: z.array(RequirementAttachmentSchema),
+    resolved: z.boolean(),
+    resolvedByUserId: RequirementIdSchema.nullable(),
+    resolvedAt: RequirementTimestampSchema.nullable(),
+    authorUserId: RequirementIdSchema,
+    editedAt: RequirementTimestampSchema.nullable(),
+    createdAt: RequirementTimestampSchema,
+  })
+  .superRefine((comment, ctx) => {
+    const sectionTarget =
+      comment.targetKind === 'snapshot_section' &&
+      comment.snapshotId !== null &&
+      comment.defectId === null;
+    const defectTarget =
+      comment.targetKind === 'defect' &&
+      comment.defectId !== null &&
+      comment.snapshotId === null;
+    if (!sectionTarget && !defectTarget) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Comment targets must be mutually exclusive',
+      });
+    }
+    if (comment.parentId !== null && comment.targetKind !== 'snapshot_section') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Replies are only allowed on snapshot sections',
+      });
+    }
+    if (comment.parentId !== null && (comment.quote !== '' || comment.resolved)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Replies cannot carry a quote or resolved state',
+      });
+    }
+  });
+export type RequirementComment = z.infer<typeof RequirementCommentSchema>;
+
+export const CreateRequirementCommentInputSchema = z
+  .object({
+    orgId: RequirementIdSchema,
+    id: RequirementIdSchema.optional(),
+    targetKind: RequirementCommentTargetKindSchema,
+    snapshotId: RequirementIdSchema.nullable().optional(),
+    requirementId: RequirementIdSchema,
+    defectId: RequirementIdSchema.nullable().optional(),
+    parentId: RequirementIdSchema.nullable().optional(),
+    documentPath: z.string().max(1000).optional(),
+    sectionAnchor: z.string().max(500).optional(),
+    sectionTitle: z.string().max(500).optional(),
+    quote: z.string().max(2000).optional(),
+    body: z.string().trim().min(1).max(20000),
+    attachments: z.array(RequirementAttachmentSchema).optional(),
+    authorUserId: RequirementIdSchema,
+  })
+  .superRefine((comment, ctx) => {
+    const snapshotId = comment.snapshotId ?? null;
+    const defectId = comment.defectId ?? null;
+    const parentId = comment.parentId ?? null;
+    const sectionTarget =
+      comment.targetKind === 'snapshot_section' && snapshotId !== null && defectId === null;
+    const defectTarget =
+      comment.targetKind === 'defect' && defectId !== null && snapshotId === null;
+    if (!sectionTarget && !defectTarget) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Comment targets must be mutually exclusive',
+      });
+    }
+    if (parentId !== null && comment.targetKind !== 'snapshot_section') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Replies are only allowed on snapshot sections',
+      });
+    }
+    if (parentId !== null && (comment.quote ?? '') !== '') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Replies cannot carry a quote',
+      });
+    }
+  });
+export type CreateRequirementCommentInput = z.infer<
+  typeof CreateRequirementCommentInputSchema
+>;
+
+export const UpdateRequirementCommentInputSchema = z.object({
+  orgId: RequirementIdSchema,
+  commentId: RequirementIdSchema,
+  body: z.string().trim().min(1).max(20000).optional(),
+  quote: z.string().max(2000).optional(),
+  attachments: z.array(RequirementAttachmentSchema).optional(),
+  resolved: z.boolean().optional(),
+  resolvedByUserId: RequirementIdSchema.nullable().optional(),
+  resolvedAt: RequirementTimestampSchema.nullable().optional(),
+  editedAt: RequirementTimestampSchema.nullable().optional(),
+});
+export type UpdateRequirementCommentInput = z.infer<
+  typeof UpdateRequirementCommentInputSchema
+>;
+
 export interface BlobRef {
   digest: string;
   uri: string;
