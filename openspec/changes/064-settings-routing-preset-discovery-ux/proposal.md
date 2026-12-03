@@ -42,7 +42,7 @@ In `SettingsLayout.tsx`:
   - Replace free-text `<Input>` for `backend` with a `<Select>` populated from discovered `backends`.
   - Replace free-text `<Input>` for `reviewerBackend` with a `<Select>` offering a default empty option (`Same as coding backend` / `同编码后端`) plus all discovered `backends`.
   - Pair `model` and `reviewerModel` inputs with backend-linked `<datalist>` options and clickable quick-pick recommendation chips (derived from the selected backend's `recommendedModels` and runtime defaults) while keeping free-text entry for custom upstream model aliases.
-  - Clarify the `wireApi` `<Select>` options (`Auto default`, `OpenAI Responses API`, `Chat Completions API`) and display a subtle hint when the selected coding backend has `supportsWireApi === false`.
+  - Keep the `wireApi` `<Select>` options `<option value="responses">responses</option>` and `<option value="chat">chat</option>` (preserving existing regression assertions) alongside the fixed `接口协议 (Wire API)` label and a subtle hint when the selected coding backend has `supportsWireApi === false`.
   - Replace the plain `gatewayRoute` `<Input>` with a `<Select>` populated from discovered `gateway.routes` (labeled with route ID and protocol), plus `Default gateway route` and `Custom route ID...` (which reveals a text `<Input>` only when selected), alongside a compact gateway status indicator.
   - Wire the same discovered backend options and model `<datalist>` suggestions into the `general` defaults panel (`defaultBackend`, `defaultModel`, `defaultReviewerModel`).
 - Export pure helper functions from `SettingsLayout.tsx` (such as resolving recommended models for a backend and deriving gateway route selection mode) so frontend unit tests can verify them deterministically.
@@ -59,8 +59,7 @@ In `SettingsLayout.tsx`:
 
 ## Verification
 
-- `pnpm --filter @aidevos-open/control-plane typecheck`
+- `pnpm build`
+- `pnpm typecheck`
 - `pnpm --filter @aidevos-open/control-plane test`
-- `pnpm --filter @aidevos-open/web typecheck`
 - `pnpm --filter @aidevos-open/web test`
-- `pnpm --filter @aidevos-open/web build`
