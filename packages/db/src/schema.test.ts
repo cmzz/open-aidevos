@@ -4,13 +4,14 @@ import { describe, expect, it } from 'vitest';
 import { getMigrationsDir, listMigrationFiles } from './index.js';
 
 describe('@aidevos-open/db greenfield schema invariants', () => {
-  it('maintains exactly 20 domain tables, zero billing tables, FORCE RLS, and issue lineage', () => {
+  it('maintains exactly 21 domain tables, zero billing tables, FORCE RLS, and issue lineage', () => {
     const files = listMigrationFiles();
     expect(files).toEqual([
       '0001_initial.sql',
       '0002_runtime_hardening.sql',
       '0003_issue_intake.sql',
       '0004_accounts_and_settings.sql',
+      '0005_review_comments.sql',
     ]);
 
     const sql1 = fs.readFileSync(path.join(getMigrationsDir(), '0001_initial.sql'), 'utf8');
@@ -20,7 +21,11 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       path.join(getMigrationsDir(), '0004_accounts_and_settings.sql'),
       'utf8',
     );
-    const combinedSql = `${sql1}\n${sql2}\n${sql3}\n${sql4}`;
+    const sql5 = fs.readFileSync(
+      path.join(getMigrationsDir(), '0005_review_comments.sql'),
+      'utf8',
+    );
+    const combinedSql = `${sql1}\n${sql2}\n${sql3}\n${sql4}\n${sql5}`;
 
     const createdTables = [...combinedSql.matchAll(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?([a-z_]+)\s*\(/g)].map(
       (m) => m[1],
@@ -48,6 +53,7 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       'api_tokens',
       'org_settings',
       'tracker_connections',
+      'review_comments',
     ]);
 
     expect(combinedSql).not.toMatch(/billing_|payment_intents|delivery_packages|delivery_reservations/i);
@@ -98,5 +104,11 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
     expect(sql4).toMatch(/token_hash text NOT NULL UNIQUE CHECK/);
     expect(sql4).toMatch(/password_hash text/);
     expect(sql4).toMatch(/secret_ref text NOT NULL/);
+    expect(sql5).toMatch(/CREATE TABLE review_comments \(/);
+    expect(sql5).toMatch(/ALTER TABLE review_comments ENABLE ROW LEVEL SECURITY/);
+    expect(sql5).toMatch(/ALTER TABLE review_comments FORCE ROW LEVEL SECURITY/);
+    expect(sql5).toMatch(/CREATE POLICY review_comments_org_isolation ON review_comments/);
+    expect(sql5).toMatch(/GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO aidevos_app/);
+    expect(sql5).toMatch(/ALTER DEFAULT PRIVILEGES IN SCHEMA public/);
   });
 });

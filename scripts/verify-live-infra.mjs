@@ -52,27 +52,28 @@ async function main() {
     await waitForPg(ADMIN_URL);
     adminPool = createDbPool(ADMIN_URL);
 
-    // 1. Apply all four migrations & verify idempotency
+    // 1. Create the restricted app role first so migration 0005 proves its
+    // upgrade grants are sufficient without any manual table grants.
+    await adminPool.query(`
+      CREATE ROLE aidevos_app LOGIN PASSWORD 'aidevos_app' NOSUPERUSER NOBYPASSRLS;
+    `);
+
+    // 2. Apply all five migrations & verify idempotency
     const applied1 = await runMigrations(adminPool);
     assert(
-      applied1.length === 4 &&
+      applied1.length === 5 &&
         applied1[0] === '0001_initial' &&
         applied1[1] === '0002_runtime_hardening' &&
         applied1[2] === '0003_issue_intake' &&
-        applied1[3] === '0004_accounts_and_settings',
-      `Expected all four migrations applied, got ${applied1}`,
+        applied1[3] === '0004_accounts_and_settings' &&
+        applied1[4] === '0005_review_comments',
+      `Expected all five migrations applied, got ${applied1}`,
     );
     const applied2 = await runMigrations(adminPool);
     assert(applied2.length === 0, 'Second migration pass must be idempotent no-op');
-    console.log('[live-verify] PASS: All four migrations applied cleanly & idempotently on Postgres 16');
+    console.log('[live-verify] PASS: All five migrations and app-role grants applied cleanly & idempotently');
 
-    // 2. Create non-superuser role without BYPASSRLS to prove true RLS isolation
-    await adminPool.query(`
-      CREATE ROLE aidevos_app LOGIN PASSWORD 'aidevos_app' NOSUPERUSER NOBYPASSRLS;
-      GRANT USAGE ON SCHEMA public TO aidevos_app;
-      GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aidevos_app;
-      GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO aidevos_app;
-    `);
+    // 3. Use the non-superuser role without BYPASSRLS to prove true RLS isolation
     appPool = createDbPool(APP_URL);
 
     const orgA = crypto.randomUUID();
@@ -116,7 +117,7 @@ async function main() {
     assert(visibleToA.length === 1 && visibleToA[0] === projA, `RLS leak! Org A saw ${visibleToA}`);
     console.log('[live-verify] PASS: PostgreSQL RLS strictly isolates Org A vs Org B under NOBYPASSRLS role');
 
-    // 3. Verify issue_intakes RLS isolation under the NOBYPASSRLS app role
+    // 4. Verify issue_intakes RLS isolation under the NOBYPASSRLS app role
     const issueA = crypto.randomUUID();
     const issueB = crypto.randomUUID();
     await withOrgTransaction(appPool, orgA, async (c) => {
@@ -145,7 +146,48 @@ async function main() {
     );
     console.log('[live-verify] PASS: issue_intakes RLS isolates Org A vs Org B under NOBYPASSRLS role');
 
-    // 4. Account and PAT tables must enforce the same strict organization boundary
+    // 5. Human review comments use forced org RLS and app-role upgrade grants
+    const reviewMeta = await adminPool.query(
+      `SELECT relrowsecurity, relforcerowsecurity
+       FROM pg_class
+       WHERE oid = 'public.review_comments'::regclass`,
+    );
+    assert(
+      reviewMeta.rows.length === 1 &&
+        reviewMeta.rows[0].relrowsecurity === true &&
+        reviewMeta.rows[0].relforcerowsecurity === true,
+      'review_comments must enable and force row-level security',
+    );
+    const reviewA = crypto.randomUUID();
+    const reviewB = crypto.randomUUID();
+    const reviewRunId = crypto.randomUUID();
+    await withOrgTransaction(appPool, orgA, async (c) => {
+      await c.query(
+        `INSERT INTO review_comments
+           (org_id, id, run_id, generation, file_path, line_number, body, author_subject)
+         VALUES ($1, $2, $3, 1, 'src/a.ts', 12, 'Org A review', 'reviewer-a')`,
+        [orgA, reviewA, reviewRunId],
+      );
+    });
+    await withOrgTransaction(appPool, orgB, async (c) => {
+      await c.query(
+        `INSERT INTO review_comments
+           (org_id, id, run_id, generation, file_path, line_number, body, author_subject)
+         VALUES ($1, $2, $3, 1, 'src/b.ts', 21, 'Org B review', 'reviewer-b')`,
+        [orgB, reviewB, reviewRunId],
+      );
+    });
+    const visibleReviewsToA = await withOrgTransaction(appPool, orgA, async (c) => {
+      const res = await c.query(`SELECT id FROM review_comments`);
+      return res.rows.map((row) => row.id);
+    });
+    assert(
+      visibleReviewsToA.length === 1 && visibleReviewsToA[0] === reviewA,
+      `review_comments RLS leak! Org A saw ${visibleReviewsToA}`,
+    );
+    console.log('[live-verify] PASS: review_comments FORCE RLS and aidevos_app grants verified');
+
+    // 6. Account and PAT tables must enforce the same strict organization boundary
     const userA = crypto.randomUUID();
     const userB = crypto.randomUUID();
     await adminPool.query(
@@ -193,7 +235,7 @@ async function main() {
     );
     console.log('[live-verify] PASS: org_memberships and api_tokens RLS isolate organizations under NOBYPASSRLS role');
 
-    // 5. Append-only audit trigger check
+    // 7. Append-only audit trigger check
     await repo.appendAuditEvent({
       orgId: orgA,
       eventType: 'live_test_event',
@@ -210,7 +252,7 @@ async function main() {
     assert(mutationRejected, 'audit_events DELETE must be rejected by append-only trigger');
     console.log('[live-verify] PASS: Append-only trigger blocks audit_events mutation');
 
-    // 6. Real PgOrchestrationRepository run + FOR UPDATE SKIP LOCKED claim + lease fencing
+    // 8. Real PgOrchestrationRepository run + FOR UPDATE SKIP LOCKED claim + lease fencing
     const specId = crypto.randomUUID();
     const tplId = crypto.randomUUID();
     const runId = crypto.randomUUID();
@@ -292,7 +334,7 @@ async function main() {
     assert(staleRenew === false, 'Stale epoch lease renewal must be rejected');
     console.log('[live-verify] PASS: PgOrchestrationRepository claim + fenced lease renewal verified on Postgres 16');
 
-    // 7. Real DockerSandboxProvider hardened container (--network=none, uid=10001, zero secrets, 0 leaks)
+    // 9. Real DockerSandboxProvider hardened container (--network=none, uid=10001, zero secrets, 0 leaks)
     const workerId = `live-verify-${Date.now()}`;
     const docker = new DockerSandboxProvider({ workerId });
     const handle = await docker.start({
