@@ -259,7 +259,7 @@ export function ProductsPage(): React.ReactElement {
     e.preventDefault();
     setErrorMessage(null);
     try {
-      const res = await apiJson<{ product: ProductItem }>('/api/v1/products', {
+      const res = await apiJson<{ product?: ProductItem } & Partial<ProductItem>>('/api/v1/products', {
         method: 'POST',
         body: JSON.stringify({
           slug: newProdSlug.trim().toLowerCase(),
@@ -267,13 +267,14 @@ export function ProductsPage(): React.ReactElement {
           businessLine: newProdLine.trim(),
         }),
       });
+      const created = res.product ?? (res as ProductItem);
       setShowNewProduct(false);
       setNewProdSlug('');
       setNewProdName('');
       setNewProdLine('');
       await refreshProducts();
-      setSelectedProductId(res.product.id);
-      setStatusMessage(isZh ? `已创建产品 ${res.product.name}` : `Created product ${res.product.name}`);
+      setSelectedProductId(created.id);
+      setStatusMessage(isZh ? `已创建产品 ${created.name}` : `Created product ${created.name}`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to create product');
     }

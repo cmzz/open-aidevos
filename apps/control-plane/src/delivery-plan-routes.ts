@@ -73,7 +73,12 @@ export function registerDeliveryPlanRoutes(
   app.post('/api/v1/delivery-plans', async (request, reply) => {
     if (!requireRole(request, deps, 'maintainer', reply)) return;
     const orgId = deps.resolveOrgId(request);
-    const body = (request.body ?? {}) as Record<string, unknown>;
+    const rawBody = request.body as Record<string, unknown> | undefined;
+    const body = (
+      rawBody && typeof rawBody === 'object' && '__parsed' in rawBody
+        ? rawBody.__parsed
+        : rawBody ?? {}
+    ) as Record<string, unknown>;
     const productId = String(body.productId ?? '').trim();
     const requirementId = String(body.requirementId ?? '').trim();
     const snapshotId = String(body.snapshotId ?? '').trim();
