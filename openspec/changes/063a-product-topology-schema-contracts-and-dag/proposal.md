@@ -16,6 +16,7 @@ Introduce the database, contracts, topological DAG validator, and repository fou
 - `packages/db/src/product-repo.ts`
 - `packages/db/src/index.ts`
 - `packages/db/src/product-repo.test.ts`
+- `packages/db/src/schema.test.ts`
 
 ## Non-Goals
 - Does NOT wire Control Plane HTTP routes yet (handled immediately in `063b-product-topology-control-plane-routes`).
