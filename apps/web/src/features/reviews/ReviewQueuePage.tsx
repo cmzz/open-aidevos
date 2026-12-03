@@ -19,11 +19,13 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { useToast } from '../../components/ui/Toast';
 import { formatRunKindBadge } from '../../issue-pipeline';
 import { cn } from '../../lib/cn';
+import { useI18n } from '../../lib/i18n';
 import { useWorkspace } from '../../lib/workspace';
 import { stripAnsiCodes } from '../../log-format';
 
 export function ReviewQueuePage(): React.ReactElement {
   const { api, runs } = useWorkspace();
+  const { formatEnum, isZh, t } = useI18n();
   const { pushToast } = useToast();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -51,7 +53,7 @@ export function ReviewQueuePage(): React.ReactElement {
 
   async function handleDecision(approve: boolean): Promise<void> {
     if (!evidenceView || !evidenceView.run.headSha || !evidenceView.run.diffSha) {
-      pushToast('err', 'Fail-Closed: exact head_sha and diff_sha are required.');
+      pushToast('err', t('errors.publicationBlocked'));
       return;
     }
     setDeciding(approve ? 'approve' : 'reject');
@@ -70,7 +72,7 @@ export function ReviewQueuePage(): React.ReactElement {
           : `Rejected ${evidenceView.run.specChangeKey} (g${evidenceView.run.generation}).`,
       );
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Decision failed.');
+      pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
     } finally {
       setDeciding(null);
     }
@@ -81,11 +83,11 @@ export function ReviewQueuePage(): React.ReactElement {
       <div className="p-6 max-w-[1200px] mx-auto">
         <EmptyState
           icon={CheckSquare}
-          title="Review Queue is clear"
-          description="No delivery runs are currently waiting at a Human Gate. Verified candidates will appear here automatically."
+          title={t('runs.reviewEmpty.title')}
+          description={t('runs.reviewEmpty.description')}
           action={
-            <Button variant="secondary" size="sm" onClick={() => navigate('/fleet')}>
-              Open Fleet Tower
+            <Button variant="secondary" size="sm" onClick={() => navigate('/runs')}>
+              {t('runs.executionHall')}
             </Button>
           }
         />
@@ -98,8 +100,10 @@ export function ReviewQueuePage(): React.ReactElement {
       {/* Left Queue Pane */}
       <aside className="w-[310px] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--surface-sidebar)]/50 overflow-y-auto p-3 space-y-2">
         <div className="px-2 py-1 flex items-center justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--text-muted)]">
-            Human Gate Queue
+          <span
+            className={`text-[12px] font-semibold text-[var(--text-muted)] ${isZh ? '' : 'uppercase tracking-[0.05em]'}`}
+          >
+            {t('runs.reviewQueue')}
           </span>
           <Badge variant="warning">{awaitingRuns.length}</Badge>
         </div>
@@ -125,10 +129,13 @@ export function ReviewQueuePage(): React.ReactElement {
               </div>
               <div className="mt-1.5 flex items-center gap-1.5">
                 <Badge variant={formatRunKindBadge(run.runKind) === 'SPEC' ? 'attested' : 'info'}>
-                  {formatRunKindBadge(run.runKind)}
+                  {formatRunKindBadge(run.runKind) === 'SPEC'
+                    ? t('runs.specBadge')
+                    : t('runs.implBadge')}
                 </Badge>
-                <span className="font-mono-tabular text-[11px] text-[var(--text-muted)] truncate">
-                  {run.headSha?.slice(0, 10) ?? 'pending'}
+                <Badge variant="warning">{formatEnum('runState', run.state)}</Badge>
+                <span className="font-mono-tabular text-[12px] text-[var(--text-muted)] truncate">
+                  {run.headSha?.slice(0, 10) ?? t('common.pending')}
                 </span>
               </div>
             </button>
@@ -140,7 +147,7 @@ export function ReviewQueuePage(): React.ReactElement {
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
           {evidenceQuery.isLoading || !evidenceView ? (
-            <div className="text-[13px] text-[var(--text-muted)]">Loading SHA-bound evidence...</div>
+            <div className="text-[13px] text-[var(--text-muted)]">{t('common.loading')}</div>
           ) : (
             <>
               <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -149,20 +156,20 @@ export function ReviewQueuePage(): React.ReactElement {
                     {evidenceView.run.specChangeKey}
                   </h1>
                   <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-                    Human Gate review bound to exact generation, head_sha, and canonical diff_sha.
+                    {t('workbench.manualReview')}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
                   <Button variant="secondary" size="sm" onClick={() => setArtifactDrawerOpen(true)}>
                     <FileText className="h-3.5 w-3.5" />
-                    Artifacts &amp; Audit
+                    {t('runs.artifacts')}
                   </Button>
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => navigate(`/runs/${evidenceView.run.id}/g/${evidenceView.run.generation}`)}
                   >
-                    Full Workbench
+                    {t('workbench.title')}
                     <ExternalLink className="h-3.5 w-3.5" />
                   </Button>
                 </div>
@@ -186,7 +193,8 @@ export function ReviewQueuePage(): React.ReactElement {
         {evidenceView && (
           <div className="shrink-0 border-t border-[var(--border-default)] bg-[var(--surface-sidebar)] px-6 py-3 flex items-center justify-between gap-3">
             <div className="text-[12px] text-[var(--text-secondary)] font-mono-tabular truncate">
-              Binding: g{evidenceView.run.generation} · HEAD {evidenceView.run.headSha?.slice(0, 10) ?? '—'} · DIFF{' '}
+              {t('common.generation')}: {t('runs.generationLabel', { generation: evidenceView.run.generation })} ·{' '}
+              {t('common.headSha')} {evidenceView.run.headSha?.slice(0, 10) ?? '—'} · {t('common.diffSha')}{' '}
               {evidenceView.run.diffSha?.slice(0, 12) ?? '—'}
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -197,7 +205,7 @@ export function ReviewQueuePage(): React.ReactElement {
                 onClick={() => void handleDecision(false)}
               >
                 <XCircle className="h-3.5 w-3.5" />
-                Reject
+                {t('issues.action.returnForRevision')}
               </Button>
               <Button
                 variant="primary"
@@ -207,7 +215,7 @@ export function ReviewQueuePage(): React.ReactElement {
                 onClick={() => void handleDecision(true)}
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                Approve &amp; Publish PR/MR
+                {t('runs.approveAndPublish')}
               </Button>
             </div>
           </div>
@@ -218,15 +226,17 @@ export function ReviewQueuePage(): React.ReactElement {
       <Drawer
         open={artifactDrawerOpen}
         onOpenChange={setArtifactDrawerOpen}
-        title="Artifacts & Audit Trail"
+        title={t('runs.artifacts')}
         subtitle={evidenceView?.run.specChangeKey}
         width="lg"
       >
         {evidenceView && (
           <div className="space-y-5">
             <div>
-              <h3 className="text-[12px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)] mb-2">
-                Verification Gates
+              <h3
+                className={`mb-2 text-[12px] font-semibold text-[var(--text-muted)] ${isZh ? '' : 'uppercase tracking-[0.04em]'}`}
+              >
+                {t('runs.verification')}
               </h3>
               <div className="space-y-2">
                 {evidenceView.evidence
@@ -237,10 +247,10 @@ export function ReviewQueuePage(): React.ReactElement {
                       className="rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] overflow-hidden"
                     >
                       <summary className="px-3 py-2 text-[12px] font-mono-tabular cursor-pointer">
-                        {v.slot} · exit={String(v.payload?.exitCode ?? '?')}
+                        {t('runs.evidenceSlot')}: {v.slot} · exit={String(v.payload?.exitCode ?? '?')}
                       </summary>
                       <pre className="p-3 border-t border-[var(--border-subtle)] text-[11.5px] font-mono-tabular overflow-x-auto text-[var(--text-secondary)]">
-                        {stripAnsiCodes(String(v.payload?.logs ?? 'No stdout captured'))}
+                        {stripAnsiCodes(String(v.payload?.logs ?? t('common.none')))}
                       </pre>
                     </details>
                   ))}
@@ -248,8 +258,10 @@ export function ReviewQueuePage(): React.ReactElement {
             </div>
 
             <div>
-              <h3 className="text-[12px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)] mb-2">
-                Immutable Audit Trail ({evidenceView.auditEvents.length})
+              <h3
+                className={`mb-2 text-[12px] font-semibold text-[var(--text-muted)] ${isZh ? '' : 'uppercase tracking-[0.04em]'}`}
+              >
+                {t('runs.auditTrail')} ({evidenceView.auditEvents.length})
               </h3>
               <div className="space-y-1.5">
                 {evidenceView.auditEvents.map((ev) => (
@@ -259,9 +271,11 @@ export function ReviewQueuePage(): React.ReactElement {
                   >
                     <div>
                       <code className="font-mono-tabular text-[var(--text-primary)]">{ev.eventType}</code>{' '}
-                      <span className="text-[var(--text-muted)]">by {ev.actorSubject}</span>
+                    <span className="text-[var(--text-muted)]">
+                      {t('common.createdBy')} {ev.actorSubject}
+                    </span>
                     </div>
-                    <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                    <span className="font-mono-tabular text-[12px] text-[var(--text-muted)]">
                       {new Date(ev.createdAt).toLocaleTimeString()}
                     </span>
                   </div>

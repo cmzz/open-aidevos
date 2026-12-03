@@ -6,14 +6,14 @@ import { AuthGate } from './components/shell/AuthGate';
 import { ToastProvider } from './components/ui/Toast';
 import { RunWorkbenchPage } from './features/cockpit/RunWorkbenchPage';
 import { FleetPage } from './features/fleet/FleetPage';
-import { CapacityPage } from './features/governance/CapacityPage';
-import { TemplatesPage } from './features/governance/TemplatesPage';
 import { IssuesPage } from './features/issues/IssuesPage';
 import { ReviewQueuePage } from './features/reviews/ReviewQueuePage';
+import { SettingsLayout } from './features/settings/SettingsLayout';
 import { SpecsPage } from './features/specs/SpecsPage';
 import { AuthProvider, useAuth } from './lib/auth';
+import { I18nProvider, useI18n } from './lib/i18n';
 import { ThemeProvider } from './lib/theme';
-import { WorkspaceProvider } from './lib/workspace';
+import { resolveSettingsPath, WorkspaceProvider } from './lib/workspace';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -26,11 +26,12 @@ const queryClient = new QueryClient({
 
 function ConsoleRoutes(): React.ReactElement {
   const { loading, requiresLogin } = useAuth();
+  const { t } = useI18n();
 
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--surface-canvas)] text-[13px] text-[var(--text-muted)]">
-        Connecting to aidevos-open Control Plane...
+        {t('common.loading')}
       </div>
     );
   }
@@ -43,16 +44,29 @@ function ConsoleRoutes(): React.ReactElement {
     <WorkspaceProvider>
       <Routes>
         <Route element={<AppShell />}>
-          <Route index element={<Navigate to="/fleet" replace />} />
-          <Route path="/fleet" element={<FleetPage />} />
-          <Route path="/reviews" element={<ReviewQueuePage />} />
+          <Route index element={<Navigate to="/runs" replace />} />
+          <Route path="/inbox" element={<ReviewQueuePage />} />
+          <Route path="/runs" element={<FleetPage />} />
           <Route path="/specs" element={<SpecsPage />} />
           <Route path="/issues" element={<IssuesPage />} />
+          <Route
+            path="/settings"
+            element={<Navigate to={resolveSettingsPath('general')} replace />}
+          />
+          <Route path="/settings/:section" element={<SettingsLayout />} />
           <Route path="/runs/:runId" element={<RunWorkbenchPage />} />
           <Route path="/runs/:runId/g/:generation" element={<RunWorkbenchPage />} />
-          <Route path="/templates" element={<TemplatesPage />} />
-          <Route path="/capacity" element={<CapacityPage />} />
-          <Route path="*" element={<Navigate to="/fleet" replace />} />
+          <Route path="/fleet" element={<Navigate to="/runs" replace />} />
+          <Route path="/reviews" element={<Navigate to="/inbox" replace />} />
+          <Route
+            path="/templates"
+            element={<Navigate to={resolveSettingsPath('templates')} replace />}
+          />
+          <Route
+            path="/capacity"
+            element={<Navigate to={resolveSettingsPath('capacity')} replace />}
+          />
+          <Route path="*" element={<Navigate to="/runs" replace />} />
         </Route>
       </Routes>
     </WorkspaceProvider>
@@ -62,15 +76,17 @@ function ConsoleRoutes(): React.ReactElement {
 export function App(): React.ReactElement {
   return (
     <ThemeProvider>
-      <QueryClientProvider client={queryClient}>
-        <ToastProvider>
-          <AuthProvider>
-            <BrowserRouter>
-              <ConsoleRoutes />
-            </BrowserRouter>
-          </AuthProvider>
-        </ToastProvider>
-      </QueryClientProvider>
+      <I18nProvider>
+        <QueryClientProvider client={queryClient}>
+          <ToastProvider>
+            <AuthProvider>
+              <BrowserRouter>
+                <ConsoleRoutes />
+              </BrowserRouter>
+            </AuthProvider>
+          </ToastProvider>
+        </QueryClientProvider>
+      </I18nProvider>
     </ThemeProvider>
   );
 }

@@ -10,9 +10,9 @@ import { useToast } from '../../components/ui/Toast';
 import {
   extractDecomposedChangeKeys,
   extractSpecRevisionGeneration,
-  formatIntakePhaseLabel,
   formatIssueSourceBadge,
 } from '../../issue-pipeline';
+import { useI18n } from '../../lib/i18n';
 import type { IssueIntake } from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
 
@@ -80,6 +80,7 @@ function readTriageSummary(value: unknown): TriageSummary | null {
 
 export function IssuesPage(): React.ReactElement {
   const { api, activeProject, activeProjectId, openSettings } = useWorkspace();
+  const { formatEnum, t } = useI18n();
   const { pushToast } = useToast();
   const queryClient = useQueryClient();
 
@@ -112,9 +113,9 @@ export function IssuesPage(): React.ReactElement {
       ]);
       setTriggerOpen(false);
       setIssueNumber('');
-      pushToast('ok', `Triggered '${action}' for Issue #${cleanNum}.`);
+      pushToast('ok', t('common.success'));
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : `Failed to run ${action} on Issue #${cleanNum}.`);
+      pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
     } finally {
       setPendingKey(null);
     }
@@ -150,9 +151,9 @@ export function IssuesPage(): React.ReactElement {
       setDecomposeOpen(false);
       setDecomposeTarget(null);
       setChildTitles('');
-      pushToast('ok', `Decomposed Issue #${issueNumber} into ${children.length} child OpenSpecs.`);
+      pushToast('ok', t('issues.decompose'));
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : `Failed to decompose Issue #${issueNumber}.`);
+      pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
     } finally {
       setPendingKey(null);
     }
@@ -163,11 +164,11 @@ export function IssuesPage(): React.ReactElement {
       <div className="p-6 max-w-[1200px] mx-auto">
         <EmptyState
           icon={Layers}
-          title="No repository selected"
-          description="Register a Git repository to track upstream Issue → Spec Authoring → Implementation lineage."
+          title={t('nav.noRepositories')}
+          description={t('issues.subtitle')}
           action={
             <Button variant="primary" size="sm" onClick={() => openSettings('repos')}>
-              Register Repository
+              {t('settings.addRepository')}
             </Button>
           }
         />
@@ -180,31 +181,31 @@ export function IssuesPage(): React.ReactElement {
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            Issue Intake Pipeline
+            {t('issues.title')}
           </h1>
           <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
-            Org-isolated upstream issue triage, spec-authoring PR lineage, and automatic implementation dispatch.
+            {t('issues.subtitle')}
           </p>
         </div>
         <Button variant="primary" size="sm" onClick={() => setTriggerOpen(true)}>
           <Plus className="h-3.5 w-3.5" />
-          Trigger Issue Action
+          {t('issues.triggerAction')}
         </Button>
       </div>
 
       {intakesQuery.isLoading ? (
         <div className="surface-card p-8 text-center text-[13px] text-[var(--text-muted)]">
-          Loading issue intakes...
+          {t('common.loading')}
         </div>
       ) : intakes.length === 0 ? (
         <EmptyState
           icon={Layers}
-          title="No active issue intakes"
-          description="Trigger triage or spec authoring on an existing Forge issue number to reserve a change key and start the pipeline."
+          title={t('issues.empty.title')}
+          description={t('issues.empty.description')}
           action={
             <Button variant="primary" size="sm" onClick={() => setTriggerOpen(true)}>
               <Plus className="h-3.5 w-3.5" />
-              Trigger Issue Action
+              {t('issues.triggerAction')}
             </Button>
           }
         />
@@ -230,12 +231,15 @@ export function IssuesPage(): React.ReactElement {
                     </span>
                     <Badge variant="neutral">{formatIssueSourceBadge(intake.sourceKind)}</Badge>
                     <Badge variant={badgeVariantForPhase(intake.phase)} dot>
-                      {formatIntakePhaseLabel(intake.phase)}
+                      {formatEnum('intakePhase', intake.phase)}
                     </Badge>
-                    {intake.autoImplRequested && <Badge variant="accent">AUTO_IMPL</Badge>}
+                    {intake.autoImplRequested && (
+                      <Badge variant="accent">{t('issues.autoImplementation')}</Badge>
+                    )}
                     {triageSummary && (
                       <Badge variant={triageSummary.confidence === 'HIGH' ? 'success' : 'warning'}>
-                        TRIAGE {triageSummary.classification.toUpperCase()} · {triageSummary.confidence}
+                        {t('issues.investigation')} · {triageSummary.classification} ·{' '}
+                        {triageSummary.confidence}
                       </Badge>
                     )}
                   </div>
@@ -244,15 +248,21 @@ export function IssuesPage(): React.ReactElement {
                     <code className="font-mono-tabular rounded-[var(--radius-xs)] bg-[var(--surface-recessed)] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11.5px] text-[var(--text-primary)]">
                       {intake.reservedChangeKey}
                     </code>
-                    <Badge variant="info">{intake.profile.toUpperCase()}</Badge>
+                    <Badge variant="info">
+                      {intake.profile === 'feature'
+                        ? t('issues.featureProfile')
+                        : t('issues.bugProfile')}
+                    </Badge>
                     {specGen !== null && (
-                      <span className="font-mono-tabular text-[11.5px] text-[var(--text-muted)]">
-                        spec-pr g{specGen}
+                      <span className="font-mono-tabular text-[12px] text-[var(--text-muted)]">
+                        {t('issues.nextGeneration')}: g{specGen}
                       </span>
                     )}
                     {decomposed.length > 0 && (
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-mono-tabular text-[11.5px] text-[var(--text-muted)]">1 → N</span>
+                        <span className="font-mono-tabular text-[12px] text-[var(--text-muted)]">
+                          {t('issues.decompose')}
+                        </span>
                         {decomposed.map((changeKey) => (
                           <Badge key={changeKey} variant="info">
                             {changeKey}
@@ -267,7 +277,7 @@ export function IssuesPage(): React.ReactElement {
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 text-[var(--status-info-fg)] hover:underline"
                       >
-                        Draft Spec PR
+                        {t('issues.viewSpec')}
                         <ExternalLink className="h-3 w-3" />
                       </a>
                     )}
@@ -278,7 +288,7 @@ export function IssuesPage(): React.ReactElement {
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 text-[var(--status-info-fg)] hover:underline"
                       >
-                        Forge Issue
+                        {t('issues.externalLink')}
                         <ExternalLink className="h-3 w-3" />
                       </a>
                     )}
@@ -286,24 +296,28 @@ export function IssuesPage(): React.ReactElement {
 
                   {triageSummary && (
                     <details className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-recessed)]">
-                      <summary className="flex items-center justify-between gap-2 px-2.5 py-1.5 cursor-pointer text-[11.5px] text-[var(--text-secondary)]">
-                        <span className="font-medium text-[var(--text-primary)]">Triage Summary</span>
+                      <summary className="flex items-center justify-between gap-2 px-2.5 py-1.5 cursor-pointer text-[12px] text-[var(--text-secondary)]">
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {t('issues.investigation')}
+                        </span>
                         <span className="font-mono-tabular">
-                          {triageSummary.classification.toUpperCase()} · {triageSummary.confidence}
+                          {triageSummary.classification} · {triageSummary.confidence}
                         </span>
                       </summary>
-                      <div className="border-t border-[var(--border-subtle)] px-2.5 py-2 space-y-2 text-[11.5px]">
+                      <div className="border-t border-[var(--border-subtle)] px-2.5 py-2 space-y-2 text-[12px]">
                         <p className="text-[var(--text-secondary)]">
-                          {triageSummary.summary || 'No narrative summary recorded.'}
+                          {triageSummary.summary || t('common.none')}
                         </p>
                         {triageSummary.citations.length > 0 && (
                           <div className="flex items-start gap-2">
-                            <span className="text-[var(--text-muted)] shrink-0">Evidence</span>
+                            <span className="text-[var(--text-muted)] shrink-0">
+                              {t('issues.citations')}
+                            </span>
                             <div className="flex items-center gap-1.5 flex-wrap">
                               {triageSummary.citations.map((citation) => (
                                 <code
                                   key={citation}
-                                  className="font-mono-tabular rounded-[var(--radius-xs)] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-primary)]"
+                                  className="font-mono-tabular rounded-[var(--radius-xs)] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)]"
                                 >
                                   {citation}
                                 </code>
@@ -313,7 +327,9 @@ export function IssuesPage(): React.ReactElement {
                         )}
                         {triageSummary.questions.length > 0 && (
                           <div className="flex items-start gap-2">
-                            <span className="text-[var(--text-muted)] shrink-0">Questions</span>
+                            <span className="text-[var(--text-muted)] shrink-0">
+                              {t('issues.clarifyingQuestions')}
+                            </span>
                             <span className="text-[var(--text-secondary)]">
                               {triageSummary.questions.join(' · ')}
                             </span>
@@ -333,7 +349,7 @@ export function IssuesPage(): React.ReactElement {
                     onClick={() => void runIssueAction(intake.issueNumber, 'triage')}
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    Triage
+                    {t('issues.action.triggerTriage')}
                   </Button>
                   <Button
                     size="sm"
@@ -347,7 +363,7 @@ export function IssuesPage(): React.ReactElement {
                     }}
                   >
                     <GitFork className="h-3.5 w-3.5" />
-                    Decompose (1 {'->'} N)
+                    {t('issues.decompose')}
                   </Button>
                   <Button
                     size="sm"
@@ -357,7 +373,7 @@ export function IssuesPage(): React.ReactElement {
                     onClick={() => void runIssueAction(intake.issueNumber, 'author-spec')}
                   >
                     <Play className="h-3.5 w-3.5" />
-                    Author Spec
+                    {t('issues.action.authorSpec')}
                   </Button>
                 </div>
               </div>
@@ -370,8 +386,8 @@ export function IssuesPage(): React.ReactElement {
       <Modal
         open={triggerOpen}
         onOpenChange={setTriggerOpen}
-        title="Trigger Upstream Issue Action"
-        description="Start a Triage investigation or dispatch a spec-authoring PR for an issue in the active repository."
+        title={t('issues.triggerTitle')}
+        description={t('issues.subtitle')}
         size="sm"
       >
         <form
@@ -382,31 +398,35 @@ export function IssuesPage(): React.ReactElement {
           className="space-y-4"
         >
           <div>
-            <label className="block text-[12px] text-[var(--text-secondary)] mb-1">Issue Number</label>
+            <label className="block text-[12px] text-[var(--text-secondary)] mb-1">
+              {t('issues.issueNumber')}
+            </label>
             <Input
               inputMode="numeric"
-              placeholder="#42"
+              placeholder={t('issues.issueNumberPlaceholder')}
               value={issueNumber}
               onChange={(e) => setIssueNumber(e.target.value)}
               required
             />
           </div>
           <div>
-            <label className="block text-[12px] text-[var(--text-secondary)] mb-1">Operator Action</label>
+            <label className="block text-[12px] text-[var(--text-secondary)] mb-1">
+              {t('issues.action')}
+            </label>
             <Select
               value={actionKind}
               onChange={(e) => setActionKind(e.target.value as 'triage' | 'author-spec')}
             >
-              <option value="triage">Trigger Triage Investigation</option>
-              <option value="author-spec">Author Repo-Native OpenSpec PR</option>
+              <option value="triage">{t('issues.action.triggerTriage')}</option>
+              <option value="author-spec">{t('issues.action.authorSpec')}</option>
             </Select>
           </div>
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setTriggerOpen(false)}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button type="submit" variant="primary" loading={pendingKey !== null}>
-              Run Action
+              {t('common.submit')}
             </Button>
           </div>
         </form>
@@ -415,26 +435,26 @@ export function IssuesPage(): React.ReactElement {
       <Modal
         open={decomposeOpen}
         onOpenChange={setDecomposeOpen}
-        title={`Decompose Epic #${decomposeTarget?.issueNumber ?? ''}`}
-        description="Create up to 10 child OpenSpec titles from this Epic. Each non-empty line becomes one child spec."
+        title={t('issues.decomposeEpic', { issueNumber: decomposeTarget?.issueNumber ?? '' })}
+        description={t('issues.childRequirements')}
         size="sm"
       >
         <form onSubmit={(event) => void runDecomposition(event)} className="space-y-4">
           <div>
             <label className="block text-[12px] text-[var(--text-secondary)] mb-1">
-              Child Spec Titles (one per line)
+              {t('issues.childRequirements')}
             </label>
             <Textarea
               rows={8}
               value={childTitles}
               onChange={(event) => setChildTitles(event.target.value)}
-              placeholder={'Improve issue parsing\nAdd parser regression tests'}
+              placeholder={t('issues.childRequirementsPlaceholder')}
               required
             />
           </div>
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setDecomposeOpen(false)}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button
               type="submit"
@@ -444,7 +464,7 @@ export function IssuesPage(): React.ReactElement {
                 pendingKey === `decompose:${decomposeTarget.issueNumber}`
               }
             >
-              Decompose Epic
+              {t('issues.decomposeSubmit')}
             </Button>
           </div>
         </form>

@@ -11,6 +11,7 @@ import { Input } from '../../components/ui/Input';
 import { useToast } from '../../components/ui/Toast';
 import { formatRunKindBadge } from '../../issue-pipeline';
 import { cn } from '../../lib/cn';
+import { useI18n } from '../../lib/i18n';
 import { useWorkspace } from '../../lib/workspace';
 import { formatSandboxStageLabel } from '../../log-format';
 
@@ -26,6 +27,7 @@ function badgeVariantForRunState(state: string): 'success' | 'warning' | 'danger
 
 export function FleetPage(): React.ReactElement {
   const { api, runs, runsLoading, runLiveStage } = useWorkspace();
+  const { formatEnum, isZh, t } = useI18n();
   const { pushToast } = useToast();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -84,20 +86,20 @@ export function FleetPage(): React.ReactElement {
     try {
       await api.controlRun(runId, action);
       await queryClient.invalidateQueries({ queryKey: ['runs'] });
-      pushToast('ok', `Run action '${action}' executed.`);
+      pushToast('ok', t('common.success'));
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : `Failed to ${action} run.`);
+      pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
     } finally {
       setPendingAction(null);
     }
   }
 
   const kpis: Array<{ id: FleetFilter; label: string; count: number; accent: string }> = [
-    { id: 'all', label: 'Total Runs', count: counts.all, accent: 'text-[var(--text-primary)]' },
-    { id: 'running', label: 'Running / Queued', count: counts.running, accent: 'text-[var(--status-info-fg)]' },
-    { id: 'awaiting_review', label: 'Awaiting Review', count: counts.awaiting, accent: 'text-[var(--status-warning-fg)]' },
-    { id: 'failed', label: 'Failed / Cancelled', count: counts.failed, accent: 'text-[var(--status-danger-fg)]' },
-    { id: 'published', label: 'Published PRs', count: counts.published, accent: 'text-[var(--status-success-fg)]' },
+    { id: 'all', label: t('common.total'), count: counts.all, accent: 'text-[var(--text-primary)]' },
+    { id: 'running', label: t('common.active'), count: counts.running, accent: 'text-[var(--status-info-fg)]' },
+    { id: 'awaiting_review', label: t('runs.awaitingReview'), count: counts.awaiting, accent: 'text-[var(--status-warning-fg)]' },
+    { id: 'failed', label: t('common.failed'), count: counts.failed, accent: 'text-[var(--status-danger-fg)]' },
+    { id: 'published', label: t('runs.published'), count: counts.published, accent: 'text-[var(--status-success-fg)]' },
   ];
 
   return (
@@ -106,10 +108,10 @@ export function FleetPage(): React.ReactElement {
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            Fleet Tower
+            {t('runs.title')}
           </h1>
           <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
-            Parallel Multi-Spec → Multi-PR delivery executions with lease-fenced workers and live sandbox telemetry.
+            {t('runs.subtitle')}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -119,10 +121,10 @@ export function FleetPage(): React.ReactElement {
             onClick={() => void queryClient.invalidateQueries({ queryKey: ['runs'] })}
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            Refresh
+            {t('common.refresh')}
           </Button>
           <Button variant="primary" size="sm" onClick={() => navigate('/specs')}>
-            Dispatch Specs
+            {t('specs.batchDispatch')}
             <ArrowRight className="h-3.5 w-3.5" />
           </Button>
         </div>
@@ -144,7 +146,7 @@ export function FleetPage(): React.ReactElement {
                   : 'border-[var(--border-default)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)]',
               )}
             >
-              <div className="text-[11.5px] text-[var(--text-secondary)]">{kpi.label}</div>
+              <div className="text-[12px] text-[var(--text-secondary)]">{kpi.label}</div>
               <div className={cn('text-[20px] font-semibold font-mono-tabular mt-0.5', kpi.accent)}>
                 {kpi.count}
               </div>
@@ -160,28 +162,28 @@ export function FleetPage(): React.ReactElement {
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter by change key or run ID..."
+            placeholder={t('common.search')}
             className="pl-8"
           />
         </div>
         <div className="text-[12px] font-mono-tabular text-[var(--text-muted)]">
-          Showing {filteredRuns.length} of {runs.length} runs
+          {t('common.itemCount', { count: filteredRuns.length })}
         </div>
       </div>
 
       {/* High-Density Run Table */}
       {runsLoading ? (
         <div className="surface-card p-8 text-center text-[13px] text-[var(--text-muted)]">
-          Loading delivery runs...
+          {t('common.loading')}
         </div>
       ) : filteredRuns.length === 0 ? (
         <EmptyState
           icon={Activity}
-          title="No matching delivery runs"
-          description="Sync Repo-Native OpenSpecs and dispatch a wave to launch isolated two-phase sandbox executions."
+          title={t('runs.empty.title')}
+          description={t('runs.empty.description')}
           action={
             <Button variant="primary" size="sm" onClick={() => navigate('/specs')}>
-              Go to OpenSpecs
+              {t('nav.specs')}
             </Button>
           }
         />
@@ -190,12 +192,14 @@ export function FleetPage(): React.ReactElement {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-[var(--border-subtle)] bg-[var(--surface-recessed)]/60 text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                  <th className="py-2.5 px-4">OpenSpec Change</th>
-                  <th className="py-2.5 px-3">Kind / Gen</th>
-                  <th className="py-2.5 px-3">Candidate SHA</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-4 text-right">Actions</th>
+                <tr
+                  className={`border-b border-[var(--border-subtle)] bg-[var(--surface-recessed)]/60 text-[12px] font-semibold text-[var(--text-muted)] ${isZh ? '' : 'uppercase tracking-[0.04em]'}`}
+                >
+                  <th className="py-2.5 px-4">{t('common.changeKey')}</th>
+                  <th className="py-2.5 px-3">{t('runs.runKind')}</th>
+                  <th className="py-2.5 px-3">{t('common.headSha')}</th>
+                  <th className="py-2.5 px-3">{t('common.status')}</th>
+                  <th className="py-2.5 px-4 text-right">{t('common.actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -212,13 +216,15 @@ export function FleetPage(): React.ReactElement {
                         <div className="font-mono-tabular text-[13px] font-medium text-[var(--text-primary)]">
                           {run.specChangeKey}
                         </div>
-                        <div className="text-[11.5px] font-mono-tabular text-[var(--text-muted)] truncate max-w-[320px]">
+                        <div className="text-[12px] font-mono-tabular text-[var(--text-muted)] truncate max-w-[320px]">
                           {run.sourceRef}
                         </div>
                       </td>
                       <td className="py-2.5 px-3">
                         <div className="flex items-center gap-1.5">
-                          <Badge variant={runKind === 'SPEC' ? 'attested' : 'info'}>{runKind}</Badge>
+                          <Badge variant={runKind === 'SPEC' ? 'attested' : 'info'}>
+                            {runKind === 'SPEC' ? t('runs.specBadge') : t('runs.implBadge')}
+                          </Badge>
                           <GenerationBadge generation={run.generation} />
                         </div>
                       </td>
@@ -232,7 +238,7 @@ export function FleetPage(): React.ReactElement {
                             dot
                             pulse={run.state === 'running' || run.state === 'publishing'}
                           >
-                            {run.state.toUpperCase()}
+                            {formatEnum('runState', run.state)}
                           </Badge>
                           {run.state === 'running' && liveStage && (
                             <Badge variant="success">{formatSandboxStageLabel(liveStage)}</Badge>
@@ -249,7 +255,7 @@ export function FleetPage(): React.ReactElement {
                               onClick={(e) => void handleControl(e, run.id, 'retry')}
                             >
                               <RotateCcw className="h-3 w-3" />
-                              Retry (g+1)
+                              {t('runs.retryRun')}
                             </Button>
                           )}
                           {(run.state === 'queued' ||
@@ -262,7 +268,7 @@ export function FleetPage(): React.ReactElement {
                               onClick={(e) => void handleControl(e, run.id, 'cancel')}
                             >
                               <XCircle className="h-3 w-3" />
-                              Cancel
+                              {t('common.cancel')}
                             </Button>
                           )}
                           {run.state === 'publishing' && (
@@ -272,7 +278,7 @@ export function FleetPage(): React.ReactElement {
                               loading={pendingAction === `${run.id}:reconcile-publish`}
                               onClick={(e) => void handleControl(e, run.id, 'reconcile-publish')}
                             >
-                              Reconcile
+                              {t('common.update')}
                             </Button>
                           )}
                           <Button
@@ -283,7 +289,7 @@ export function FleetPage(): React.ReactElement {
                               navigate(`/runs/${run.id}/g/${run.generation}`);
                             }}
                           >
-                            Inspect
+                            {t('common.view')}
                             <ArrowRight className="h-3 w-3" />
                           </Button>
                         </div>

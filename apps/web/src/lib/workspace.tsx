@@ -1,8 +1,48 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import { connectSseStream, createApiClient } from './api';
 import { useAuth } from './auth';
 import type { LiveLogEntry, Project, RunSummary, WorkflowTemplate } from './types';
+
+export const SETTINGS_SECTIONS = [
+  'general',
+  'tokens',
+  'repos',
+  'integrations',
+  'models',
+  'templates',
+  'capacity',
+  'members',
+  'auth',
+] as const;
+
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+export type LegacySettingsTab = 'appearance' | 'auth' | 'repos' | 'defaults';
+export type SettingsNavigationTarget = SettingsSection | LegacySettingsTab;
+
+export const LEGACY_ROUTE_REDIRECTS = {
+  '/': '/runs',
+  '/fleet': '/runs',
+  '/reviews': '/inbox',
+  '/templates': '/settings/templates',
+  '/capacity': '/settings/capacity',
+} as const;
+
+export function resolveSettingsPath(
+  section: SettingsNavigationTarget = 'general',
+): string {
+  const resolvedSection: SettingsSection =
+    section === 'appearance' || section === 'defaults' ? 'general' : section;
+  return `/settings/${resolvedSection}`;
+}
+
+export function resolveLegacyRoute(pathname: string): string | null {
+  const normalizedPath = pathname !== '/' ? pathname.replace(/\/+$/, '') : pathname;
+  return LEGACY_ROUTE_REDIRECTS[
+    normalizedPath as keyof typeof LEGACY_ROUTE_REDIRECTS
+  ] ?? null;
+}
 
 interface WorkspaceContextValue {
   api: ReturnType<typeof createApiClient>;
@@ -19,8 +59,8 @@ interface WorkspaceContextValue {
   getRunLogs: (runId: string) => LiveLogEntry[];
   settingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
-  settingsTab: 'appearance' | 'auth' | 'repos' | 'defaults';
-  openSettings: (tab?: 'appearance' | 'auth' | 'repos' | 'defaults') => void;
+  settingsTab: SettingsNavigationTarget;
+  openSettings: (tab?: SettingsNavigationTarget) => void;
   commandOpen: boolean;
   setCommandOpen: (open: boolean) => void;
   defaultBackend: string;
@@ -49,6 +89,7 @@ export function parseSseEventEnvelope(raw: string): Record<string, unknown> {
 export function WorkspaceProvider({ children }: { children: React.ReactNode }): React.ReactElement {
   const { auth, requiresLogin, getAuthHeaders, notifyUnauthorized } = useAuth();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
 
   const api = useMemo(
     () => createApiClient(getAuthHeaders, notifyUnauthorized),
@@ -67,7 +108,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
   const [runLiveStage, setRunLiveStage] = useState<Record<string, string>>({});
   const [logsByRun, setLogsByRun] = useState<Record<string, LiveLogEntry[]>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'appearance' | 'auth' | 'repos' | 'defaults'>('appearance');
+  const [settingsTab, setSettingsTab] = useState<SettingsNavigationTarget>('general');
   const [commandOpen, setCommandOpen] = useState(false);
   const [defaultBackend, setDefaultBackend] = useState('');
   const [defaultModel, setDefaultModel] = useState('');
@@ -211,10 +252,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
 
   const getRunLogs = useCallback((runId: string): LiveLogEntry[] => logsByRun[runId] ?? [], [logsByRun]);
 
-  const openSettings = useCallback((tab: 'appearance' | 'auth' | 'repos' | 'defaults' = 'appearance') => {
+  const openSettings = useCallback((tab: SettingsNavigationTarget = 'general') => {
     setSettingsTab(tab);
-    setSettingsOpen(true);
-  }, []);
+    setSettingsOpen(false);
+    navigate(resolveSettingsPath(tab));
+  }, [navigate]);
 
   return (
     <WorkspaceContext.Provider
