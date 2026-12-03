@@ -50,6 +50,21 @@ spec:
               value: {{ .Values.controlPlane.oidcJwksUri | quote }}
             - name: ATTESTATION_MODE
               value: {{ .Values.controlPlane.attestationMode | quote }}
+            {{ if eq .Values.controlPlane.attestationMode "hmac" }}
+            - name: ATTESTATION_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.attestationSecretName }}
+                  key: hmac_secret
+            {{ else if eq .Values.controlPlane.attestationMode "kms" }}
+            - name: ATTESTATION_PUBLIC_KEY_PEM
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.attestationSecretName }}
+                  key: public_key_pem
+            {{ else }}
+            {{ fail "controlPlane.attestationMode must be hmac or kms" }}
+            {{ end }}
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -60,11 +75,6 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.workerAuthSecretName }}
                   key: token
-            - name: ATTESTATION_PUBLIC_KEY_PEM
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.attestationSecretName }}
-                  key: public_key_pem
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -96,3 +106,4 @@ spec:
         - name: corp-ca
           configMap:
             name: {{ .Values.llmGateway.caBundleConfigMap }}
+            optional: true

@@ -1,12 +1,15 @@
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: aidevos-open-control-plane-pdb
+  name: {{ .Release.Name }}-control-plane-pdb
   labels:
     app.kubernetes.io/name: aidevos-open
+    app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/component: control-plane
 spec:
   minAvailable: 1
   selector:
     matchLabels:
+      app.kubernetes.io/name: aidevos-open
+      app.kubernetes.io/instance: {{ .Release.Name }}
       app.kubernetes.io/component: control-plane
