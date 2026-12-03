@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { getMigrationsDir, listMigrationFiles } from './index.js';
 
 describe('@aidevos-open/db greenfield schema invariants', () => {
-  it('maintains exactly 24 domain tables, zero billing tables, FORCE RLS, and issue lineage', () => {
+  it('maintains exactly 29 domain tables, zero billing tables, FORCE RLS, and requirement invariants', () => {
     const files = listMigrationFiles();
     expect(files).toEqual([
       '0001_initial.sql',
@@ -13,6 +13,7 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       '0004_accounts_and_settings.sql',
       '0005_review_comments.sql',
       '0006_product_topology.sql',
+      '0007_requirement_delivery.sql',
     ]);
 
     const sql1 = fs.readFileSync(path.join(getMigrationsDir(), '0001_initial.sql'), 'utf8');
@@ -30,7 +31,11 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       path.join(getMigrationsDir(), '0006_product_topology.sql'),
       'utf8',
     );
-    const combinedSql = `${sql1}\n${sql2}\n${sql3}\n${sql4}\n${sql5}\n${sql6}`;
+    const sql7 = fs.readFileSync(
+      path.join(getMigrationsDir(), '0007_requirement_delivery.sql'),
+      'utf8',
+    );
+    const combinedSql = `${sql1}\n${sql2}\n${sql3}\n${sql4}\n${sql5}\n${sql6}\n${sql7}`;
 
     const createdTables = [...combinedSql.matchAll(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?([a-z_]+)\s*\(/g)].map(
       (m) => m[1],
@@ -62,6 +67,11 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       'products',
       'product_projects',
       'product_repo_edges',
+      'requirements',
+      'requirement_snapshots',
+      'requirement_confirmations',
+      'requirement_defects',
+      'requirement_comments',
     ]);
 
     expect(combinedSql).not.toMatch(/billing_|payment_intents|delivery_packages|delivery_reservations/i);
@@ -143,5 +153,49 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
     );
     expect(sql6).toMatch(/IF EXISTS \(SELECT 1 FROM pg_roles WHERE rolname = 'aidevos_app'\)/);
     expect(sql6).toMatch(/GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aidevos_app/);
+
+    const requirementTables = [
+      'requirements',
+      'requirement_snapshots',
+      'requirement_confirmations',
+      'requirement_defects',
+      'requirement_comments',
+    ];
+    for (const table of requirementTables) {
+      expect(sql7).toMatch(new RegExp(`CREATE TABLE ${table} \\(`));
+      expect(sql7).toMatch(new RegExp(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`));
+      expect(sql7).toMatch(new RegExp(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`));
+      expect(sql7).toMatch(new RegExp(`CREATE POLICY org_isolation_${table} ON ${table}`));
+      expect(sql7).toMatch(new RegExp(`PRIMARY KEY \\(org_id, id\\)`));
+    }
+    expect(sql7).toMatch(
+      /UNIQUE \(org_id, requirement_id, request_id\)/,
+    );
+    expect(sql7).toMatch(/snapshot_sha sha256_hex NOT NULL/);
+    expect(sql7).toMatch(
+      /CREATE TRIGGER requirement_snapshots_append_only\s+BEFORE UPDATE OR DELETE ON requirement_snapshots\s+FOR EACH ROW EXECUTE FUNCTION prevent_append_only_mutation\(\)/,
+    );
+    expect(sql7).toMatch(
+      /CREATE TRIGGER requirement_confirmations_append_only\s+BEFORE UPDATE OR DELETE ON requirement_confirmations\s+FOR EACH ROW EXECUTE FUNCTION prevent_append_only_mutation\(\)/,
+    );
+    expect(sql7).toMatch(
+      /target_kind = 'snapshot_section'\s+AND snapshot_id IS NOT NULL\s+AND defect_id IS NULL/,
+    );
+    expect(sql7).toMatch(
+      /target_kind = 'defect'\s+AND defect_id IS NOT NULL\s+AND snapshot_id IS NULL/,
+    );
+    expect(sql7).toMatch(/CHECK \(parent_id IS NULL OR target_kind = 'snapshot_section'\)/);
+    expect(sql7).toMatch(
+      /CHECK \(parent_id IS NULL OR \(quote = '' AND resolved = false\)\)/,
+    );
+    expect(sql7).toMatch(
+      /FOREIGN KEY \(org_id, linked_issue_intake_id\) REFERENCES issue_intakes\(org_id, id\)/,
+    );
+    expect(sql7).toMatch(
+      /org_id = NULLIF\(current_setting\('app\.org_id', true\), ''\)::uuid/,
+    );
+    expect(sql7).toMatch(
+      /GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aidevos_app/,
+    );
   });
 });
