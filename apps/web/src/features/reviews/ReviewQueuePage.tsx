@@ -1,290 +1,486 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  CheckCircle2,
-  CheckSquare,
-  ExternalLink,
-  FileText,
-  XCircle,
-} from 'lucide-react';
-import { AttestationSeal } from '../../components/domain/AttestationSeal';
-import { GenerationBadge } from '../../components/domain/GenerationBadge';
-import { SopPipelineTrack } from '../../components/domain/SopPipelineTrack';
+import { CheckCircle2, ExternalLink, FileText, MessageSquareText, Send, XCircle } from 'lucide-react';
 import { UnifiedDiffViewer } from '../../components/domain/UnifiedDiffViewer';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
-import { Drawer } from '../../components/ui/Drawer';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { Textarea } from '../../components/ui/Input';
+import { Modal } from '../../components/ui/Modal';
 import { useToast } from '../../components/ui/Toast';
 import { formatRunKindBadge } from '../../issue-pipeline';
-import { cn } from '../../lib/cn';
 import { useI18n } from '../../lib/i18n';
+import type { IssueIntake, RunSummary } from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
-import { stripAnsiCodes } from '../../log-format';
+
+type InboxTab = 'clarifications' | 'draftSpecs' | 'codeReviews';
+
+export interface ActionInboxPartitions {
+  clarifications: IssueIntake[];
+  draftSpecIntakes: IssueIntake[];
+  draftSpecRuns: RunSummary[];
+  codeReviewRuns: RunSummary[];
+}
+
+export function partitionActionInbox(input: {
+  issueIntakes: readonly IssueIntake[];
+  runs: readonly RunSummary[];
+}): ActionInboxPartitions {
+  return {
+    clarifications: input.issueIntakes.filter((intake) => intake.phase === 'awaiting_clarification'),
+    draftSpecIntakes: input.issueIntakes.filter((intake) => intake.phase === 'spec_pr_open'),
+    draftSpecRuns: input.runs.filter(
+      (run) => run.state === 'awaiting_review' && formatRunKindBadge(run.runKind) === 'SPEC',
+    ),
+    codeReviewRuns: input.runs.filter(
+      (run) => run.state === 'awaiting_review' && formatRunKindBadge(run.runKind) !== 'SPEC',
+    ),
+  };
+}
+
+export const partitionInboxItems = partitionActionInbox;
 
 export function ReviewQueuePage(): React.ReactElement {
-  const { api, runs } = useWorkspace();
-  const { formatEnum, isZh, t } = useI18n();
+  const { api, activeProjectId, runs } = useWorkspace();
+  const { formatEnum, t } = useI18n();
   const { pushToast } = useToast();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const awaitingRuns = runs.filter((r) => r.state === 'awaiting_review');
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(awaitingRuns[0]?.id ?? null);
-  const [artifactDrawerOpen, setArtifactDrawerOpen] = useState(false);
-  const [deciding, setDeciding] = useState<'approve' | 'reject' | null>(null);
+  const [activeTab, setActiveTab] = useState<InboxTab>('clarifications');
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [clarificationDrafts, setClarificationDrafts] = useState<Record<string, string>>({});
+  const [revisionDrafts, setRevisionDrafts] = useState<Record<string, string>>({});
+  const [requestChangesOpen, setRequestChangesOpen] = useState(false);
+  const [requestSummary, setRequestSummary] = useState('');
+  const [submittingKey, setSubmittingKey] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (awaitingRuns.length === 0) {
-      setSelectedRunId(null);
-    } else if (!selectedRunId || !awaitingRuns.some((r) => r.id === selectedRunId)) {
-      setSelectedRunId(awaitingRuns[0]!.id);
-    }
-  }, [awaitingRuns, selectedRunId]);
-
-  const evidenceQuery = useQuery({
-    queryKey: ['evidence', selectedRunId],
-    queryFn: () => api.getRunEvidence(selectedRunId!),
-    enabled: Boolean(selectedRunId),
+  const intakesQuery = useQuery({
+    queryKey: ['issue-intakes', activeProjectId],
+    queryFn: () => api.listIssueIntakes(activeProjectId!),
+    enabled: Boolean(activeProjectId),
   });
-
+  const partitions = useMemo(
+    () => partitionActionInbox({ issueIntakes: intakesQuery.data ?? [], runs }),
+    [intakesQuery.data, runs],
+  );
+  const codeRuns = partitions.codeReviewRuns;
+  const selectedRun =
+    codeRuns.find((run) => run.id === selectedRunId) ??
+    partitions.draftSpecRuns.find((run) => run.id === selectedRunId);
+  const evidenceQuery = useQuery({
+    queryKey: ['evidence', selectedRun?.id, selectedRun?.generation],
+    queryFn: () => api.getRunEvidence(selectedRun!.id, selectedRun!.generation),
+    enabled: Boolean(selectedRun),
+  });
+  const commentsQuery = useQuery({
+    queryKey: ['run-comments', selectedRun?.id, selectedRun?.generation],
+    queryFn: () => api.listRunComments(selectedRun!.id, selectedRun!.generation),
+    enabled: Boolean(selectedRun),
+  });
   const evidenceView = evidenceQuery.data;
 
-  async function handleDecision(approve: boolean): Promise<void> {
-    if (!evidenceView || !evidenceView.run.headSha || !evidenceView.run.diffSha) {
-      pushToast('err', t('errors.publicationBlocked'));
-      return;
+  useEffect(() => {
+    const candidates =
+      activeTab === 'codeReviews' ? partitions.codeReviewRuns : partitions.draftSpecRuns;
+    if (!candidates.some((run) => run.id === selectedRunId)) {
+      setSelectedRunId(candidates[0]?.id ?? null);
     }
-    setDeciding(approve ? 'approve' : 'reject');
+  }, [activeTab, partitions.codeReviewRuns, partitions.draftSpecRuns, selectedRunId]);
+
+  async function invalidateCollaboration(): Promise<void> {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['issue-intakes', activeProjectId] }),
+      queryClient.invalidateQueries({ queryKey: ['runs'] }),
+      queryClient.invalidateQueries({ queryKey: ['run-comments', selectedRun?.id, selectedRun?.generation] }),
+    ]);
+  }
+
+  async function submitClarification(intake: IssueIntake): Promise<void> {
+    if (!activeProjectId) return;
+    const answer = clarificationDrafts[intake.id]?.trim();
+    if (!answer) return;
+    setSubmittingKey(`clarify:${intake.id}`);
     try {
-      await api.decideRun(evidenceView.run.id, approve, {
-        expectedGeneration: evidenceView.run.generation,
-        expectedHeadSha: evidenceView.run.headSha,
-        expectedDiffSha: evidenceView.run.diffSha,
-        ...(approve ? { publishNow: true } : {}),
-      });
-      await queryClient.invalidateQueries({ queryKey: ['runs'] });
-      pushToast(
-        'ok',
-        approve
-          ? `Approved ${evidenceView.run.specChangeKey} (g${evidenceView.run.generation}) and queued PR/MR publish.`
-          : `Rejected ${evidenceView.run.specChangeKey} (g${evidenceView.run.generation}).`,
-      );
-    } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
+      await api.clarifyIssueIntake(activeProjectId, intake.id, { answers: [{ answer }] });
+      setClarificationDrafts((current) => ({ ...current, [intake.id]: '' }));
+      await invalidateCollaboration();
+      pushToast('ok', t('issues.clarificationSubmitted'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
     } finally {
-      setDeciding(null);
+      setSubmittingKey(null);
     }
   }
 
-  if (awaitingRuns.length === 0) {
-    return (
-      <div className="p-6 max-w-[1200px] mx-auto">
+  async function submitRevision(intake: IssueIntake): Promise<void> {
+    if (!activeProjectId) return;
+    const feedback = revisionDrafts[intake.id]?.trim();
+    if (!feedback) return;
+    setSubmittingKey(`revise:${intake.id}`);
+    try {
+      await api.reviseSpecIntake(activeProjectId, intake.id, { feedback });
+      setRevisionDrafts((current) => ({ ...current, [intake.id]: '' }));
+      await invalidateCollaboration();
+      pushToast('ok', t('issues.revisionSubmitted'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
+    } finally {
+      setSubmittingKey(null);
+    }
+  }
+
+  async function addComment(input: {
+    filePath: string;
+    lineNumber: number;
+    body: string;
+  }): Promise<void> {
+    if (!selectedRun) return;
+    try {
+      await api.addRunComment(selectedRun.id, {
+        generation: selectedRun.generation,
+        ...input,
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ['run-comments', selectedRun.id, selectedRun.generation],
+      });
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
+      throw error;
+    }
+  }
+
+  async function approveRun(run: RunSummary): Promise<void> {
+    if (!run.headSha || !run.diffSha) {
+      pushToast('err', t('errors.publicationBlocked'));
+      return;
+    }
+    setSubmittingKey(`approve:${run.id}`);
+    try {
+      await api.decideRun(run.id, true, {
+        expectedGeneration: run.generation,
+        expectedHeadSha: run.headSha,
+        expectedDiffSha: run.diffSha,
+        publishNow: true,
+      });
+      await invalidateCollaboration();
+      pushToast('ok', t('runs.approveAndPublish'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
+    } finally {
+      setSubmittingKey(null);
+    }
+  }
+
+  async function submitRequestChanges(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!selectedRun?.headSha || !selectedRun.diffSha) return;
+    const summary = requestSummary.trim();
+    if (!summary) return;
+    setSubmittingKey(`request:${selectedRun.id}`);
+    try {
+      await api.requestRunChanges(selectedRun.id, {
+        expectedGeneration: selectedRun.generation,
+        expectedHeadSha: selectedRun.headSha,
+        expectedDiffSha: selectedRun.diffSha,
+        summary,
+        comments: (commentsQuery.data ?? []).map(({ filePath, lineNumber, body }) => ({
+          filePath,
+          lineNumber,
+          body,
+        })),
+      });
+      setRequestChangesOpen(false);
+      setRequestSummary('');
+      await invalidateCollaboration();
+      pushToast('ok', t('runs.requestChanges'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
+    } finally {
+      setSubmittingKey(null);
+    }
+  }
+
+  const tabs: Array<{ id: InboxTab; label: string; count: number }> = [
+    {
+      id: 'clarifications',
+      label: t('inbox.tabs.clarifications'),
+      count: partitions.clarifications.length,
+    },
+    {
+      id: 'draftSpecs',
+      label: t('inbox.tabs.draftSpecs'),
+      count: partitions.draftSpecIntakes.length + partitions.draftSpecRuns.length,
+    },
+    {
+      id: 'codeReviews',
+      label: t('inbox.tabs.codeReviews'),
+      count: partitions.codeReviewRuns.length,
+    },
+  ];
+  const activeCount = tabs.find((tab) => tab.id === activeTab)?.count ?? 0;
+
+  return (
+    <div className="p-6 max-w-[1440px] mx-auto space-y-5">
+      <div>
+        <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+          {t('inbox.title')}
+        </h1>
+        <p className="mt-0.5 text-[12.5px] text-[var(--text-secondary)]">{t('inbox.subtitle')}</p>
+      </div>
+
+      <div className="inline-flex rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] p-0.5">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`rounded-[var(--radius-xs)] px-3 py-1.5 text-[12px] font-medium cursor-pointer ${
+              activeTab === tab.id
+                ? 'bg-[var(--surface-active)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {tab.label} <span className="font-mono-tabular">{tab.count}</span>
+          </button>
+        ))}
+      </div>
+
+      {activeCount === 0 ? (
         <EmptyState
-          icon={CheckSquare}
-          title={t('runs.reviewEmpty.title')}
-          description={t('runs.reviewEmpty.description')}
+          icon={activeTab === 'clarifications' ? MessageSquareText : FileText}
+          title={t('inbox.emptyTab')}
+          description={t('inbox.empty.description')}
           action={
             <Button variant="secondary" size="sm" onClick={() => navigate('/runs')}>
               {t('runs.executionHall')}
             </Button>
           }
         />
-      </div>
-    );
-  }
+      ) : (
+        <div className={`grid gap-4 ${activeTab === 'codeReviews' ? 'xl:grid-cols-[320px_1fr]' : ''}`}>
+          {activeTab === 'clarifications' && (
+            <div className="space-y-3">
+              {partitions.clarifications.map((intake) => {
+                const questions = Array.isArray(intake.metadata?.clarifyingQuestions)
+                  ? (intake.metadata?.clarifyingQuestions as unknown[]).map(String)
+                  : [];
+                return (
+                  <div key={intake.id} className="surface-card p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                          {intake.title}
+                        </div>
+                        <div className="mt-1 font-mono-tabular text-[11.5px] text-[var(--text-muted)]">
+                          {intake.reservedChangeKey}
+                        </div>
+                      </div>
+                      <Badge variant="warning">{t('inbox.tabs.clarifications')}</Badge>
+                    </div>
+                    <div className="rounded-[var(--radius-sm)] bg-[var(--surface-recessed)] p-3 text-[12px] text-[var(--text-secondary)]">
+                      {questions.length > 0 ? questions.join(' · ') : t('inbox.noQuestions')}
+                    </div>
+                    <Textarea
+                      rows={3}
+                      value={clarificationDrafts[intake.id] ?? ''}
+                      onChange={(event) =>
+                        setClarificationDrafts((current) => ({
+                          ...current,
+                          [intake.id]: event.target.value,
+                        }))
+                      }
+                      placeholder={t('inbox.answerPlaceholder')}
+                    />
+                    <div className="flex justify-end">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        loading={submittingKey === `clarify:${intake.id}`}
+                        disabled={!clarificationDrafts[intake.id]?.trim()}
+                        onClick={() => void submitClarification(intake)}
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        {t('inbox.submitAnswer')}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
-  return (
-    <div className="flex h-full min-h-0">
-      {/* Left Queue Pane */}
-      <aside className="w-[310px] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--surface-sidebar)]/50 overflow-y-auto p-3 space-y-2">
-        <div className="px-2 py-1 flex items-center justify-between">
-          <span
-            className={`text-[12px] font-semibold text-[var(--text-muted)] ${isZh ? '' : 'uppercase tracking-[0.05em]'}`}
-          >
-            {t('runs.reviewQueue')}
-          </span>
-          <Badge variant="warning">{awaitingRuns.length}</Badge>
-        </div>
-        {awaitingRuns.map((run) => {
-          const active = run.id === selectedRunId;
-          return (
-            <button
-              key={run.id}
-              type="button"
-              onClick={() => setSelectedRunId(run.id)}
-              className={cn(
-                'w-full rounded-[var(--radius-md)] border p-3 text-left cursor-pointer transition-colors',
-                active
-                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-muted)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)]',
-              )}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono-tabular text-[12.5px] font-semibold text-[var(--text-primary)] truncate">
-                  {run.specChangeKey}
-                </span>
-                <GenerationBadge generation={run.generation} />
-              </div>
-              <div className="mt-1.5 flex items-center gap-1.5">
-                <Badge variant={formatRunKindBadge(run.runKind) === 'SPEC' ? 'attested' : 'info'}>
-                  {formatRunKindBadge(run.runKind) === 'SPEC'
-                    ? t('runs.specBadge')
-                    : t('runs.implBadge')}
-                </Badge>
-                <Badge variant="warning">{formatEnum('runState', run.state)}</Badge>
-                <span className="font-mono-tabular text-[12px] text-[var(--text-muted)] truncate">
-                  {run.headSha?.slice(0, 10) ?? t('common.pending')}
-                </span>
-              </div>
-            </button>
-          );
-        })}
-      </aside>
-
-      {/* Right Detail & Sticky Decision Footer */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
-          {evidenceQuery.isLoading || !evidenceView ? (
-            <div className="text-[13px] text-[var(--text-muted)]">{t('common.loading')}</div>
-          ) : (
-            <>
-              <div className="flex items-start justify-between gap-3 flex-wrap">
-                <div>
-                  <h1 className="text-[18px] font-semibold font-mono-tabular text-[var(--text-primary)]">
-                    {evidenceView.run.specChangeKey}
-                  </h1>
-                  <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-                    {t('workbench.manualReview')}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button variant="secondary" size="sm" onClick={() => setArtifactDrawerOpen(true)}>
-                    <FileText className="h-3.5 w-3.5" />
-                    {t('runs.artifacts')}
-                  </Button>
+          {activeTab === 'draftSpecs' && (
+            <div className="space-y-3">
+              {partitions.draftSpecRuns.map((run) => (
+                <div key={run.id} className="surface-card p-4 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-mono-tabular text-[13px] font-semibold">{run.specChangeKey}</div>
+                    <div className="mt-1 text-[11.5px] text-[var(--text-muted)]">
+                      {t('runs.specAuthoringRun')} · g{run.generation}
+                    </div>
+                  </div>
                   <Button
-                    variant="ghost"
                     size="sm"
-                    onClick={() => navigate(`/runs/${evidenceView.run.id}/g/${evidenceView.run.generation}`)}
+                    variant="primary"
+                    loading={submittingKey === `approve:${run.id}`}
+                    onClick={() => void approveRun(run)}
                   >
-                    {t('workbench.title')}
-                    <ExternalLink className="h-3.5 w-3.5" />
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {t('inbox.approvePublish')}
                   </Button>
                 </div>
+              ))}
+              {partitions.draftSpecIntakes.map((intake) => (
+                <div key={intake.id} className="surface-card p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="text-[13.5px] font-semibold">{intake.title}</div>
+                      <div className="mt-1 font-mono-tabular text-[11.5px] text-[var(--text-muted)]">
+                        {intake.reservedChangeKey}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {typeof intake.metadata?.specPrUrl === 'string' && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => window.open(intake.metadata?.specPrUrl as string, '_blank', 'noreferrer')}
+                        >
+                          {t('inbox.openDraft')}
+                          <ExternalLink className="h-3 w-3" />
+                        </Button>
+                      )}
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={typeof intake.metadata?.specPrUrl !== 'string'}
+                        onClick={() =>
+                          window.open(intake.metadata?.specPrUrl as string, '_blank', 'noreferrer')
+                        }
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {t('inbox.approvePublish')}
+                      </Button>
+                    </div>
+                  </div>
+                  <Textarea
+                    rows={3}
+                    value={revisionDrafts[intake.id] ?? ''}
+                    onChange={(event) =>
+                      setRevisionDrafts((current) => ({ ...current, [intake.id]: event.target.value }))
+                    }
+                    placeholder={t('inbox.revisionPlaceholder')}
+                  />
+                  <div className="flex justify-end">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={submittingKey === `revise:${intake.id}`}
+                      disabled={!revisionDrafts[intake.id]?.trim()}
+                      onClick={() => void submitRevision(intake)}
+                    >
+                      {t('inbox.sendRevision')}
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeTab === 'codeReviews' && (
+            <>
+              <aside className="space-y-2">
+                {codeRuns.map((run) => (
+                  <button
+                    key={run.id}
+                    type="button"
+                    onClick={() => setSelectedRunId(run.id)}
+                    className={`w-full rounded-[var(--radius-md)] border p-3 text-left cursor-pointer ${
+                      selectedRunId === run.id
+                        ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-muted)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    <div className="font-mono-tabular text-[12.5px] font-semibold">{run.specChangeKey}</div>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <Badge variant="info">{t('runs.implBadge')}</Badge>
+                      <Badge variant="warning">g{run.generation}</Badge>
+                    </div>
+                  </button>
+                ))}
+              </aside>
+              <div className="surface-card p-4 space-y-4 min-w-0">
+                {evidenceView ? (
+                  <>
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-mono-tabular text-[14px] font-semibold">
+                          {evidenceView.run.specChangeKey}
+                        </div>
+                        <div className="mt-1 text-[11.5px] text-[var(--text-muted)]">
+                          {formatEnum('runState', evidenceView.run.state)}
+                        </div>
+                      </div>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={!evidenceView.run.headSha || !evidenceView.run.diffSha}
+                        onClick={() => setRequestChangesOpen(true)}
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        {t('runs.requestChanges')}
+                      </Button>
+                    </div>
+                    <UnifiedDiffViewer
+                      files={evidenceView.parsedDiff}
+                      diffSha={evidenceView.run.diffSha}
+                      comments={commentsQuery.data ?? []}
+                      canComment
+                      onAddComment={addComment}
+                    />
+                  </>
+                ) : (
+                  <div className="py-8 text-center text-[12px] text-[var(--text-muted)]">
+                    {t('common.loading')}
+                  </div>
+                )}
               </div>
-
-              <AttestationSeal evidenceView={evidenceView} />
-
-              <div className="surface-card p-3.5">
-                <SopPipelineTrack tasks={evidenceView.tasks} />
-              </div>
-
-              <UnifiedDiffViewer
-                files={evidenceView.parsedDiff}
-                diffSha={evidenceView.run.diffSha}
-              />
             </>
           )}
         </div>
+      )}
 
-        {/* Sticky Decision Footer */}
-        {evidenceView && (
-          <div className="shrink-0 border-t border-[var(--border-default)] bg-[var(--surface-sidebar)] px-6 py-3 flex items-center justify-between gap-3">
-            <div className="text-[12px] text-[var(--text-secondary)] font-mono-tabular truncate">
-              {t('common.generation')}: {t('runs.generationLabel', { generation: evidenceView.run.generation })} ·{' '}
-              {t('common.headSha')} {evidenceView.run.headSha?.slice(0, 10) ?? '—'} · {t('common.diffSha')}{' '}
-              {evidenceView.run.diffSha?.slice(0, 12) ?? '—'}
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <Button
-                variant="danger"
-                size="sm"
-                loading={deciding === 'reject'}
-                onClick={() => void handleDecision(false)}
-              >
-                <XCircle className="h-3.5 w-3.5" />
-                {t('issues.action.returnForRevision')}
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={!evidenceView.run.headSha || !evidenceView.run.diffSha}
-                loading={deciding === 'approve'}
-                onClick={() => void handleDecision(true)}
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {t('runs.approveAndPublish')}
-              </Button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Artifact & Audit Slide-over Drawer */}
-      <Drawer
-        open={artifactDrawerOpen}
-        onOpenChange={setArtifactDrawerOpen}
-        title={t('runs.artifacts')}
-        subtitle={evidenceView?.run.specChangeKey}
-        width="lg"
+      <Modal
+        open={requestChangesOpen}
+        onOpenChange={setRequestChangesOpen}
+        title={t('workbench.requestChangesTitle')}
+        description={t('workbench.requestChangesDescription')}
+        size="sm"
       >
-        {evidenceView && (
-          <div className="space-y-5">
-            <div>
-              <h3
-                className={`mb-2 text-[12px] font-semibold text-[var(--text-muted)] ${isZh ? '' : 'uppercase tracking-[0.04em]'}`}
-              >
-                {t('runs.verification')}
-              </h3>
-              <div className="space-y-2">
-                {evidenceView.evidence
-                  .filter((e) => e.kind === 'verification')
-                  .map((v) => (
-                    <details
-                      key={v.id}
-                      className="rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] overflow-hidden"
-                    >
-                      <summary className="px-3 py-2 text-[12px] font-mono-tabular cursor-pointer">
-                        {t('runs.evidenceSlot')}: {v.slot} · exit={String(v.payload?.exitCode ?? '?')}
-                      </summary>
-                      <pre className="p-3 border-t border-[var(--border-subtle)] text-[11.5px] font-mono-tabular overflow-x-auto text-[var(--text-secondary)]">
-                        {stripAnsiCodes(String(v.payload?.logs ?? t('common.none')))}
-                      </pre>
-                    </details>
-                  ))}
-              </div>
-            </div>
-
-            <div>
-              <h3
-                className={`mb-2 text-[12px] font-semibold text-[var(--text-muted)] ${isZh ? '' : 'uppercase tracking-[0.04em]'}`}
-              >
-                {t('runs.auditTrail')} ({evidenceView.auditEvents.length})
-              </h3>
-              <div className="space-y-1.5">
-                {evidenceView.auditEvents.map((ev) => (
-                  <div
-                    key={ev.id}
-                    className="flex items-center justify-between rounded-[var(--radius-xs)] border border-[var(--border-subtle)] bg-[var(--surface-recessed)] px-3 py-2 text-[12px]"
-                  >
-                    <div>
-                      <code className="font-mono-tabular text-[var(--text-primary)]">{ev.eventType}</code>{' '}
-                    <span className="text-[var(--text-muted)]">
-                      {t('common.createdBy')} {ev.actorSubject}
-                    </span>
-                    </div>
-                    <span className="font-mono-tabular text-[12px] text-[var(--text-muted)]">
-                      {new Date(ev.createdAt).toLocaleTimeString()}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
+        <form onSubmit={(event) => void submitRequestChanges(event)} className="space-y-4">
+          <Textarea
+            rows={6}
+            value={requestSummary}
+            onChange={(event) => setRequestSummary(event.target.value)}
+            placeholder={t('workbench.reviewSummaryPlaceholder')}
+            required
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setRequestChangesOpen(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              variant="danger"
+              loading={submittingKey === `request:${selectedRun?.id}`}
+            >
+              {t('workbench.submitRequestChanges')}
+            </Button>
           </div>
-        )}
-      </Drawer>
+        </form>
+      </Modal>
     </div>
   );
 }

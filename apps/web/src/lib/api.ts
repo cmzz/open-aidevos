@@ -6,8 +6,10 @@ import type {
   AuthStatusInfo,
   CapacityPolicy,
   CapacitySnapshot,
+  ClarifyIntakeInput,
   CompiledIssueDraft,
   CreateApiTokenInput,
+  CreateTopicIntakeInput,
   CreateTrackerConnectionInput,
   CreatedApiTokenResponse,
   EvidenceResponse,
@@ -20,9 +22,14 @@ import type {
   Project,
   ProjectConnectionTestResult,
   ProjectRefsSnapshot,
+  RequestChangesInput,
+  ReviewComment,
+  ReviewCommentInput,
+  ReviseSpecInput,
   RunSummary,
   SetupLocalAdminInput,
   SpecRevision,
+  SpecFilesResponse,
   TrackerConnection,
   TrackerConnectionTestResult,
   UpdateCapacityPolicyInput,
@@ -386,6 +393,55 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
       if (Array.isArray(data)) return data;
       return data.issueIntakes ?? data.intakes ?? [];
     },
+    createTopicIntake: async (
+      projectId: string,
+      input: CreateTopicIntakeInput,
+    ): Promise<IssueIntake> => {
+      const data = await requestJson<IssueIntake | { intake: IssueIntake }>(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/issue-intakes`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return 'intake' in data ? data.intake : data;
+    },
+    clarifyIssueIntake: async (
+      projectId: string,
+      intakeId: string,
+      input: ClarifyIntakeInput,
+    ): Promise<IssueIntake> => {
+      const data = await requestJson<IssueIntake | { intake: IssueIntake }>(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/issue-intakes/${encodeURIComponent(intakeId)}/clarify`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return 'intake' in data ? data.intake : data;
+    },
+    reviseSpecIntake: async (
+      projectId: string,
+      intakeId: string,
+      input: ReviseSpecInput,
+    ): Promise<IssueIntake> => {
+      const data = await requestJson<IssueIntake | { intake: IssueIntake }>(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/issue-intakes/${encodeURIComponent(intakeId)}/revise-spec`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return 'intake' in data ? data.intake : data;
+    },
+    getSpecFiles: async (
+      projectId: string,
+      specId: string,
+    ): Promise<SpecFilesResponse> => {
+      return requestJson<SpecFilesResponse>(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/specs/${encodeURIComponent(specId)}/files`,
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+    },
     triggerIssueAction: async (
       projectId: string,
       issueNumber: string,
@@ -518,6 +574,39 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
         `/api/v1/runs/${runId}/evidence${qs}`,
         getHeaders,
         {},
+        onUnauthorized,
+      );
+    },
+    listRunComments: async (
+      runId: string,
+      generation?: number,
+    ): Promise<ReviewComment[]> => {
+      const query = generation === undefined ? '' : `?generation=${generation}`;
+      const data = await requestJson<
+        ReviewComment[] | { comments?: ReviewComment[] }
+      >(`/api/v1/runs/${encodeURIComponent(runId)}/comments${query}`, getHeaders, {}, onUnauthorized);
+      return Array.isArray(data) ? data : data.comments ?? [];
+    },
+    addRunComment: async (
+      runId: string,
+      input: ReviewCommentInput,
+    ): Promise<ReviewComment> => {
+      const data = await requestJson<ReviewComment | { comment: ReviewComment }>(
+        `/api/v1/runs/${encodeURIComponent(runId)}/comments`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return 'comment' in data ? data.comment : data;
+    },
+    requestRunChanges: async (
+      runId: string,
+      input: RequestChangesInput,
+    ): Promise<{ ok: true; run?: RunSummary; commentsAdded?: number }> => {
+      return requestJson(
+        `/api/v1/runs/${encodeURIComponent(runId)}/request-changes`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
         onUnauthorized,
       );
     },

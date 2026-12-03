@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Copy,
   FileCode2,
+  FileText,
   GitCommitHorizontal,
   Layers,
   Play,
@@ -45,6 +46,7 @@ export function SpecsPage(): React.ReactElement {
   const [search, setSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [inspectSpec, setInspectSpec] = useState<SpecRevision | null>(null);
+  const [activeSpecFile, setActiveSpecFile] = useState('');
   const [syncing, setSyncing] = useState(false);
 
   // Batch Dispatch Controls
@@ -73,6 +75,11 @@ export function SpecsPage(): React.ReactElement {
     queryFn: () => api.listSpecs(activeProjectId!),
     enabled: Boolean(activeProjectId),
   });
+  const specFilesQuery = useQuery({
+    queryKey: ['spec-files', activeProjectId, inspectSpec?.id],
+    queryFn: () => api.getSpecFiles(activeProjectId!, inspectSpec!.id),
+    enabled: Boolean(activeProjectId && inspectSpec),
+  });
 
   const specs = specsQuery.data ?? [];
   const activeSpecs = useMemo(() => specs.filter((s) => s.state !== 'archived'), [specs]);
@@ -96,6 +103,17 @@ export function SpecsPage(): React.ReactElement {
     setSelectedIds([]);
     setOverlapPreview(null);
   }, [activeProjectId]);
+
+  useEffect(() => {
+    if (!inspectSpec) {
+      setActiveSpecFile('');
+      return;
+    }
+    const files = specFilesQuery.data?.files ?? [];
+    if (!files.some((file) => file.path === activeSpecFile)) {
+      setActiveSpecFile(files[0]?.path ?? '');
+    }
+  }, [activeSpecFile, inspectSpec, specFilesQuery.data]);
 
   useEffect(() => {
     if (selectedIds.length === 0) {
@@ -138,14 +156,14 @@ export function SpecsPage(): React.ReactElement {
     }
   }
 
-  async function handleDispatch(): Promise<void> {
-    if (!activeProjectId || selectedIds.length === 0) return;
+  async function dispatchSpecIds(specIds: string[]): Promise<void> {
+    if (!activeProjectId || specIds.length === 0) return;
     setDispatching(true);
     try {
       await api.dispatchBatch(
         buildBatchDispatchPayload({
           projectId: activeProjectId,
-          specIds: selectedIds,
+          specIds,
           templateSlug: selectedTemplate,
           backendOverride,
           modelOverride,
@@ -154,6 +172,7 @@ export function SpecsPage(): React.ReactElement {
       );
       setSelectedIds([]);
       setWaveDrawerOpen(false);
+      setInspectSpec(null);
       await queryClient.invalidateQueries({ queryKey: ['runs'] });
       pushToast('ok', t('specs.dispatchReady'));
       navigate('/runs');
@@ -162,6 +181,10 @@ export function SpecsPage(): React.ReactElement {
     } finally {
       setDispatching(false);
     }
+  }
+
+  async function handleDispatch(): Promise<void> {
+    await dispatchSpecIds(selectedIds);
   }
 
   async function handleCompileDraft(event: React.FormEvent): Promise<void> {
@@ -485,6 +508,19 @@ export function SpecsPage(): React.ReactElement {
         onOpenChange={(open) => !open && setInspectSpec(null)}
         title={inspectSpec?.changeKey ?? ''}
         subtitle={inspectSpec?.title}
+        headerActions={
+          inspectSpec && (
+            <Button
+              size="sm"
+              variant="primary"
+              loading={dispatching}
+              onClick={() => void dispatchSpecIds([inspectSpec.id])}
+            >
+              <Play className="h-3.5 w-3.5" />
+              {t('specs.dispatchThisSpec')}
+            </Button>
+          )
+        }
       >
         {inspectSpec && (
           <div className="space-y-4">
@@ -500,6 +536,48 @@ export function SpecsPage(): React.ReactElement {
                 <ShaPill label="SRC" sha={inspectSpec.sourceSha} length={12} />
                 <ShaPill label="BUNDLE" sha={inspectSpec.bundleSha} length={12} />
               </div>
+            </div>
+
+            <div>
+              <div className="mb-1.5 flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-muted)]">
+                <FileText className="h-3.5 w-3.5" />
+                {t('specs.files')}
+              </div>
+              {specFilesQuery.isLoading ? (
+                <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-recessed)] p-4 text-[12px] text-[var(--text-muted)]">
+                  {t('specs.loadingFiles')}
+                </div>
+              ) : (specFilesQuery.data?.files.length ?? 0) === 0 ? (
+                <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-default)] p-4 text-center text-[12px] text-[var(--text-muted)]">
+                  {t('specs.noFiles')}
+                </div>
+              ) : (
+                <div className="overflow-hidden rounded-[var(--radius-sm)] border border-[var(--border-default)]">
+                  <div className="flex overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-1">
+                    {specFilesQuery.data?.files.map((file) => (
+                      <button
+                        key={file.path}
+                        type="button"
+                        onClick={() => setActiveSpecFile(file.path)}
+                        className={`shrink-0 rounded-[var(--radius-xs)] px-2.5 py-1 text-[11.5px] font-mono-tabular cursor-pointer ${
+                          activeSpecFile === file.path
+                            ? 'bg-[var(--surface-active)] text-[var(--text-primary)]'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {file.path}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="border-b border-[var(--border-subtle)] px-3 py-1.5 text-[10.5px] text-[var(--text-muted)]">
+                    {t('specs.reader')} · {activeSpecFile}
+                  </div>
+                  <pre className="max-h-[520px] overflow-auto whitespace-pre-wrap break-words bg-[var(--surface-recessed)] p-4 font-mono-tabular text-[12px] leading-[1.65] text-[var(--text-secondary)]">
+                    {specFilesQuery.data?.files.find((file) => file.path === activeSpecFile)?.content ??
+                      t('specs.noFiles')}
+                  </pre>
+                </div>
+              )}
             </div>
 
             <div>

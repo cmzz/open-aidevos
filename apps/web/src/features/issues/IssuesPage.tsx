@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, GitFork, Layers, Play, Plus, Sparkles } from 'lucide-react';
+import { ExternalLink, GitFork, Layers, MessageSquareText, Play, Plus, ShieldCheck, Sparkles } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -78,6 +78,87 @@ function readTriageSummary(value: unknown): TriageSummary | null {
   };
 }
 
+export type AntiSlopGateStatus = 'pass' | 'fail' | 'pending';
+
+export interface AntiSlopGateState {
+  key: string;
+  labelKey: `issues.gate.${'scopeLock' | 'grounding' | 'acceptanceCriteria' | 'noRawSecrets' | 'noSpecSlop' | 'specSizeBudget' | 'specCrossReview'}`;
+  status: AntiSlopGateStatus;
+}
+
+export const ANTI_SLOP_GATES: Array<Pick<AntiSlopGateState, 'key' | 'labelKey'>> = [
+  { key: 'scope-lock', labelKey: 'issues.gate.scopeLock' },
+  { key: 'grounding', labelKey: 'issues.gate.grounding' },
+  { key: 'acceptance-criteria', labelKey: 'issues.gate.acceptanceCriteria' },
+  { key: 'no-raw-secrets', labelKey: 'issues.gate.noRawSecrets' },
+  { key: 'no-spec-slop', labelKey: 'issues.gate.noSpecSlop' },
+  { key: 'spec-size-budget', labelKey: 'issues.gate.specSizeBudget' },
+  { key: 'spec-cross-review', labelKey: 'issues.gate.specCrossReview' },
+];
+
+const gateAliases: Record<string, string[]> = {
+  'scope-lock': ['scope-lock', 'scope_lock', 'scopeLock', 'spec-only-diff-and-file-mode'],
+  grounding: ['grounding', 'citation-and-path-grounding', 'pathGrounding'],
+  'acceptance-criteria': [
+    'acceptance-criteria',
+    'acceptance_criteria',
+    'acceptanceCriteria',
+    'testable-criteria',
+  ],
+  'no-raw-secrets': ['no-raw-secrets', 'no_raw_secrets', 'noRawSecrets', 'secrets'],
+  'no-spec-slop': [
+    'no-spec-slop',
+    'no_spec_slop',
+    'noSpecSlop',
+    'anti-parrot-and-root-cause',
+    'blast-radius-and-dedup',
+  ],
+  'spec-size-budget': [
+    'spec-size-budget',
+    'spec_size_budget',
+    'specSizeBudget',
+    'invariant-and-command-allowlist',
+  ],
+  'spec-cross-review': ['spec-cross-review', 'spec_cross_review', 'specCrossReview'],
+};
+
+function normalizeGateStatus(value: unknown): AntiSlopGateStatus {
+  if (value === true) return 'pass';
+  if (value === false) return 'fail';
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (['pass', 'passed', 'ok', 'ready', 'true'].includes(normalized)) return 'pass';
+    if (['fail', 'failed', 'blocked', 'false'].includes(normalized)) return 'fail';
+  }
+  if (metadataRecord(value)) {
+    const record = metadataRecord(value)!;
+    return normalizeGateStatus(record.status ?? record.state ?? record.passed ?? record.ok);
+  }
+  return 'pending';
+}
+
+export function normalizeAntiSlopGates(metadata: unknown): AntiSlopGateState[] {
+  const record = metadataRecord(metadata) ?? {};
+  const rawSource = record.antiSlopGates ?? record.antiSlopChecks ?? record.gates;
+  const source = Array.isArray(rawSource) ? rawSource : metadataRecord(rawSource) ?? record;
+  const sourceEntries = Array.isArray(source)
+    ? source.map((entry, index) => [String(index), entry] as const)
+    : Object.entries(source);
+
+  return ANTI_SLOP_GATES.map((gate) => {
+    const aliases = gateAliases[gate.key] ?? [gate.key];
+    const entry = sourceEntries.find(([key, value]) => {
+      const normalizedKey = key.trim().toLowerCase().replace(/[\s_]+/g, '-');
+      return (
+        aliases.some((alias) => alias.trim().toLowerCase().replace(/[\s_]+/g, '-') === normalizedKey) ||
+        (metadataRecord(value) !== null &&
+          aliases.includes(metadataText(metadataRecord(value)!.key) || metadataText(metadataRecord(value)!.id)))
+      );
+    });
+    return { ...gate, status: normalizeGateStatus(entry?.[1]) };
+  });
+}
+
 export function IssuesPage(): React.ReactElement {
   const { api, activeProject, activeProjectId, openSettings } = useWorkspace();
   const { formatEnum, t } = useI18n();
@@ -91,6 +172,17 @@ export function IssuesPage(): React.ReactElement {
   const [decomposeOpen, setDecomposeOpen] = useState(false);
   const [decomposeTarget, setDecomposeTarget] = useState<IssueIntake | null>(null);
   const [childTitles, setChildTitles] = useState('');
+  const [topicOpen, setTopicOpen] = useState(false);
+  const [topicDraft, setTopicDraft] = useState({
+    title: '',
+    body: '',
+    profile: 'bugfix' as 'bugfix' | 'feature',
+    autoImplRequested: false,
+  });
+  const [clarificationDrafts, setClarificationDrafts] = useState<Record<string, string>>({});
+  const [revisionTarget, setRevisionTarget] = useState<IssueIntake | null>(null);
+  const [revisionFeedback, setRevisionFeedback] = useState('');
+  const [collaborationPending, setCollaborationPending] = useState<string | null>(null);
 
   const intakesQuery = useQuery({
     queryKey: ['issue-intakes', activeProjectId],
@@ -118,6 +210,64 @@ export function IssuesPage(): React.ReactElement {
       pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
     } finally {
       setPendingKey(null);
+    }
+  }
+
+  async function createTopic(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!activeProjectId) return;
+    setCollaborationPending('topic');
+    try {
+      await api.createTopicIntake(activeProjectId, {
+        title: topicDraft.title.trim(),
+        body: topicDraft.body.trim(),
+        profile: topicDraft.profile,
+        autoImplRequested: topicDraft.autoImplRequested,
+      });
+      setTopicOpen(false);
+      setTopicDraft({ title: '', body: '', profile: 'bugfix', autoImplRequested: false });
+      await queryClient.invalidateQueries({ queryKey: ['issue-intakes', activeProjectId] });
+      pushToast('ok', t('issues.topicCreated'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
+    } finally {
+      setCollaborationPending(null);
+    }
+  }
+
+  async function submitClarification(intake: IssueIntake): Promise<void> {
+    if (!activeProjectId) return;
+    const answer = clarificationDrafts[intake.id]?.trim();
+    if (!answer) return;
+    setCollaborationPending(`clarify:${intake.id}`);
+    try {
+      await api.clarifyIssueIntake(activeProjectId, intake.id, { answers: [{ answer }] });
+      setClarificationDrafts((current) => ({ ...current, [intake.id]: '' }));
+      await queryClient.invalidateQueries({ queryKey: ['issue-intakes', activeProjectId] });
+      pushToast('ok', t('issues.clarificationSubmitted'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
+    } finally {
+      setCollaborationPending(null);
+    }
+  }
+
+  async function submitSpecRevision(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!activeProjectId || !revisionTarget) return;
+    setCollaborationPending(`revise:${revisionTarget.id}`);
+    try {
+      await api.reviseSpecIntake(activeProjectId, revisionTarget.id, {
+        feedback: revisionFeedback.trim(),
+      });
+      setRevisionTarget(null);
+      setRevisionFeedback('');
+      await queryClient.invalidateQueries({ queryKey: ['issue-intakes', activeProjectId] });
+      pushToast('ok', t('issues.revisionSubmitted'));
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
+    } finally {
+      setCollaborationPending(null);
     }
   }
 
@@ -187,10 +337,16 @@ export function IssuesPage(): React.ReactElement {
             {t('issues.subtitle')}
           </p>
         </div>
-        <Button variant="primary" size="sm" onClick={() => setTriggerOpen(true)}>
-          <Plus className="h-3.5 w-3.5" />
-          {t('issues.triggerAction')}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={() => setTriggerOpen(true)}>
+            <Sparkles className="h-3.5 w-3.5" />
+            {t('issues.triggerAction')}
+          </Button>
+          <Button variant="primary" size="sm" onClick={() => setTopicOpen(true)}>
+            <Plus className="h-3.5 w-3.5" />
+            {t('issues.newTopic')}
+          </Button>
+        </div>
       </div>
 
       {intakesQuery.isLoading ? (
@@ -216,6 +372,7 @@ export function IssuesPage(): React.ReactElement {
             const specGen = extractSpecRevisionGeneration(intake.metadata);
             const specPrUrl = metadataText(intake.metadata?.specPrUrl);
             const triageSummary = readTriageSummary(intake.metadata?.triageReport);
+            const gateStates = normalizeAntiSlopGates(intake.metadata);
             return (
               <div
                 key={`${intake.issueNumber}:${intake.reservedChangeKey}`}
@@ -338,6 +495,68 @@ export function IssuesPage(): React.ReactElement {
                       </div>
                     </details>
                   )}
+
+                  <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-recessed)] p-2">
+                    <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
+                      <ShieldCheck className="h-3 w-3" />
+                      {t('issues.antiSlopGates')}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {gateStates.map((gate) => (
+                        <span
+                          key={gate.key}
+                          title={
+                            gate.status === 'pass'
+                              ? t('issues.gate.pass')
+                              : gate.status === 'fail'
+                                ? t('issues.gate.fail')
+                                : t('issues.gate.pending')
+                          }
+                          className={`inline-flex items-center gap-1 rounded-[var(--radius-xs)] border px-1.5 py-0.5 text-[10.5px] ${
+                            gate.status === 'pass'
+                              ? 'border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[var(--status-success-fg)]'
+                              : gate.status === 'fail'
+                                ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger-fg)]'
+                                : 'border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {t(gate.labelKey)}
+                          <span aria-hidden="true">{gate.status === 'pass' ? '✓' : gate.status === 'fail' ? '×' : '·'}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  {intake.phase === 'awaiting_clarification' && (
+                    <div className="rounded-[var(--radius-sm)] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-2.5">
+                      <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--status-warning-fg)]">
+                        <MessageSquareText className="h-3.5 w-3.5" />
+                        {t('inbox.answerInline')}
+                      </div>
+                      <Textarea
+                        rows={3}
+                        value={clarificationDrafts[intake.id] ?? ''}
+                        onChange={(event) =>
+                          setClarificationDrafts((current) => ({
+                            ...current,
+                            [intake.id]: event.target.value,
+                          }))
+                        }
+                        placeholder={t('inbox.answerPlaceholder')}
+                      />
+                      <div className="mt-2 flex justify-end">
+                        <Button
+                          size="xs"
+                          variant="primary"
+                          loading={collaborationPending === `clarify:${intake.id}`}
+                          disabled={!clarificationDrafts[intake.id]?.trim()}
+                          onClick={() => void submitClarification(intake)}
+                        >
+                          {t('issues.submitClarification')}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -367,6 +586,17 @@ export function IssuesPage(): React.ReactElement {
                   </Button>
                   <Button
                     size="sm"
+                    variant="secondary"
+                    disabled={intake.phase !== 'spec_pr_open'}
+                    onClick={() => {
+                      setRevisionTarget(intake);
+                      setRevisionFeedback('');
+                    }}
+                  >
+                    {t('issues.reviseSpec')}
+                  </Button>
+                  <Button
+                    size="sm"
                     variant="primary"
                     loading={pendingKey === `${intake.issueNumber}:author-spec`}
                     disabled={pendingKey !== null}
@@ -383,6 +613,105 @@ export function IssuesPage(): React.ReactElement {
       )}
 
       {/* Manual Issue Action Modal */}
+      <Modal
+        open={topicOpen}
+        onOpenChange={setTopicOpen}
+        title={t('issues.newTopic')}
+        description={t('issues.newTopicDescription')}
+        size="md"
+      >
+        <form onSubmit={(event) => void createTopic(event)} className="space-y-4">
+          <div>
+            <label className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+              {t('issues.topicTitle')}
+            </label>
+            <Input
+              value={topicDraft.title}
+              onChange={(event) => setTopicDraft((current) => ({ ...current, title: event.target.value }))}
+              required
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+              {t('issues.topicBody')}
+            </label>
+            <Textarea
+              rows={7}
+              value={topicDraft.body}
+              onChange={(event) => setTopicDraft((current) => ({ ...current, body: event.target.value }))}
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+              {t('issues.topicProfile')}
+            </label>
+            <Select
+              value={topicDraft.profile}
+              onChange={(event) =>
+                setTopicDraft((current) => ({
+                  ...current,
+                  profile: event.target.value as 'bugfix' | 'feature',
+                }))
+              }
+            >
+              <option value="bugfix">{t('issues.bugProfile')}</option>
+              <option value="feature">{t('issues.featureProfile')}</option>
+            </Select>
+          </div>
+          <label className="flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+            <input
+              type="checkbox"
+              checked={topicDraft.autoImplRequested}
+              onChange={(event) =>
+                setTopicDraft((current) => ({
+                  ...current,
+                  autoImplRequested: event.target.checked,
+                }))
+              }
+            />
+            {t('issues.autoImplement')}
+          </label>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setTopicOpen(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button type="submit" variant="primary" loading={collaborationPending === 'topic'}>
+              {t('issues.createTopic')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(revisionTarget)}
+        onOpenChange={(open) => !open && setRevisionTarget(null)}
+        title={t('issues.reviseSpec')}
+        description={t('issues.supersedeWarning')}
+        size="sm"
+      >
+        <form onSubmit={(event) => void submitSpecRevision(event)} className="space-y-4">
+          <Textarea
+            rows={7}
+            value={revisionFeedback}
+            onChange={(event) => setRevisionFeedback(event.target.value)}
+            placeholder={t('inbox.revisionPlaceholder')}
+            required
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setRevisionTarget(null)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              loading={collaborationPending === `revise:${revisionTarget?.id}`}
+            >
+              {t('issues.submitRevision')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
       <Modal
         open={triggerOpen}
         onOpenChange={setTriggerOpen}
