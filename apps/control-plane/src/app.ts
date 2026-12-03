@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import {
   evaluateCrossModelGate,
@@ -124,6 +124,7 @@ import {
   enrichSpecAuthoringClaimContext,
   executeSpecAuthoringSystemTask,
 } from './spec-authoring-lifecycle.js';
+import { registerSettingsRoutes, rejectSuspiciousSecrets } from './settings-routes.js';
 import {
   registerTrackerRoutes,
   type TriageCapacityPolicyOverrides,
@@ -165,6 +166,7 @@ export interface OidcBrowserConfig {
 
 const DEFAULT_ORG_ID = '00000000-0000-0000-0000-000000000001';
 const DEFAULT_ORG_SLUG = 'default';
+const FORGE_SECRET_REF_PATTERN = /^(env|vault|kms):\/\/[^\s]+$/;
 const DEFAULT_CAPACITY_POLICY = {
   id: 'default',
   scope: 'org',
@@ -1111,13 +1113,28 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       const identity = authenticated.identity;
       const isApprovalRoute = /^\/api\/v1\/runs\/[^/]+\/(approve|reject)(?:\?|$)/.test(url);
       const isAdminRoute = url.startsWith('/api/v1/admin/');
+      const isCapacityAdminRoute =
+        (request.method === 'PUT' && requestPath === '/api/v1/capacity/policy') ||
+        (request.method === 'DELETE' &&
+          /^\/api\/v1\/capacity\/locks\/[^/]+$/.test(requestPath));
       if (isAdminRoute && !hasRequiredRole(identity, 'org_admin')) {
         return reply.code(403).send({ error: 'admin_role_required', message: 'Admin RBAC role required.' });
+      }
+      if (isCapacityAdminRoute && !hasRequiredRole(identity, 'org_admin')) {
+        return reply.code(403).send({
+          error: 'org_admin_role_required',
+          message: 'Organization admin RBAC role required.',
+        });
       }
       if (isApprovalRoute && !hasRequiredRole(identity, 'approver')) {
         return reply.code(403).send({ error: 'approver_role_required', message: 'Approver RBAC role required.' });
       }
-      if (!isAdminRoute && !isApprovalRoute && !hasRequiredRole(identity, 'operator')) {
+      if (
+        !isAdminRoute &&
+        !isCapacityAdminRoute &&
+        !isApprovalRoute &&
+        !hasRequiredRole(identity, 'operator')
+      ) {
         return reply.code(403).send({ error: 'forbidden', message: 'Insufficient RBAC role.' });
       }
     }
@@ -1150,6 +1167,52 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     const actor = request.headers['x-actor-subject'];
     return typeof actor === 'string' && actor.length > 0 ? actor : 'dev-operator@local';
   }
+
+  const settingsState = registerSettingsRoutes(app, {
+    pool: pgPool,
+    specStore,
+    secretResolver,
+    forgeAdapter: (kind) => forgeRegistry.get(kind),
+    registerTemplate: (orgId, definition) => orchestrator.registerTemplate(orgId, definition),
+    listTemplates: (orgId) => orchestrator.listTemplates(orgId),
+    applyCapacityPolicy: (orgId, policy) => {
+      memScheduler.setOrgQuota(orgId, {
+        maxActiveTasks: policy.maxConcurrentTasks,
+        maxQueuedRuns: policy.maxConcurrentRuns,
+        maxRunSeconds: policy.sandboxTimeoutSec,
+      });
+    },
+    releaseMemoryResourceLock: (orgId, lockKey) => {
+      const locks = (
+        memScheduler as unknown as {
+          locks: Map<
+            string,
+            {
+              lockKey: string;
+              runId: string;
+              taskId: string;
+              leaseEpoch: number;
+              leaseUntilMs: number;
+            }
+          >;
+        }
+      ).locks;
+      const key = `${orgId}:${lockKey}`;
+      const lock = locks.get(key);
+      if (!lock) return null;
+      locks.delete(key);
+      return {
+        lockKey: lock.lockKey,
+        runId: lock.runId,
+        taskId: lock.taskId,
+        leaseEpoch: lock.leaseEpoch,
+        leaseUntil: new Date(lock.leaseUntilMs).toISOString(),
+      };
+    },
+    resolveOrgId,
+    resolveActor,
+    resolveUserId: (request) => requestAuth.get(request)?.userId ?? null,
+  });
 
   function appendIssueIntakeAudit(input: {
     orgId: string;
@@ -1440,15 +1503,66 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     };
   });
 
-  app.get('/api/v1/auth/status', async (request) => ({
-    authMode,
-    setupRequired: authMode === 'local' ? !(await accountRepository.isInitialized()) : false,
-    authenticated: requestAuth.has(request),
-    oidc: {
-      verifierConfigured: Boolean(options.oidcConfig),
-      browserConfigured: Boolean(options.oidcBrowserConfig),
-    },
-  }));
+  async function detectOptionalAuthentication(
+    request: FastifyRequest,
+  ): Promise<boolean> {
+    if (requestAuth.has(request)) return true;
+    if (authMode === 'dev') return true;
+
+    const bearerToken = request.headers.authorization?.startsWith('Bearer ')
+      ? request.headers.authorization.slice(7).trim()
+      : null;
+    const sessionToken = getSessionTokenFromCookieHeader(request.headers.cookie);
+    try {
+      if (bearerToken?.startsWith(PERSONAL_ACCESS_TOKEN_PREFIX)) {
+        const lookup = await accountRepository.findApiTokenByHash(
+          hashPersonalAccessToken(bearerToken),
+        );
+        if (!lookup) return false;
+        const membership = await accountRepository.getMember(
+          lookup.token.orgId,
+          lookup.token.userId,
+        );
+        return lookup.user.status === 'active' && membership !== null;
+      }
+      if (sessionToken) {
+        const lookup = await accountRepository.findSessionByTokenHash(
+          hashSessionToken(sessionToken),
+        );
+        if (!lookup || lookup.user.status !== 'active' || !lookup.session.activeOrgId) {
+          return false;
+        }
+        const membership = await accountRepository.getMember(
+          lookup.session.activeOrgId,
+          lookup.session.userId,
+        );
+        return membership !== null;
+      }
+      if (bearerToken && authMode === 'oidc' && options.oidcConfig) {
+        await verifyOidcBearerTokenAsync(bearerToken, options.oidcConfig);
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  app.get('/api/v1/auth/status', async (request) => {
+    let setupRequired = false;
+    if (authMode === 'local') {
+      setupRequired = await accountRepository.isInitialized().catch(() => false) === false;
+    }
+    return {
+      authMode,
+      setupRequired,
+      authenticated: await detectOptionalAuthentication(request),
+      oidc: {
+        verifierConfigured: Boolean(options.oidcConfig),
+        browserConfigured: Boolean(options.oidcBrowserConfig),
+      },
+    };
+  });
 
   app.post('/api/v1/auth/setup', async (request, reply) => {
     if (authMode !== 'local') {
@@ -1934,20 +2048,22 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
 
   app.get('/api/v1/templates', async (request) => {
     const orgId = resolveOrgId(request);
-    return { templates: await orchestrator.listTemplates(orgId) };
-  });
-
-  app.post('/api/v1/templates', async (request, reply) => {
-    const orgId = resolveOrgId(request);
-    try {
-      const created = await orchestrator.registerTemplate(orgId, unwrapBody<unknown>(request.body));
-      return reply.code(201).send(created);
-    } catch (err) {
-      return reply.code(400).send({
-        error: 'invalid_template',
-        message: err instanceof Error ? err.message : String(err),
+    const templates = await orchestrator.listTemplates(orgId);
+    if (pgPool) {
+      const availability = await withOrgTransaction(pgPool, orgId, async (client) => {
+        const result = await client.query<{ id: string; enabled: unknown }>(
+          `SELECT id, definition -> 'enabled' AS enabled
+           FROM workflow_templates
+           WHERE org_id = $1`,
+          [orgId],
+        );
+        return result.rows;
       });
+      for (const row of availability) {
+        settingsState.setTemplateEnabled(row.id, row.enabled !== false);
+      }
     }
+    return { templates: templates.map((template) => settingsState.withTemplateAvailability(template)) };
   });
 
   app.post('/api/v1/projects', async (request, reply) => {
@@ -1962,9 +2078,27 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       localRepoPath?: string;
     }>(request.body);
 
+    try {
+      rejectSuspiciousSecrets(body);
+    } catch (err) {
+      return reply.code(400).send({
+        error: 'raw_secret_forbidden',
+        message: err instanceof Error ? err.message : 'Raw secret fields are forbidden.',
+      });
+    }
     const parsedKind = ForgeKindSchema.safeParse(body.forgeKind);
     if (!parsedKind.success) {
       return reply.code(400).send({ error: 'invalid_forge_kind' });
+    }
+    if (
+      body.forgeSecretRef !== undefined &&
+      (typeof body.forgeSecretRef !== 'string' ||
+        !FORGE_SECRET_REF_PATTERN.test(body.forgeSecretRef))
+    ) {
+      return reply.code(400).send({
+        error: 'invalid_secret_ref',
+        message: 'forgeSecretRef must match /^(env|vault|kms):\\/\\/[^\\s]+$/ and contain no raw secret.',
+      });
     }
     try {
       assertAllowedForgeInstance(body.forgeInstance);
@@ -4651,7 +4785,21 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       return reply.type('text/html').send(fs.readFileSync(indexHtml, 'utf8'));
     };
     app.get('/', serveIndex);
-    for (const spaRoute of ['/fleet', '/reviews', '/specs', '/issues', '/templates', '/capacity', '/runs/*']) {
+    for (const spaRoute of [
+      '/fleet',
+      '/reviews',
+      '/specs',
+      '/issues',
+      '/inbox',
+      '/runs',
+      '/runs/*',
+      '/settings',
+      '/settings/*',
+      '/templates',
+      '/capacity',
+      '/login',
+      '/setup',
+    ]) {
       app.get(spaRoute, serveIndex);
     }
     app.get('/assets/*', async (request, reply) => {
