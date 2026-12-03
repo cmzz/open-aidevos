@@ -5,7 +5,7 @@ Wire the RBAC-protected Control Plane HTTP API (`/api/v1/products/*`) on top of 
 
 ## Target Paths
 - `apps/control-plane/src/product-routes.ts`
-- `apps/control-plane/src/index.ts`
+- `apps/control-plane/src/app.ts`
 - `apps/control-plane/src/product-routes.test.ts`
 
 ## Design & Requirements
