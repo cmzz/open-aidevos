@@ -1,7 +1,7 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 
@@ -27,13 +27,20 @@ const legacyTemplateNames = [
 const valuesNames = ['values.yaml', 'values-kind.yaml'] as const;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const chartDirectory = path.resolve(here, '../../../deploy/k8s/helm/aidevos-open');
+const root = path.resolve(here, '../../..');
+const chartDirectory = path.join(root, 'deploy/k8s/helm/aidevos-open');
 const templateDirectory = path.join(chartDirectory, 'templates');
+const verificationScript = path.join(root, 'scripts/verify-k8s-kind-smoke.mjs');
 
 interface RenderedResource {
   apiVersion: string;
   kind: string;
   name: string;
+}
+
+interface SelfCheckResult {
+  status: number;
+  stdout: string;
 }
 
 async function readChartFile(fileName: string): Promise<string> {
@@ -104,7 +111,44 @@ function parseYamlDocuments(rendered: string): RenderedResource[] {
     });
 }
 
+function runSelfCheck(): SelfCheckResult {
+  try {
+    const stdout = execFileSync(process.execPath, [verificationScript, '--self-check'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    return { status: 0, stdout };
+  } catch (error) {
+    const failure = error as Error & { status?: number; stdout?: string };
+    return { status: failure.status ?? 1, stdout: failure.stdout ?? '' };
+  }
+}
+
 describe('aidevos-open production Helm chart', () => {
+  it('runs the Kubernetes smoke self-check with exit code 0 and PASS output', () => {
+    const result = runSelfCheck();
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('[k8s-smoke] PASS:');
+  });
+
+  it('parses a ServiceAccount manifest that ends after metadata', async () => {
+    const scriptModule = (await import(pathToFileURL(verificationScript).href)) as {
+      metadataIdentity: (document: string) => string;
+    };
+    const serviceAccount = [
+      'apiVersion: v1',
+      'kind: ServiceAccount',
+      'metadata:',
+      '  name: eof-service-account',
+      '  namespace: smoke-system',
+    ].join('\n');
+
+    expect(scriptModule.metadataIdentity(serviceAccount)).toBe(
+      'v1/ServiceAccount/smoke-system/eof-service-account',
+    );
+  });
+
   it('removes all legacy duplicate templates and keeps the hardened set', async () => {
     const templateFiles = await readdir(templateDirectory);
 

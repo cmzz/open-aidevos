@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const scriptPath = fileURLToPath(import.meta.url);
+const root = resolve(dirname(scriptPath), '..');
 const chartDirectory = resolve(root, 'deploy/k8s/helm/aidevos-open');
 const chartPath = resolve(chartDirectory, 'Chart.yaml');
 const valuesPath = resolve(chartDirectory, 'values.yaml');
@@ -66,12 +67,50 @@ function documentKind(document) {
   return /^kind:\s*(\S+)\s*$/m.exec(document)?.[1] ?? '';
 }
 
-function metadataIdentity(document) {
+function readIndentedBlock(document, blockName) {
+  const lines = document.split(/\r?\n/);
+  const headerPattern = new RegExp(`^${blockName}:\\s*$`);
+  const headerIndex = lines.findIndex((line) => headerPattern.test(line));
+  const blockLines = [];
+
+  if (headerIndex < 0) {
+    return blockLines;
+  }
+
+  for (let index = headerIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (/^[^\s#]/.test(line)) {
+      break;
+    }
+    if (/^\s+/.test(line)) {
+      blockLines.push(line);
+    }
+  }
+
+  return blockLines;
+}
+
+function readBlockScalar(blockLines, key) {
+  const firstContentLine = blockLines.find((line) => /^\s*[^#\s]/.test(line));
+  const indentation = firstContentLine?.match(/^\s*/)?.[0].length ?? 0;
+  const valuePattern = new RegExp(`^\\s{${indentation}}${key}:\\s*(.+?)\\s*$`);
+
+  for (const line of blockLines) {
+    const match = valuePattern.exec(line);
+    if (match) {
+      return match[1].replace(/^["']|["']$/g, '');
+    }
+  }
+
+  return undefined;
+}
+
+export function metadataIdentity(document) {
   const apiVersion = /^apiVersion:\s*(\S+)\s*$/m.exec(document)?.[1];
   const kind = documentKind(document);
-  const metadata = /^metadata:[ \t]*\n([\s\S]*?)(?=^[^\s#])/m.exec(document)?.[1] ?? '';
-  const name = /^\s+name:\s*(.+?)\s*$/m.exec(metadata)?.[1];
-  const namespace = /^\s+namespace:\s*(.+?)\s*$/m.exec(metadata)?.[1] ?? 'default';
+  const metadata = readIndentedBlock(document, 'metadata');
+  const name = readBlockScalar(metadata, 'name');
+  const namespace = readBlockScalar(metadata, 'namespace') ?? 'default';
   assert(apiVersion && kind && name, `manifest is missing apiVersion, kind, or metadata.name:\n${document}`);
   return `${apiVersion}/${kind}/${namespace}/${name}`;
 }
@@ -131,10 +170,8 @@ function assertNoRawSecretLiterals(documents) {
         'Secret manifests must not contain inline literal data',
       );
       for (const blockName of ['data', 'stringData']) {
-        const block = new RegExp(`^${blockName}:\\s*$\\n([\\s\\S]*?)(?=^[^\\s#]|\\s*$)`, 'm').exec(
-          document,
-        )?.[1];
-        assert(!block?.trim(), `Secret ${blockName} must not contain raw literal values`);
+        const block = readIndentedBlock(document, blockName).join('\n');
+        assert(!block.trim(), `Secret ${blockName} must not contain raw literal values`);
       }
     }
   }
@@ -350,9 +387,11 @@ function main() {
   runLiveSmoke();
 }
 
-try {
-  main();
-} catch (error) {
-  console.error(`[k8s-smoke] FAIL: ${error instanceof Error ? error.message : String(error)}`);
-  process.exitCode = 1;
+if (process.argv[1] && resolve(process.argv[1]) === scriptPath) {
+  try {
+    main();
+  } catch (error) {
+    console.error(`[k8s-smoke] FAIL: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  }
 }
