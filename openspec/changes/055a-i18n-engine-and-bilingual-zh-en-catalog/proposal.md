@@ -34,7 +34,7 @@ Introduce a lightweight, strictly typed bilingual internationalization (`zh-CN` 
 - Do NOT modify existing React pages, `App.tsx`, `AppShell.tsx`, or `apps/web/package.json`.
 
 ## Acceptance Criteria
-1. `apps/web/src/lib/locales/zh-CN.ts` is statically typed against `TranslationKey` so any missing or extra key fails `pnpm typecheck`.
+1. `apps/web/src/lib/locales/zh-CN.ts` is statically typed against `TranslationKey` so any missing or extra key fails TypeScript typechecking.
 2. `resolveInitialLocale` resolves stored preference first, then Chinese browser language, then `'en-US'`.
 3. `translateMessage` interpolates `{{param}}` cleanly and `formatLocalizedEnum` localizes all enum domains in both `zh-CN` and `en-US` with safe fallback.
 4. `I18nProvider` safely updates `document.documentElement.lang` and `localStorage`.

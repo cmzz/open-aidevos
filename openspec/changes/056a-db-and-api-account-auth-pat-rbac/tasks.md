@@ -9,7 +9,7 @@
 - [ ] Create `apps/control-plane/src/auth/accounts.test.ts` testing setup bootstrap, local login/logout/session cookies, PAT create/auth/revoke, org member RBAC & last-owner protection, fail-closed `AUTH_MODE=oidc`, OIDC PKCE login redirect, and `NODE_ENV=production` refusing `authMode: 'dev'`.
 
 ## Verification
+- `pnpm build`
+- `pnpm typecheck`
 - `pnpm --filter @aidevos-open/db test`
 - `pnpm --filter @aidevos-open/control-plane test`
-- `pnpm typecheck`
-- `pnpm build`
