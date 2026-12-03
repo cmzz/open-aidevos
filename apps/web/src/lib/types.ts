@@ -165,6 +165,112 @@ export interface AuthInfo {
   authenticated: boolean;
 }
 
+export type AccountRole = 'owner' | 'maintainer' | 'reviewer' | 'viewer';
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  displayName: string;
+  status: 'active' | 'disabled';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthIdentity {
+  subject: string;
+  orgId?: string;
+  roles: string[];
+  groups?: string[];
+}
+
+export interface OrgMembership {
+  orgId: string;
+  userId: string;
+  role: AccountRole;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AuthStatusInfo {
+  authMode: 'dev' | 'local' | 'oidc';
+  setupRequired: boolean;
+  authenticated: boolean;
+  oidc: {
+    verifierConfigured: boolean;
+    browserConfigured: boolean;
+  };
+}
+
+export interface AuthSessionResponse {
+  authMode: 'dev' | 'local' | 'oidc';
+  user: UserProfile;
+  membership: OrgMembership;
+  identity: AuthIdentity;
+}
+
+export interface AuthMeResponse {
+  authMode: 'dev' | 'local' | 'oidc';
+  identity: AuthIdentity | null;
+  authMethod?: 'session' | 'bearer';
+  user?: UserProfile | null;
+  membership?: OrgMembership | null;
+}
+
+export interface SetupLocalAdminInput {
+  displayName: string;
+  email: string;
+  password: string;
+  orgSlug?: string;
+  orgId?: string;
+}
+
+export interface LoginLocalInput {
+  email: string;
+  password: string;
+  orgId?: string;
+}
+
+export interface ApiTokenSummary {
+  orgId: string;
+  id: string;
+  userId: string;
+  name: string;
+  role: AccountRole;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface CreateApiTokenInput {
+  name: string;
+  role: AccountRole;
+  expiresAt?: string | null;
+}
+
+export interface CreatedApiTokenResponse {
+  token: string;
+  apiToken: ApiTokenSummary;
+  warning?: string;
+}
+
+export interface OrgMemberEntry {
+  orgId: string;
+  userId: string;
+  role: AccountRole;
+  createdAt: string;
+  updatedAt: string;
+  user: UserProfile | null;
+}
+
+export interface AddOrgMemberInput {
+  email: string;
+  displayName: string;
+  password?: string;
+  role: AccountRole;
+  userId?: string;
+}
+
 export interface HealthInfo {
   status: string;
   authMode: string;

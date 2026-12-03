@@ -1,9 +1,42 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { AuthInfo, HealthInfo } from './types';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { createApiClient } from './api';
+import type {
+  AccountRole,
+  AuthInfo,
+  AuthSessionResponse,
+  AuthStatusInfo,
+  HealthInfo,
+  LoginLocalInput,
+  SetupLocalAdminInput,
+  UserProfile,
+} from './types';
+
+export type AuthGateMode = 'setup' | 'local_login' | 'oidc_login';
+
+export function resolveAuthGateMode(
+  authStatus: AuthStatusInfo | null | undefined,
+  authMode?: string,
+): AuthGateMode {
+  const resolvedMode = authMode ?? authStatus?.authMode;
+  if (resolvedMode === 'oidc') return 'oidc_login';
+  if (resolvedMode === 'local' && authStatus?.setupRequired) return 'setup';
+  return 'local_login';
+}
 
 interface AuthContextValue {
   health: HealthInfo | null;
+  authStatus: AuthStatusInfo | null;
   auth: AuthInfo | null;
+  user: UserProfile | null;
+  membershipRole: AccountRole | null;
   loading: boolean;
   requiresLogin: boolean;
   bearerToken: string;
@@ -12,18 +45,19 @@ interface AuthContextValue {
   getAuthHeaders: (extra?: Record<string, string>) => Record<string, string>;
   refreshAuth: () => Promise<void>;
   notifyUnauthorized: () => void;
+  setupLocalAdmin: (input: SetupLocalAdminInput) => Promise<AuthSessionResponse>;
+  loginLocal: (input: LoginLocalInput) => Promise<AuthSessionResponse>;
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-/**
- * Zero-Secret Browser Auth Posture:
- * - In AUTH_MODE=oidc, Bearer tokens are kept strictly in React memory (never persisted to localStorage).
- * - Never falls back to x-tenant-id, default org, or hardcoded founder roles.
- */
 export function AuthProvider({ children }: { children: React.ReactNode }): React.ReactElement {
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatusInfo | null>(null);
   const [auth, setAuth] = useState<AuthInfo | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [membershipRole, setMembershipRole] = useState<AccountRole | null>(null);
   const [loading, setLoading] = useState(true);
   const [requiresLogin, setRequiresLogin] = useState(false);
   const [bearerToken, setBearerTokenState] = useState('');
@@ -43,50 +77,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
     return headers;
   }, []);
 
+  const notifyUnauthorized = useCallback(() => {
+    setRequiresLogin(true);
+  }, []);
+
+  const api = useMemo(
+    () => createApiClient(getAuthHeaders, notifyUnauthorized),
+    [getAuthHeaders, notifyUnauthorized],
+  );
+
   const refreshAuth = useCallback(async () => {
     setLoading(true);
     try {
-      const [hRes, meRes] = await Promise.all([
-        fetch('/healthz').catch(() => null),
-        fetch('/api/v1/auth/me', { headers: getAuthHeaders() }).catch(() => null),
+      const [healthResponse, statusResponse, meResponse] = await Promise.all([
+        fetch('/healthz', { credentials: 'same-origin' }).catch(() => null),
+        api.getAuthStatus().catch(() => null),
+        api.getAuthMe().catch(() => null),
       ]);
 
       let detectedMode = 'dev';
-      if (hRes && hRes.ok) {
-        const hData = (await hRes.json()) as HealthInfo;
-        setHealth(hData);
-        if (hData.authMode) detectedMode = hData.authMode;
+      if (healthResponse?.ok) {
+        const healthData = (await healthResponse.json()) as HealthInfo;
+        setHealth(healthData);
+        if (healthData.authMode) detectedMode = healthData.authMode;
       }
 
-      if (meRes && meRes.ok) {
-        const me = (await meRes.json()) as {
-          authMode?: string;
-          identity?: { subject?: string; orgId?: string; roles?: string[] };
-        };
-        const authMode = me.authMode ?? detectedMode;
-        const subject = me.identity?.subject;
-        const isAuthenticated = Boolean(subject && subject !== 'unauthenticated');
-        setAuth({
-          authMode,
-          subject: subject ?? 'unauthenticated',
-          orgId: me.identity?.orgId,
-          roles: me.identity?.roles ?? [],
-          authenticated: isAuthenticated,
-        });
-        setRequiresLogin(authMode === 'oidc' && !isAuthenticated);
-      } else if (meRes && meRes.status === 401) {
-        setAuth({
-          authMode: detectedMode,
-          subject: 'unauthenticated',
-          roles: [],
-          authenticated: false,
-        });
-        setRequiresLogin(true);
-      }
+      setAuthStatus(statusResponse);
+
+      const authMode = statusResponse?.authMode ?? meResponse?.authMode ?? detectedMode;
+      const identity = meResponse?.identity ?? null;
+      const subject = identity?.subject ?? 'unauthenticated';
+      const hasIdentity = Boolean(identity && subject && subject !== 'unauthenticated');
+      const isAuthenticated =
+        hasIdentity && (authMode === 'dev' || statusResponse?.authenticated === true);
+
+      setAuth({
+        authMode,
+        subject,
+        orgId: identity?.orgId,
+        roles: identity?.roles ?? [],
+        authenticated: isAuthenticated,
+      });
+      setUser(meResponse?.user ?? null);
+      setMembershipRole(meResponse?.membership?.role ?? null);
+      setRequiresLogin((authMode === 'local' || authMode === 'oidc') && !isAuthenticated);
     } finally {
       setLoading(false);
     }
-  }, [getAuthHeaders]);
+  }, [api]);
 
   useEffect(() => {
     void refreshAuth();
@@ -95,20 +133,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
   const clearSession = useCallback(() => {
     tokenRef.current = '';
     setBearerTokenState('');
-    if (auth?.authMode === 'oidc') {
+    if (auth?.authMode === 'local' || auth?.authMode === 'oidc') {
       setRequiresLogin(true);
     }
   }, [auth?.authMode]);
 
-  const notifyUnauthorized = useCallback(() => {
-    setRequiresLogin(true);
-  }, []);
+  const setupLocalAdmin = useCallback(
+    async (input: SetupLocalAdminInput): Promise<AuthSessionResponse> => {
+      const response = await api.setupLocalAdmin(input);
+      setBearerToken('');
+      await refreshAuth();
+      return response;
+    },
+    [api, refreshAuth, setBearerToken],
+  );
+
+  const loginLocal = useCallback(
+    async (input: LoginLocalInput): Promise<AuthSessionResponse> => {
+      const response = await api.loginLocal(input);
+      setBearerToken('');
+      await refreshAuth();
+      return response;
+    },
+    [api, refreshAuth, setBearerToken],
+  );
+
+  const logout = useCallback(async () => {
+    try {
+      await api.logoutSession();
+    } finally {
+      setBearerToken('');
+      setUser(null);
+      setMembershipRole(null);
+      await refreshAuth();
+    }
+  }, [api, refreshAuth, setBearerToken]);
 
   return (
     <AuthContext.Provider
       value={{
         health,
+        authStatus,
         auth,
+        user,
+        membershipRole,
         loading,
         requiresLogin,
         bearerToken,
@@ -117,6 +185,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
         getAuthHeaders,
         refreshAuth,
         notifyUnauthorized,
+        setupLocalAdmin,
+        loginLocal,
+        logout,
       }}
     >
       {children}
