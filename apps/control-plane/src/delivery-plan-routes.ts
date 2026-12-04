@@ -153,4 +153,243 @@ export function registerDeliveryPlanRoutes(
 
     return reply.code(201).send(created);
   });
+
+  // Linear-for-Agents: 1-click Defect -> Targeted Bugfix Delivery Plan
+  app.post<{ Params: { slug: string; defectId: string } }>(
+    '/api/v1/requirements/:slug/defects/:defectId/dispatch-bugfix',
+    async (request, reply) => {
+      if (!requireRole(request, deps, 'maintainer', reply)) return;
+      const orgId = deps.resolveOrgId(request);
+      const rawBody = request.body as Record<string, unknown> | undefined;
+      const body = (
+        rawBody && typeof rawBody === 'object' && '__parsed' in rawBody
+          ? rawBody.__parsed
+          : rawBody ?? {}
+      ) as Record<string, unknown>;
+
+      const allReqs = await deps.requirementRepository.listRequirements(orgId, {});
+      const requirement = allReqs.find((r) => r.slug === request.params.slug) ?? null;
+      if (!requirement) {
+        return reply.code(404).send({ code: 'REQUIREMENT_NOT_FOUND', error: 'Requirement not found' });
+      }
+      const defect = await deps.requirementRepository.getDefect(orgId, request.params.defectId);
+      if (!defect || defect.requirementId !== requirement.id) {
+        return reply.code(404).send({ code: 'DEFECT_NOT_FOUND', error: 'Defect not found' });
+      }
+      if (!requirement.latestSnapshotId) {
+        return reply.code(409).send({ code: 'NO_SNAPSHOT', error: 'Requirement has no snapshot to dispatch from' });
+      }
+      const snapshot = await deps.requirementRepository.getSnapshot(orgId, requirement.latestSnapshotId);
+      if (!snapshot) {
+        return reply.code(404).send({ code: 'SNAPSHOT_NOT_FOUND', error: 'Latest snapshot not found' });
+      }
+      const topology = await deps.productRepository.getProduct(orgId, requirement.productId);
+      if (!topology || topology.members.length === 0) {
+        return reply.code(400).send({
+          code: 'NO_TARGET_REPOS',
+          error: 'Product has no attached repositories for bugfix dispatch',
+        });
+      }
+
+      const requestedProjectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+      const targetMember =
+        topology.members.find((m) => m.projectId === requestedProjectId) ?? topology.members[0]!;
+      const actorUserId = deps.resolveUserId(request) ?? FALLBACK_USER_ID;
+
+      const plan = await deps.deliveryPlanRepository.createPlan({
+        orgId,
+        productId: requirement.productId,
+        requirementId: requirement.id,
+        snapshotId: snapshot.id,
+        snapshotSha: snapshot.snapshotSha,
+        unlockMode: 'on_pr_merged',
+        initiatedByUserId: actorUserId,
+        items: [
+          {
+            projectId: targetMember.projectId,
+            repoRole: targetMember.repoRole,
+            waveIndex: 1,
+            dependsOnProjectIds: [],
+          },
+        ],
+      });
+
+      const updatedDefect =
+        defect.status === 'open'
+          ? await deps.requirementRepository.updateDefect({
+              orgId,
+              defectId: defect.id,
+              status: 'in_progress',
+            })
+          : defect;
+
+      await deps.requirementRepository.createComment({
+        orgId,
+        requirementId: requirement.id,
+        targetKind: 'defect',
+        defectId: defect.id,
+        authorUserId: actorUserId,
+        body: `已一键派发 Bugfix 交付计划（Plan ${plan.plan.id.slice(0, 8)}，目标角色 ${targetMember.repoRole}，基于快照 ${snapshot.versionLabel}）。前往 /plans 查看执行进度。`,
+      });
+
+      return reply.code(201).send({
+        ok: true,
+        plan,
+        defect: updatedDefect ?? defect,
+        targetMember,
+      });
+    },
+  );
+
+  // Linear Triage Intelligence: org-wide smart triage inbox
+  app.get('/api/v1/inbox/triage', async (request, reply) => {
+    if (!requireRole(request, deps, 'viewer', reply)) return;
+    const orgId = deps.resolveOrgId(request);
+    const products = await deps.productRepository.listProducts(orgId);
+    const requirements = await deps.requirementRepository.listRequirements(orgId, {});
+
+    const productMap = new Map(products.map((p) => [p.id, p]));
+    const topologyCache = new Map<string, Awaited<ReturnType<ProductRepository['getProduct']>>>();
+    for (const p of products) {
+      topologyCache.set(p.id, await deps.productRepository.getProduct(orgId, p.id));
+    }
+
+    const tokenize = (text: string): Set<string> =>
+      new Set(
+        text
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+          .split(/\s+/)
+          .filter((t) => t.length >= 2),
+      );
+
+    const recommendMember = (
+      text: string,
+      members: Array<{ projectId: string; repoRole: string }>,
+    ): { projectId: string; repoRole: string } | null => {
+      if (members.length === 0) return null;
+      const lower = text.toLowerCase();
+      const wantsFrontend = /ui|css|窄屏|卡片|按钮|原型|前端|页面|iframe|layout/.test(lower);
+      const wantsContract = /schema|contract|契约|openapi|接口|协议/.test(lower);
+      const wantsBackend = /api|鉴权|sql|db|沙箱|worker|后端|token|rls/.test(lower);
+      if (wantsFrontend) {
+        const hit = members.find((m) => m.repoRole === 'frontend');
+        if (hit) return hit;
+      }
+      if (wantsContract) {
+        const hit = members.find((m) => m.repoRole === 'api-contract' || m.repoRole === 'shared-lib');
+        if (hit) return hit;
+      }
+      if (wantsBackend) {
+        const hit = members.find((m) => m.repoRole === 'backend' || m.repoRole === 'monorepo');
+        if (hit) return hit;
+      }
+      return members[0] ?? null;
+    };
+
+    interface TriageItem {
+      id: string;
+      kind: 'defect' | 'requirement_confirmation';
+      priority: 'P0' | 'P1' | 'P2' | 'P3';
+      title: string;
+      subtitle: string;
+      productId: string;
+      productName: string;
+      requirementSlug: string;
+      requirementTitle: string;
+      defectId?: string;
+      snapshotId?: string;
+      versionLabel?: string | null;
+      recommendedProjectId: string | null;
+      recommendedRole: string | null;
+      duplicateHint: string | null;
+      createdAt: string;
+    }
+
+    const items: TriageItem[] = [];
+
+    for (const req of requirements) {
+      if (req.status === 'archived') continue;
+      const prod = productMap.get(req.productId);
+      const topo = topologyCache.get(req.productId);
+      const members = topo?.members ?? [];
+
+      // 1. Pending snapshot confirmation
+      if (req.latestSnapshotId && req.confirmedSnapshotId !== req.latestSnapshotId) {
+        items.push({
+          id: `confirm:${req.id}:${req.latestSnapshotId}`,
+          kind: 'requirement_confirmation',
+          priority: 'P1',
+          title: `待签字确认：${req.notes || req.slug} (${req.latestVersionLabel ?? 'draft'})`,
+          subtitle: '最新不可变需求快照尚未完成签字确认，确认后即可锁定跨仓交付基线。',
+          productId: req.productId,
+          productName: prod?.name ?? req.productId.slice(0, 8),
+          requirementSlug: req.slug,
+          requirementTitle: req.notes || req.slug,
+          snapshotId: req.latestSnapshotId,
+          versionLabel: req.latestVersionLabel,
+          recommendedProjectId: members[0]?.projectId ?? null,
+          recommendedRole: members[0]?.repoRole ?? null,
+          duplicateHint: null,
+          createdAt: req.updatedAt,
+        });
+      }
+
+      // 2. Open defects with duplicate detection & repo routing suggestion
+      const defects = await deps.requirementRepository.listDefects(orgId, req.id);
+      const openDefects = defects.filter((d) => d.status === 'open');
+      for (const defect of openDefects) {
+        const tokens = tokenize(`${defect.title} ${defect.description}`);
+        let duplicateHint: string | null = null;
+        for (const other of defects) {
+          if (other.id === defect.id) continue;
+          const otherTokens = tokenize(`${other.title} ${other.description}`);
+          if (tokens.size === 0 || otherTokens.size === 0) continue;
+          let overlap = 0;
+          for (const tk of tokens) {
+            if (otherTokens.has(tk)) overlap += 1;
+          }
+          const union = new Set([...tokens, ...otherTokens]).size;
+          if (union > 0 && overlap / union >= 0.45) {
+            duplicateHint = `与「${other.title}」高度相似`;
+            break;
+          }
+        }
+        const rec = recommendMember(`${defect.title} ${defect.description}`, members);
+        items.push({
+          id: `defect:${defect.id}`,
+          kind: 'defect',
+          priority: defect.priority,
+          title: defect.title,
+          subtitle: defect.description.slice(0, 140) || '等待分诊与派发修复',
+          productId: req.productId,
+          productName: prod?.name ?? req.productId.slice(0, 8),
+          requirementSlug: req.slug,
+          requirementTitle: req.notes || req.slug,
+          defectId: defect.id,
+          recommendedProjectId: rec?.projectId ?? null,
+          recommendedRole: rec?.repoRole ?? null,
+          duplicateHint,
+          createdAt: defect.createdAt,
+        });
+      }
+    }
+
+    const priorityRank: Record<string, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
+    items.sort((a, b) => {
+      const pDiff = (priorityRank[a.priority] ?? 9) - (priorityRank[b.priority] ?? 9);
+      return pDiff !== 0 ? pDiff : b.createdAt.localeCompare(a.createdAt);
+    });
+
+    const openDefects = items.filter((i) => i.kind === 'defect').length;
+    const pendingConfirmations = items.filter((i) => i.kind === 'requirement_confirmation').length;
+    return reply.send({
+      items,
+      summary: {
+        openDefects,
+        pendingConfirmations,
+        total: items.length,
+      },
+    });
+  });
 }

@@ -22,6 +22,55 @@ export interface UnifiedDiffViewerProps {
   className?: string;
 }
 
+type DiffReviewGroup = 'contracts' | 'core' | 'tests' | 'docs_config';
+
+const DIFF_GROUP_ORDER: readonly DiffReviewGroup[] = [
+  'contracts',
+  'core',
+  'tests',
+  'docs_config',
+];
+
+const DIFF_GROUP_LABELS: Record<DiffReviewGroup, { zh: string; en: string }> = {
+  contracts: { zh: '1. 契约与 Schema', en: '1. Contracts & Schema' },
+  core: { zh: '2. 核心实现', en: '2. Core Implementation' },
+  tests: { zh: '3. 测试验证', en: '3. Tests' },
+  docs_config: { zh: '4. 文档与配置', en: '4. Docs & Config' },
+};
+
+export function classifyDiffFile(filePath: string): DiffReviewGroup {
+  const lower = filePath.toLowerCase();
+  if (
+    lower.endsWith('.test.ts') ||
+    lower.endsWith('.test.tsx') ||
+    lower.endsWith('.spec.ts') ||
+    lower.endsWith('.spec.tsx') ||
+    lower.includes('/__tests__/')
+  ) {
+    return 'tests';
+  }
+  if (
+    lower.endsWith('.sql') ||
+    lower.includes('contracts/') ||
+    lower.includes('migrations/') ||
+    lower.includes('openapi') ||
+    lower.includes('openspec/') ||
+    lower.endsWith('types.ts')
+  ) {
+    return 'contracts';
+  }
+  if (
+    lower.endsWith('.md') ||
+    lower.endsWith('.json') ||
+    lower.endsWith('.yml') ||
+    lower.endsWith('.yaml') ||
+    lower.includes('dockerfile')
+  ) {
+    return 'docs_config';
+  }
+  return 'core';
+}
+
 interface DiffLineAnchor {
   filePath: string;
   lineNumber: number;
@@ -97,14 +146,34 @@ export function UnifiedDiffViewer({
   canComment = false,
   className,
 }: UnifiedDiffViewerProps): React.ReactElement {
-  const { t } = useI18n();
+  const { isZh, t } = useI18n();
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [selectedGroup, setSelectedGroup] = useState<DiffReviewGroup | 'all'>('all');
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
   const [composerKey, setComposerKey] = useState<string | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
   const [submittingComment, setSubmittingComment] = useState(false);
 
   const commentsByLine = useMemo(() => groupReviewComments(comments), [comments]);
+  const guidedFiles = useMemo(() => {
+    return [...files].sort((a, b) => {
+      const ga = DIFF_GROUP_ORDER.indexOf(classifyDiffFile(a.newPath));
+      const gb = DIFF_GROUP_ORDER.indexOf(classifyDiffFile(b.newPath));
+      return ga !== gb ? ga - gb : a.newPath.localeCompare(b.newPath);
+    });
+  }, [files]);
+  const groupCounts = useMemo(() => {
+    const counts: Record<DiffReviewGroup, number> = {
+      contracts: 0,
+      core: 0,
+      tests: 0,
+      docs_config: 0,
+    };
+    for (const file of guidedFiles) {
+      counts[classifyDiffFile(file.newPath)] += 1;
+    }
+    return counts;
+  }, [guidedFiles]);
   const totals = useMemo(
     () =>
       files.reduce(
@@ -143,7 +212,13 @@ export function UnifiedDiffViewer({
     );
   }
 
-  const visibleFiles = selectedPath ? files.filter((file) => file.newPath === selectedPath) : files;
+  const groupFilteredFiles =
+    selectedGroup === 'all'
+      ? guidedFiles
+      : guidedFiles.filter((file) => classifyDiffFile(file.newPath) === selectedGroup);
+  const visibleFiles = selectedPath
+    ? groupFilteredFiles.filter((file) => file.newPath === selectedPath)
+    : groupFilteredFiles;
 
   return (
     <div className={cn('space-y-3', className)}>
@@ -160,10 +235,13 @@ export function UnifiedDiffViewer({
           </span>
         </div>
         <div className="flex items-center gap-2">
-          {selectedPath && (
+          {(selectedPath || selectedGroup !== 'all') && (
             <button
               type="button"
-              onClick={() => setSelectedPath(null)}
+              onClick={() => {
+                setSelectedPath(null);
+                setSelectedGroup('all');
+              }}
               className="text-[11.5px] text-[var(--accent-primary-text)] hover:underline cursor-pointer"
             >
               {t('diff.showAllFiles')}
@@ -173,9 +251,48 @@ export function UnifiedDiffViewer({
         </div>
       </div>
 
-      {files.length > 1 && (
+      {/* Linear-style Guided Review Tour (Contracts -> Core -> Tests -> Docs/Config) */}
+      {guidedFiles.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedGroup('all');
+              setSelectedPath(null);
+            }}
+            className={cn(
+              'rounded-md border px-2 py-0.5 font-medium transition cursor-pointer',
+              selectedGroup === 'all'
+                ? 'border-[var(--border-strong)] bg-[var(--surface-active)] text-[var(--text-primary)]'
+                : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]',
+            )}
+          >
+            {isZh ? '引导审阅 · 全部' : 'Guided · All'} ({guidedFiles.length})
+          </button>
+          {DIFF_GROUP_ORDER.filter((g) => groupCounts[g] > 0).map((group) => (
+            <button
+              key={group}
+              type="button"
+              onClick={() => {
+                setSelectedGroup(group);
+                setSelectedPath(null);
+              }}
+              className={cn(
+                'rounded-md border px-2 py-0.5 font-medium transition cursor-pointer',
+                selectedGroup === group
+                  ? 'border-[var(--border-strong)] bg-[var(--surface-active)] text-[var(--text-primary)]'
+                  : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]',
+              )}
+            >
+              {isZh ? DIFF_GROUP_LABELS[group].zh : DIFF_GROUP_LABELS[group].en} ({groupCounts[group]})
+            </button>
+          ))}
+        </div>
+      )}
+
+      {groupFilteredFiles.length > 1 && (
         <div className="flex flex-wrap gap-1.5">
-          {files.map((file) => {
+          {groupFilteredFiles.map((file) => {
             const active = selectedPath === file.newPath;
             return (
               <button

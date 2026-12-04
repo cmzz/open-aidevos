@@ -11,6 +11,7 @@ import {
   MessageSquare,
   Pencil,
   Plus,
+  Rocket,
   Send,
   Trash2,
   X,
@@ -101,6 +102,7 @@ export function DefectsWorkbench({
   const [editingCommentBody, setEditingCommentBody] = useState('');
   const [lightbox, setLightbox] = useState<{ url: string; filename: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [dispatchingId, setDispatchingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const activeCount = defects.filter(
@@ -308,6 +310,29 @@ export function DefectsWorkbench({
     }
   }
 
+  async function handleDispatchBugfix(defectId: string) {
+    setDispatchingId(defectId);
+    try {
+      const res = await fetch(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${defectId}/dispatch-bugfix`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || '派发修复计划失败');
+      pushToast('ok', `已一键派发 Bugfix 交付计划（目标角色 ${data.targetMember?.repoRole ?? 'repo'}），缺陷已流转为处理中`);
+      await onChanged();
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : '派发修复失败');
+    } finally {
+      setDispatchingId(null);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
@@ -459,6 +484,18 @@ export function DefectsWorkbench({
                   </button>
 
                   <div className="flex items-center gap-1.5">
+                    {defect.status !== 'resolved' && defect.status !== 'closed' && (
+                      <button
+                        type="button"
+                        disabled={dispatchingId === defect.id}
+                        onClick={() => handleDispatchBugfix(defect.id)}
+                        title="一键派发 Bugfix 交付计划"
+                        className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-1 text-[11.5px] font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+                      >
+                        <Rocket className="h-3 w-3" />
+                        {dispatchingId === defect.id ? '派发中…' : '派发修复'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleCopyForAi(defect.id)}

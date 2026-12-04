@@ -1,7 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ExternalLink, FileText, MessageSquareText, Send, XCircle } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bug,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  Inbox,
+  MessageSquareText,
+  Rocket,
+  Send,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
 import { UnifiedDiffViewer } from '../../components/domain/UnifiedDiffViewer';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -14,7 +26,35 @@ import { useI18n } from '../../lib/i18n';
 import type { IssueIntake, RunSummary } from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
 
-type InboxTab = 'clarifications' | 'draftSpecs' | 'codeReviews';
+type InboxTab = 'triage' | 'clarifications' | 'draftSpecs' | 'codeReviews';
+
+interface TriageItem {
+  id: string;
+  kind: 'defect' | 'requirement_confirmation';
+  priority: 'P0' | 'P1' | 'P2' | 'P3';
+  title: string;
+  subtitle: string;
+  productId: string;
+  productName: string;
+  requirementSlug: string;
+  requirementTitle: string;
+  defectId?: string;
+  snapshotId?: string;
+  versionLabel?: string | null;
+  recommendedProjectId: string | null;
+  recommendedRole: string | null;
+  duplicateHint: string | null;
+  createdAt: string;
+}
+
+interface TriageResponse {
+  items: TriageItem[];
+  summary: {
+    openDefects: number;
+    pendingConfirmations: number;
+    total: number;
+  };
+}
 
 export interface ActionInboxPartitions {
   clarifications: IssueIntake[];
@@ -43,18 +83,29 @@ export const partitionInboxItems = partitionActionInbox;
 
 export function ReviewQueuePage(): React.ReactElement {
   const { api, activeProjectId, runs } = useWorkspace();
-  const { formatEnum, t } = useI18n();
+  const { formatEnum, isZh, t } = useI18n();
   const { pushToast } = useToast();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = useState<InboxTab>('clarifications');
+  const [activeTab, setActiveTab] = useState<InboxTab>('triage');
+  const [selectedTriageId, setSelectedTriageId] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [clarificationDrafts, setClarificationDrafts] = useState<Record<string, string>>({});
   const [revisionDrafts, setRevisionDrafts] = useState<Record<string, string>>({});
   const [requestChangesOpen, setRequestChangesOpen] = useState(false);
   const [requestSummary, setRequestSummary] = useState('');
   const [submittingKey, setSubmittingKey] = useState<string | null>(null);
+
+  const triageQuery = useQuery<TriageResponse>({
+    queryKey: ['inbox-triage'],
+    queryFn: async () => {
+      const res = await fetch('/api/v1/inbox/triage', { credentials: 'include' });
+      if (!res.ok) return { items: [], summary: { openDefects: 0, pendingConfirmations: 0, total: 0 } };
+      return (await res.json()) as TriageResponse;
+    },
+  });
+  const triageItems = triageQuery.data?.items ?? [];
 
   const intakesQuery = useQuery({
     queryKey: ['issue-intakes', activeProjectId],
@@ -91,11 +142,113 @@ export function ReviewQueuePage(): React.ReactElement {
 
   async function invalidateCollaboration(): Promise<void> {
     await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['inbox-triage'] }),
       queryClient.invalidateQueries({ queryKey: ['issue-intakes', activeProjectId] }),
       queryClient.invalidateQueries({ queryKey: ['runs'] }),
       queryClient.invalidateQueries({ queryKey: ['run-comments', selectedRun?.id, selectedRun?.generation] }),
     ]);
   }
+
+  async function acceptTriageItem(item: TriageItem): Promise<void> {
+    setSubmittingKey(`triage-accept:${item.id}`);
+    try {
+      if (item.kind === 'defect' && item.defectId) {
+        const res = await fetch(
+          `/api/v1/requirements/${encodeURIComponent(item.requirementSlug)}/defects/${item.defectId}/dispatch-bugfix`,
+          {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(
+              item.recommendedProjectId ? { projectId: item.recommendedProjectId } : {},
+            ),
+          },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || '派发修复计划失败');
+        pushToast('ok', `已派发 Bugfix 交付计划（目标角色 ${data.targetMember?.repoRole ?? 'repo'}）`);
+      } else if (item.kind === 'requirement_confirmation' && item.snapshotId) {
+        const res = await fetch(
+          `/api/v1/requirements/${encodeURIComponent(item.requirementSlug)}/snapshots/${item.snapshotId}/confirm`,
+          { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}' },
+        );
+        if (!res.ok) throw new Error('签字确认失败');
+        pushToast('ok', `已签字确认 ${item.requirementTitle} (${item.versionLabel ?? ''})`);
+      }
+      await invalidateCollaboration();
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
+    } finally {
+      setSubmittingKey(null);
+    }
+  }
+
+  async function dismissTriageItem(item: TriageItem): Promise<void> {
+    if (item.kind !== 'defect' || !item.defectId) return;
+    setSubmittingKey(`triage-dismiss:${item.id}`);
+    try {
+      const res = await fetch(
+        `/api/v1/requirements/${encodeURIComponent(item.requirementSlug)}/defects/${item.defectId}`,
+        {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ status: 'closed' }),
+        },
+      );
+      if (!res.ok) throw new Error('关闭缺陷失败');
+      pushToast('info', `已关闭分诊缺陷「${item.title}」`);
+      await invalidateCollaboration();
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
+    } finally {
+      setSubmittingKey(null);
+    }
+  }
+
+  useEffect(() => {
+    if (activeTab !== 'triage') return;
+    if (triageItems.length > 0 && !triageItems.some((item) => item.id === selectedTriageId)) {
+      setSelectedTriageId(triageItems[0]!.id);
+    }
+  }, [activeTab, triageItems, selectedTriageId]);
+
+  useEffect(() => {
+    if (activeTab !== 'triage' || triageItems.length === 0) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      const idx = triageItems.findIndex((i) => i.id === selectedTriageId);
+      const current = idx >= 0 ? triageItems[idx] : triageItems[0];
+      if (key === 'j' || key === 'k') {
+        event.preventDefault();
+        const nextIdx =
+          key === 'j'
+            ? (idx + 1) % triageItems.length
+            : (idx - 1 + triageItems.length) % triageItems.length;
+        setSelectedTriageId(triageItems[nextIdx]!.id);
+      } else if (key === 'a' && current) {
+        event.preventDefault();
+        void acceptTriageItem(current);
+      } else if (key === 'x' && current && current.kind === 'defect') {
+        event.preventDefault();
+        void dismissTriageItem(current);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, triageItems, selectedTriageId]);
 
   async function submitClarification(intake: IssueIntake): Promise<void> {
     if (!activeProjectId) return;
@@ -204,6 +357,11 @@ export function ReviewQueuePage(): React.ReactElement {
 
   const tabs: Array<{ id: InboxTab; label: string; count: number }> = [
     {
+      id: 'triage',
+      label: isZh ? '智能分诊' : 'Triage',
+      count: triageItems.length,
+    },
+    {
       id: 'clarifications',
       label: t('inbox.tabs.clarifications'),
       count: partitions.clarifications.length,
@@ -260,6 +418,135 @@ export function ReviewQueuePage(): React.ReactElement {
         />
       ) : (
         <div className={`grid gap-4 ${activeTab === 'codeReviews' ? 'xl:grid-cols-[320px_1fr]' : ''}`}>
+          {activeTab === 'triage' && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {isZh
+                    ? '自动聚合待分诊缺陷与待签字需求，按多仓拓扑智能推荐路由与去重。'
+                    : 'Auto-triages open defects and pending confirmations with repo routing and duplicate detection.'}
+                </span>
+                <span className="hidden items-center gap-2 font-mono text-[11px] sm:inline-flex">
+                  <span>J/K 切换</span>
+                  <span>·</span>
+                  <span>A 接受/派发</span>
+                  <span>·</span>
+                  <span>X 关闭</span>
+                </span>
+              </div>
+              <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)]">
+                {triageItems.map((item) => {
+                  const selected = selectedTriageId === item.id;
+                  const priorityDot =
+                    item.priority === 'P0'
+                      ? 'bg-rose-500'
+                      : item.priority === 'P1'
+                        ? 'bg-amber-500'
+                        : item.priority === 'P2'
+                          ? 'bg-sky-500'
+                          : 'bg-zinc-400';
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => setSelectedTriageId(item.id)}
+                      className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 transition cursor-pointer ${
+                        selected
+                          ? 'bg-[var(--surface-hover)]/60 shadow-[inset_2px_0_0_0_var(--text-primary)]'
+                          : 'hover:bg-[var(--surface-hover)]/30'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-[var(--text-secondary)]">
+                            <span className={`h-1.5 w-1.5 rounded-full ${priorityDot}`} />
+                            {item.priority}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded bg-[var(--surface-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]">
+                            {item.kind === 'defect' ? (
+                              <>
+                                <Bug className="h-3 w-3" /> 缺陷
+                              </>
+                            ) : (
+                              <>
+                                <Inbox className="h-3 w-3" /> 待签字
+                              </>
+                            )}
+                          </span>
+                          <span className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">
+                            {item.title}
+                          </span>
+                          {item.recommendedRole && (
+                            <span className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                              推荐路由: {item.recommendedRole}
+                            </span>
+                          )}
+                          {item.duplicateHint && (
+                            <span className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10.5px] text-amber-600 dark:text-amber-400">
+                              <AlertTriangle className="h-3 w-3" />
+                              {item.duplicateHint}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
+                          <span>{item.productName}</span>
+                          <span>·</span>
+                          <span className="truncate">{item.subtitle}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate(`/products?slug=${encodeURIComponent(item.requirementSlug)}`);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          详情
+                        </button>
+                        {item.kind === 'defect' && (
+                          <button
+                            type="button"
+                            disabled={submittingKey === `triage-dismiss:${item.id}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void dismissTriageItem(item);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2.5 py-1 text-[12px] text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                          >
+                            关闭
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={submittingKey === `triage-accept:${item.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void acceptTriageItem(item);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+                        >
+                          {item.kind === 'defect' ? (
+                            <>
+                              <Rocket className="h-3 w-3" /> 派发修复
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle2 className="h-3 w-3" /> 签字确认
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {activeTab === 'clarifications' && (
             <div className="space-y-3">
               {partitions.clarifications.map((intake) => {

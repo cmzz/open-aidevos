@@ -458,13 +458,41 @@ export function RunWorkbenchPage(): React.ReactElement {
           </div>
 
           {activeTab === 'diff' && (
-            <UnifiedDiffViewer
-              files={evidenceView.parsedDiff}
-              diffSha={run.diffSha}
-              comments={commentsQuery.data ?? []}
-              canComment={run.state === 'awaiting_review'}
-              onAddComment={addRunComment}
-            />
+            <div className="space-y-3">
+              {/* Traceability Pill Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3.5 py-2 text-[12px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[var(--text-muted)]">溯源契约</span>
+                  <span className="rounded bg-[var(--surface-canvas)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--text-primary)]">
+                    {run.specChangeKey}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/specs')}
+                    className="text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                  >
+                    代码库规范 →
+                  </button>
+                  <span className="text-[var(--border-default)]">·</span>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/plans')}
+                    className="text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                  >
+                    跨仓交付计划 →
+                  </button>
+                </div>
+              </div>
+              <UnifiedDiffViewer
+                files={evidenceView.parsedDiff}
+                diffSha={run.diffSha}
+                comments={commentsQuery.data ?? []}
+                canComment={run.state === 'awaiting_review'}
+                onAddComment={addRunComment}
+              />
+            </div>
           )}
 
           {activeTab === 'logs' && <SandboxStageStream logs={sandboxLogs} runState={run.state} />}
