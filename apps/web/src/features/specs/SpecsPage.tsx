@@ -235,7 +235,7 @@ export function SpecsPage(): React.ReactElement {
   }
 
   return (
-    <div className="p-6 max-w-[1440px] mx-auto space-y-5 pb-24">
+    <div className="mx-auto max-w-[1360px] px-5 py-6 space-y-5 pb-24">
       {/* Header */}
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>

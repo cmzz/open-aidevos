@@ -103,7 +103,7 @@ export function FleetPage(): React.ReactElement {
   ];
 
   return (
-    <div className="p-6 max-w-[1440px] mx-auto space-y-5">
+    <div className="mx-auto max-w-[1360px] px-5 py-6 space-y-5">
       {/* Page Header */}
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <div>

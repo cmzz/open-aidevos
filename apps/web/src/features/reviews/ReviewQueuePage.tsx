@@ -380,7 +380,7 @@ export function ReviewQueuePage(): React.ReactElement {
   const activeCount = tabs.find((tab) => tab.id === activeTab)?.count ?? 0;
 
   return (
-    <div className="p-6 max-w-[1440px] mx-auto space-y-5">
+    <div className="mx-auto max-w-[1360px] px-5 py-6 space-y-5">
       <div>
         <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
           {t('inbox.title')}
