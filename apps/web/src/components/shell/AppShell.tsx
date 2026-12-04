@@ -130,6 +130,8 @@ export function getBreadcrumbKey(pathname: string): TranslationKey {
   if (normalizedPath.startsWith('/runs/')) return 'nav.workbench';
   if (normalizedPath === '/runs' || normalizedPath === '/fleet') return 'nav.runs';
   if (normalizedPath === '/inbox' || normalizedPath === '/reviews') return 'nav.inbox';
+  if (normalizedPath === '/products' || normalizedPath.startsWith('/products/')) return 'nav.products';
+  if (normalizedPath === '/plans' || normalizedPath.startsWith('/plans/')) return 'nav.plans';
   if (normalizedPath === '/issues') return 'issues.title';
   if (normalizedPath === '/specs') return 'specs.title';
   if (normalizedPath === '/templates') return 'settings.section.templates';

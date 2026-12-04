@@ -8,6 +8,7 @@ import { RunWorkbenchPage } from './features/cockpit/RunWorkbenchPage';
 import { FleetPage } from './features/fleet/FleetPage';
 import { PlansPage } from './features/plans/PlansPage';
 import { ProductsPage } from './features/products/ProductsPage';
+import { PrototypeHostPage } from './features/products/PrototypeHostPage';
 import { ReviewQueuePage } from './features/reviews/ReviewQueuePage';
 import { SettingsLayout } from './features/settings/SettingsLayout';
 import { SpecsPage } from './features/specs/SpecsPage';
@@ -44,6 +45,7 @@ function ConsoleRoutes(): React.ReactElement {
   return (
     <WorkspaceProvider>
       <Routes>
+        <Route path="/prototype" element={<PrototypeHostPage />} />
         <Route element={<AppShell />}>
           <Route index element={<Navigate to="/runs" replace />} />
           <Route path="/inbox" element={<ReviewQueuePage />} />

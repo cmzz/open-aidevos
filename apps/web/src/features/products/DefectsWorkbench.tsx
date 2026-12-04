@@ -9,10 +9,13 @@ import {
   Copy,
   ImagePlus,
   MessageSquare,
+  Pencil,
   Plus,
   Send,
+  Trash2,
   X,
 } from 'lucide-react';
+import { useToast } from '../../components/ui/Toast';
 
 export interface DefectAttachment {
   id: string;
@@ -26,6 +29,7 @@ export interface DefectComment {
   id: string;
   body: string;
   authorUserId: string;
+  attachments?: DefectAttachment[];
   createdAt: string;
 }
 
@@ -40,11 +44,18 @@ export interface DefectRecord {
   createdAt: string;
 }
 
-const PRIORITY_STYLE: Record<string, string> = {
-  P0: 'bg-red-500/15 text-red-600 dark:text-red-300 border-red-500/30',
-  P1: 'bg-orange-500/15 text-orange-600 dark:text-orange-300 border-orange-500/30',
-  P2: 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-500/30',
-  P3: 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30',
+const PRIORITY_DOT: Record<string, string> = {
+  P0: 'bg-rose-500',
+  P1: 'bg-amber-500',
+  P2: 'bg-sky-500',
+  P3: 'bg-zinc-400',
+};
+
+const PRIORITY_TEXT: Record<string, string> = {
+  P0: 'text-rose-600 dark:text-rose-400',
+  P1: 'text-amber-600 dark:text-amber-400',
+  P2: 'text-sky-600 dark:text-sky-400',
+  P3: 'text-[var(--text-muted)]',
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -75,6 +86,7 @@ export function DefectsWorkbench({
   defects: DefectRecord[];
   onChanged: () => Promise<void>;
 }): React.ReactElement {
+  const { pushToast } = useToast();
   const [priorityFilter, setPriorityFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [formOpen, setFormOpen] = useState(false);
@@ -84,12 +96,16 @@ export function DefectsWorkbench({
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+  const [commentFiles, setCommentFiles] = useState<Record<string, File[]>>({});
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState('');
   const [lightbox, setLightbox] = useState<{ url: string; filename: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  const activeCount = defects.filter((d) => d.status === 'open' || d.status === 'in_progress').length;
+  const activeCount = defects.filter(
+    (d) => d.status === 'open' || d.status === 'in_progress',
+  ).length;
   const filtered = defects.filter((d) => {
     if (priorityFilter !== 'all' && d.priority !== priorityFilter) return false;
     if (statusFilter !== 'all' && d.status !== statusFilter) return false;
@@ -109,7 +125,6 @@ export function DefectsWorkbench({
     e.preventDefault();
     if (!title.trim()) return;
     setBusy(true);
-    setError(null);
     try {
       const res = await fetch(`/api/v1/requirements/${encodeURIComponent(slug)}/defects`, {
         method: 'POST',
@@ -138,16 +153,16 @@ export function DefectsWorkbench({
       setDescription('');
       setSelectedFiles([]);
       setFormOpen(false);
+      pushToast('ok', '缺陷已登记');
       await onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '提交缺陷失败');
+      pushToast('err', err instanceof Error ? err.message : '提交缺陷失败');
     } finally {
       setBusy(false);
     }
   }
 
   async function handleStatusChange(defectId: string, nextStatus: string) {
-    setError(null);
     try {
       const res = await fetch(
         `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${defectId}`,
@@ -159,16 +174,16 @@ export function DefectsWorkbench({
         },
       );
       if (!res.ok) throw new Error('更新状态失败');
+      pushToast('ok', `状态已更新为「${STATUS_LABELS[nextStatus] ?? nextStatus}」`);
       await onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '更新失败');
+      pushToast('err', err instanceof Error ? err.message : '更新失败');
     }
   }
 
   async function handleUploadMoreImages(defectId: string, files: FileList | null) {
     if (!files || files.length === 0) return;
     setBusy(true);
-    setError(null);
     try {
       for (const file of Array.from(files).slice(0, 8)) {
         const contentBase64 = await fileToBase64(file);
@@ -186,9 +201,10 @@ export function DefectsWorkbench({
           throw new Error(data.error || '上传截图失败（限 PNG/JPEG/WebP/GIF 且最多 8 张）');
         }
       }
+      pushToast('ok', '缺陷截图已上传');
       await onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '上传截图失败');
+      pushToast('err', err instanceof Error ? err.message : '上传截图失败');
     } finally {
       setBusy(false);
     }
@@ -196,23 +212,81 @@ export function DefectsWorkbench({
 
   async function handleAddComment(defectId: string) {
     const text = (commentDrafts[defectId] ?? '').trim();
-    if (!text) return;
+    const files = commentFiles[defectId] ?? [];
+    if (!text && files.length === 0) return;
     setBusy(true);
     try {
+      const attachments = await Promise.all(
+        files.slice(0, 4).map(async (file) => ({
+          filename: file.name,
+          contentBase64: await fileToBase64(file),
+        })),
+      );
       const res = await fetch(
         `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${defectId}/comments`,
         {
           method: 'POST',
           credentials: 'include',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ body: text }),
+          body: JSON.stringify({
+            body: text || '（附截图）',
+            ...(attachments.length > 0 ? { attachments } : {}),
+          }),
         },
       );
-      if (!res.ok) throw new Error('评论失败');
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || '评论失败');
+      }
       setCommentDrafts((prev) => ({ ...prev, [defectId]: '' }));
+      setCommentFiles((prev) => ({ ...prev, [defectId]: [] }));
+      pushToast('ok', '排查记录已添加');
       await onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '评论失败');
+      pushToast('err', err instanceof Error ? err.message : '评论失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveCommentEdit(commentId: string) {
+    const trimmed = editingCommentBody.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    try {
+      const res = await fetch(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/comments/${commentId}`,
+        {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ body: trimmed }),
+        },
+      );
+      if (!res.ok) throw new Error('更新评论失败');
+      setEditingCommentId(null);
+      setEditingCommentBody('');
+      pushToast('ok', '评论已更新');
+      await onChanged();
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : '更新评论失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteComment(commentId: string) {
+    setBusy(true);
+    try {
+      const res = await fetch(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/comments/${commentId}`,
+        { method: 'DELETE', credentials: 'include' },
+      );
+      if (!res.ok) throw new Error('删除评论失败');
+      pushToast('ok', '评论已删除');
+      await onChanged();
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : '删除评论失败');
     } finally {
       setBusy(false);
     }
@@ -227,24 +301,27 @@ export function DefectsWorkbench({
       const md = await res.text();
       await navigator.clipboard.writeText(md);
       setCopiedId(defectId);
+      pushToast('ok', '已复制缺陷上下文（Markdown）');
       setTimeout(() => setCopiedId((curr) => (curr === defectId ? null : curr)), 2000);
     } catch {
-      setError('复制 AI 上下文失败');
+      pushToast('err', '复制 AI 上下文失败');
     }
   }
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/10 px-2.5 py-1 text-[12px] font-medium text-amber-600 dark:text-amber-300">
-            <Bug className="h-3.5 w-3.5" />
-            未关闭缺陷 {activeCount} / 总计 {defects.length}
+          <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
+            <Bug className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            未关闭 <strong className="font-mono text-[var(--text-primary)]">{activeCount}</strong>
+            <span className="text-[var(--text-muted)]">/ {defects.length}</span>
           </span>
+          <span className="h-3.5 w-px bg-[var(--border-subtle)]" />
           <select
             value={priorityFilter}
             onChange={(e) => setPriorityFilter(e.target.value)}
-            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1 text-[12px]"
+            className="rounded-md border border-[var(--border-subtle)] bg-transparent px-2 py-1 text-[12px] text-[var(--text-secondary)] outline-none hover:border-[var(--border-default)]"
           >
             <option value="all">全部优先级</option>
             <option value="P0">P0 阻断</option>
@@ -255,7 +332,7 @@ export function DefectsWorkbench({
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1 text-[12px]"
+            className="rounded-md border border-[var(--border-subtle)] bg-transparent px-2 py-1 text-[12px] text-[var(--text-secondary)] outline-none hover:border-[var(--border-default)]"
           >
             <option value="all">全部状态</option>
             <option value="open">待处理</option>
@@ -267,23 +344,17 @@ export function DefectsWorkbench({
         <button
           type="button"
           onClick={() => setFormOpen((v) => !v)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-[12.5px] font-medium text-white"
+          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--surface-card)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
         >
           <Plus className="h-3.5 w-3.5" />
           登记缺陷
         </button>
       </div>
 
-      {error && (
-        <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[12.5px] text-red-600 dark:text-red-300">
-          {error}
-        </div>
-      )}
-
       {formOpen && (
         <form
           onSubmit={handleCreateDefect}
-          className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-4"
+          className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--surface-canvas)] p-4"
         >
           <div className="grid grid-cols-1 gap-2 md:grid-cols-4">
             <input
@@ -291,12 +362,12 @@ export function DefectsWorkbench({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="缺陷标题（一句话描述问题）"
-              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-1.5 text-[13px] md:col-span-3"
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-1.5 text-[13px] outline-none focus:border-[var(--border-strong)] md:col-span-3"
             />
             <select
               value={priority}
               onChange={(e) => setPriority(e.target.value as 'P0' | 'P1' | 'P2' | 'P3')}
-              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[13px]"
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[13px] outline-none"
             >
               <option value="P0">P0 阻断</option>
               <option value="P1">P1 严重</option>
@@ -309,12 +380,12 @@ export function DefectsWorkbench({
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="复现步骤、实际现象与期望表现（支持 Markdown）"
-            className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] p-2.5 text-[13px]"
+            className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] p-2.5 text-[13px] outline-none focus:border-[var(--border-strong)]"
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-1.5 text-[12px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]">
               <ImagePlus className="h-3.5 w-3.5" />
-              上传截图（{selectedFiles.length}/8，PNG/JPG/WebP/GIF）
+              上传截图（{selectedFiles.length}/8）
               <input
                 type="file"
                 accept="image/png,image/jpeg,image/webp,image/gif"
@@ -327,14 +398,14 @@ export function DefectsWorkbench({
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
-                className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-[12.5px]"
+                className="rounded-md border border-[var(--border-subtle)] px-2.5 py-1 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-[12.5px] font-medium text-white disabled:opacity-50"
+                className="rounded-md bg-zinc-900 px-3 py-1 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
               >
                 {busy ? '提交中…' : '提交缺陷'}
               </button>
@@ -344,55 +415,54 @@ export function DefectsWorkbench({
       )}
 
       {filtered.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-10 text-center text-[13px] text-[var(--text-muted)]">
+        <div className="py-12 text-center text-[13px] text-[var(--text-muted)]">
           当前筛选条件下暂无缺陷记录。
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)]">
           {filtered.map((defect) => {
             const isOpen = expanded.has(defect.id);
             const comments = defect.comments ?? [];
+            const pendingFiles = commentFiles[defect.id] ?? [];
             return (
-              <div
-                key={defect.id}
-                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-canvas)]"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+              <div key={defect.id}>
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-[var(--surface-hover)]/40">
                   <button
                     type="button"
                     onClick={() => toggleExpand(defect.id)}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                   >
                     {isOpen ? (
-                      <ChevronUp className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                     ) : (
-                      <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                     )}
-                    <span
-                      className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold ${PRIORITY_STYLE[defect.priority] ?? ''}`}
-                    >
-                      {defect.priority}
+                    <span className="inline-flex items-center gap-1.5 font-mono text-[11.5px] font-medium">
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${PRIORITY_DOT[defect.priority] ?? 'bg-zinc-400'}`}
+                      />
+                      <span className={PRIORITY_TEXT[defect.priority] ?? ''}>{defect.priority}</span>
                     </span>
-                    <span className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">
+                    <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
                       {defect.title}
                     </span>
                     {defect.attachments.length > 0 && (
-                      <span className="text-[11px] text-[var(--text-muted)]">
-                        🖼 {defect.attachments.length}
+                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                        [{defect.attachments.length} 图]
                       </span>
                     )}
                     {comments.length > 0 && (
-                      <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)]">
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
                         <MessageSquare className="h-3 w-3" /> {comments.length}
                       </span>
                     )}
                   </button>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => handleCopyForAi(defect.id)}
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                     >
                       {copiedId === defect.id ? (
                         <>
@@ -407,7 +477,7 @@ export function DefectsWorkbench({
                     <select
                       value={defect.status}
                       onChange={(e) => handleStatusChange(defect.id, e.target.value)}
-                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[11.5px]"
+                      className="rounded-md border border-[var(--border-subtle)] bg-transparent px-2 py-1 text-[11.5px] text-[var(--text-secondary)] outline-none hover:border-[var(--border-default)]"
                     >
                       {Object.entries(STATUS_LABELS).map(([k, label]) => (
                         <option key={k} value={k}>
@@ -419,10 +489,12 @@ export function DefectsWorkbench({
                 </div>
 
                 {isOpen && (
-                  <div className="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--surface-card)] px-4 py-3">
+                  <div className="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--surface-canvas)]/60 px-4 py-3.5">
                     {defect.description && (
                       <div className="prose prose-sm max-w-none text-[13px] text-[var(--text-primary)] dark:prose-invert">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{defect.description}</ReactMarkdown>
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {defect.description}
+                        </ReactMarkdown>
                       </div>
                     )}
 
@@ -434,19 +506,19 @@ export function DefectsWorkbench({
                             key={att.id}
                             type="button"
                             onClick={() => setLightbox({ url, filename: att.filename })}
-                            className="group relative overflow-hidden rounded-lg border border-[var(--border-subtle)]"
+                            className="group relative overflow-hidden rounded-md border border-[var(--border-subtle)]"
                           >
                             <img
                               src={url}
                               alt={att.filename}
-                              className="h-20 w-28 object-cover transition group-hover:scale-105"
+                              className="h-18 w-26 object-cover transition group-hover:scale-105"
                             />
                           </button>
                         );
                       })}
                       {defect.attachments.length < 8 && (
-                        <label className="flex h-20 w-28 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] hover:bg-[var(--surface-hover)]">
-                          <ImagePlus className="mb-1 h-4 w-4" />
+                        <label className="flex h-18 w-26 cursor-pointer flex-col items-center justify-center rounded-md border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]">
+                          <ImagePlus className="mb-1 h-3.5 w-3.5" />
                           追加截图
                           <input
                             type="file"
@@ -460,28 +532,128 @@ export function DefectsWorkbench({
                     </div>
 
                     <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
-                      {comments.map((c) => (
-                        <div
-                          key={c.id}
-                          className="rounded-lg bg-[var(--surface-canvas)] px-3 py-2 text-[12.5px] text-[var(--text-primary)]"
-                        >
-                          {c.body}
-                        </div>
-                      ))}
-                      <div className="flex gap-2">
+                      {comments.map((c) => {
+                        const isEditing = editingCommentId === c.id;
+                        const commentAtts = c.attachments ?? [];
+                        return (
+                          <div
+                            key={c.id}
+                            className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2 text-[12.5px] text-[var(--text-primary)]"
+                          >
+                            {isEditing ? (
+                              <div className="space-y-2">
+                                <textarea
+                                  rows={2}
+                                  value={editingCommentBody}
+                                  onChange={(e) => setEditingCommentBody(e.target.value)}
+                                  className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2 text-[12.5px] outline-none"
+                                />
+                                <div className="flex justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingCommentId(null)}
+                                    className="rounded px-2 py-1 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                  >
+                                    取消
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleSaveCommentEdit(c.id)}
+                                    className="rounded bg-zinc-900 px-2.5 py-1 text-[11.5px] font-medium text-white dark:bg-zinc-100 dark:text-zinc-950"
+                                  >
+                                    保存
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="whitespace-pre-wrap leading-relaxed">{c.body}</div>
+                                  <div className="flex shrink-0 items-center gap-1 text-[var(--text-muted)]">
+                                    <button
+                                      type="button"
+                                      title="编辑评论"
+                                      onClick={() => {
+                                        setEditingCommentId(c.id);
+                                        setEditingCommentBody(c.body);
+                                      }}
+                                      className="rounded p-1 hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="删除评论"
+                                      onClick={() => handleDeleteComment(c.id)}
+                                      className="rounded p-1 hover:bg-[var(--surface-hover)] hover:text-rose-500"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                                {commentAtts.length > 0 && (
+                                  <div className="mt-2 flex flex-wrap gap-2">
+                                    {commentAtts.map((att) => {
+                                      const url = `/api/v1/requirements/${encodeURIComponent(slug)}/comments/${c.id}/attachments/${att.id}`;
+                                      return (
+                                        <button
+                                          key={att.id}
+                                          type="button"
+                                          onClick={() =>
+                                            setLightbox({ url, filename: att.filename })
+                                          }
+                                          className="overflow-hidden rounded border border-[var(--border-subtle)]"
+                                        >
+                                          <img
+                                            src={url}
+                                            alt={att.filename}
+                                            className="h-14 w-20 object-cover"
+                                          />
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      <div className="flex flex-wrap items-center gap-2">
                         <input
                           value={commentDrafts[defect.id] ?? ''}
                           onChange={(e) =>
                             setCommentDrafts((prev) => ({ ...prev, [defect.id]: e.target.value }))
                           }
                           placeholder="补充排查记录或复测结果..."
-                          className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-3 py-1.5 text-[12.5px]"
+                          className="min-w-[200px] flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--border-strong)]"
                         />
+                        <label
+                          title="为评论附加截图（最多 4 张）"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                        >
+                          <ImagePlus className="h-3.5 w-3.5" />
+                          {pendingFiles.length > 0 ? `${pendingFiles.length} 图` : '附图'}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            multiple
+                            className="hidden"
+                            onChange={(e) =>
+                              setCommentFiles((prev) => ({
+                                ...prev,
+                                [defect.id]: Array.from(e.target.files ?? []).slice(0, 4),
+                              }))
+                            }
+                          />
+                        </label>
                         <button
                           type="button"
                           disabled={busy}
                           onClick={() => handleAddComment(defect.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-primary)] px-3 py-1.5 text-[12px] font-medium text-white"
+                          className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
                         >
                           <Send className="h-3 w-3" /> 回复
                         </button>

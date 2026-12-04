@@ -44,9 +44,9 @@ curl -sS -X POST "${origin}/api/v1/packages/upload" \\
   -H "Authorization: Bearer $AIDEVOS_TOKEN" \\
   -H "Content-Type: application/json" -d @package.json
 
-# 4. 存量 qlj-product-delivery 需求包无损导入
+# 4. 存量需求交付包无损导入
 AIDEVOS_URL="${origin}" AIDEVOS_TOKEN="$AIDEVOS_TOKEN" \\
-  node scripts/import-qlj-delivery.mjs "${productId ?? '<PRODUCT_UUID>'}" ./exported-package-dir`;
+  node scripts/import-product-delivery.mjs "${productId ?? '<PRODUCT_UUID>'}" ./exported-package-dir`;
 
   async function copy(key: string, text: string) {
     await navigator.clipboard.writeText(text);

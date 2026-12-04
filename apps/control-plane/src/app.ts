@@ -4913,6 +4913,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       '/inbox',
       '/products',
       '/products/*',
+      '/prototype',
       '/plans',
       '/plans/*',
       '/runs',

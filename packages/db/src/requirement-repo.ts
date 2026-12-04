@@ -107,6 +107,7 @@ export interface RequirementRepository {
     options?: ListRequirementCommentsOptions,
   ): Promise<RequirementComment[]>;
   updateComment(input: UpdateRequirementCommentInput): Promise<RequirementComment | null>;
+  deleteComment(orgId: string, commentId: string): Promise<boolean>;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -1049,6 +1050,17 @@ export class PgRequirementRepository implements RequirementRepository {
       return mapComment(requireRow(result.rows[0]));
     });
   }
+
+  async deleteComment(orgId: string, commentId: string): Promise<boolean> {
+    return withOrgTransaction(this.pool, orgId, async (client) => {
+      const result = await client.query(
+        `DELETE FROM requirement_comments
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, commentId],
+      );
+      return (result.rowCount ?? 0) > 0;
+    });
+  }
 }
 
 export class InMemoryRequirementRepository implements RequirementRepository {
@@ -1503,6 +1515,19 @@ export class InMemoryRequirementRepository implements RequirementRepository {
     };
     this.comments.set(key, updated);
     return cloneComment(updated);
+  }
+
+  async deleteComment(orgId: string, commentId: string): Promise<boolean> {
+    const key = `${orgId}:${commentId}`;
+    const existed = this.comments.delete(key);
+    if (existed) {
+      for (const [k, c] of this.comments.entries()) {
+        if (c.orgId === orgId && c.parentId === commentId) {
+          this.comments.delete(k);
+        }
+      }
+    }
+    return existed;
   }
 }
 

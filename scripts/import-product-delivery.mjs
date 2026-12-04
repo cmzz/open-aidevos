@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 /**
- * Lossless import utility for migrating exported qlj-product-delivery packages
+ * Lossless import utility for migrating exported product delivery packages
  * into aidevos-open via POST /api/v1/packages/upload with source='import'.
  *
  * Usage:
  *   AIDEVOS_URL=http://127.0.0.1:14100 AIDEVOS_TOKEN=aid_pat_... \
- *     node scripts/import-qlj-delivery.mjs <productId> <export-dir>
+ *     node scripts/import-product-delivery.mjs <productId> <export-dir>
  */
 import fs from 'node:fs';
 import path from 'node:path';
 
 const [productId, exportDir] = process.argv.slice(2);
 if (!productId || !exportDir) {
-  console.error('Usage: node scripts/import-qlj-delivery.mjs <productId> <export-dir>');
+  console.error('Usage: node scripts/import-product-delivery.mjs <productId> <export-dir>');
   process.exit(1);
 }
 
@@ -52,7 +52,7 @@ const res = await fetch(`${baseUrl}/api/v1/packages/upload`, {
     requestId: manifest.requestId ?? `import-${manifest.slug}-${Date.now()}`,
     entryPrdPath: manifest.prd ?? 'prd.md',
     entryDemoPath: manifest.demos?.[0] ?? undefined,
-    changeSummary: manifest.change?.summary ?? 'Imported from qlj-product-delivery',
+    changeSummary: manifest.change?.summary ?? 'Imported from exported delivery package',
     changeReason: manifest.change?.reason ?? 'Historical migration',
     source: 'import',
     files,

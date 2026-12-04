@@ -1222,6 +1222,180 @@ export function registerRequirementRoutes(
     },
   );
 
+  app.patch<{ Params: { slug: string } }>('/api/v1/requirements/:slug', async (request, reply) => {
+    try {
+      requireRole(request, deps, 'maintainer');
+      const orgId = deps.resolveOrgId(request);
+      const requirement = await findRequirementBySlug(
+        deps.requirementRepository,
+        orgId,
+        request.params.slug,
+      );
+      if (!requirement) {
+        throw new RequirementRouteError(404, 'REQUIREMENT_NOT_FOUND', 'Requirement not found');
+      }
+      const body = unwrapBody(request.body);
+      const updated = await deps.requirementRepository.updateRequirement({
+        orgId,
+        requirementId: requirement.id,
+        status:
+          typeof body.status === 'string' ? (body.status as RequirementStatus) : undefined,
+        notes: typeof body.notes === 'string' ? body.notes : undefined,
+        module: typeof body.module === 'string' ? body.module : undefined,
+        archived: typeof body.archived === 'boolean' ? body.archived : undefined,
+      });
+      if (!updated) {
+        throw new RequirementRouteError(404, 'REQUIREMENT_NOT_FOUND', 'Requirement not found');
+      }
+      return reply.send({ requirement: updated });
+    } catch (error) {
+      return sendError(reply, error);
+    }
+  });
+
+  app.delete<{ Params: { slug: string; commentId: string } }>(
+    '/api/v1/requirements/:slug/comments/:commentId',
+    async (request, reply) => {
+      try {
+        requireRole(request, deps, 'reviewer');
+        const orgId = deps.resolveOrgId(request);
+        const deleted = await deps.requirementRepository.deleteComment(
+          orgId,
+          request.params.commentId,
+        );
+        if (!deleted) {
+          throw new RequirementRouteError(404, 'COMMENT_NOT_FOUND', 'Comment not found');
+        }
+        return reply.send({ ok: true });
+      } catch (error) {
+        return sendError(reply, error);
+      }
+    },
+  );
+
+  // Generate structured AI Context draft from PRD (uses LLM Gateway when configured, deterministic structured fallback otherwise)
+  app.post<{ Params: { slug: string; snapshotId: string } }>(
+    '/api/v1/requirements/:slug/snapshots/:snapshotId/generate-ai-context',
+    async (request, reply) => {
+      try {
+        requireRole(request, deps, 'maintainer');
+        const orgId = deps.resolveOrgId(request);
+        const requirement = await findRequirementBySlug(
+          deps.requirementRepository,
+          orgId,
+          request.params.slug,
+        );
+        if (!requirement) {
+          throw new RequirementRouteError(404, 'REQUIREMENT_NOT_FOUND', 'Requirement not found');
+        }
+        const snapshot = await deps.requirementRepository.getSnapshot(
+          orgId,
+          request.params.snapshotId,
+        );
+        if (!snapshot || snapshot.requirementId !== requirement.id) {
+          throw new RequirementRouteError(404, 'SNAPSHOT_NOT_FOUND', 'Snapshot not found');
+        }
+        const prdFile = snapshot.filesManifest.find((f) => f.path === snapshot.entryPrdPath);
+        const prdMarkdown = prdFile
+          ? (await deps.objectStore.getBytes(prdFile.objectUri, prdFile.sha256)).toString('utf8')
+          : '';
+        const demos = snapshot.filesManifest
+          .filter((f) => f.contentType.startsWith('text/html') || /\.html?$/i.test(f.path))
+          .map((f) => f.path);
+
+        let draft = '';
+        const gatewayUrl = process.env.LLM_GATEWAY_URL?.replace(/\/+$/, '');
+        const gatewayKey = process.env.LLM_GATEWAY_API_KEY ?? process.env.OPENAI_API_KEY;
+        if (gatewayUrl && gatewayKey) {
+          try {
+            const resp = await fetch(`${gatewayUrl}/v1/chat/completions`, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                authorization: `Bearer ${gatewayKey}`,
+              },
+              body: JSON.stringify({
+                model: process.env.LLM_DEFAULT_MODEL ?? 'gpt-4o-mini',
+                messages: [
+                  {
+                    role: 'system',
+                    content:
+                      'Convert the PRD into structured Markdown AI Context using exact headings: ## 核心结论, ## 功能 (### A ... with - 规则： / - 不做： / - 验收： / - Demo：), ## 全局约束, ## 待验证, ## 开发. Return Markdown only.',
+                  },
+                  { role: 'user', content: prdMarkdown.slice(0, 12000) },
+                ],
+                temperature: 0.2,
+              }),
+            });
+            if (resp.ok) {
+              const json = (await resp.json()) as {
+                choices?: Array<{ message?: { content?: string } }>;
+              };
+              draft = json.choices?.[0]?.message?.content?.trim() ?? '';
+            }
+          } catch {
+            // Fall through to deterministic structured extraction
+          }
+        }
+
+        if (!draft) {
+          const sections = parseMarkdownSections(prdMarkdown);
+          const bullets = prdMarkdown
+            .split(/\r?\n/)
+            .map((l) => /^\s*[-*+]\s+(.+)$/.exec(l)?.[1]?.trim())
+            .filter((x): x is string => Boolean(x));
+          const featureSections = sections.filter((s) => s.level >= 2).slice(0, 4);
+          const letters = ['A', 'B', 'C', 'D'];
+          const featureBlocks =
+            featureSections.length > 0
+              ? featureSections.map((sec, i) => {
+                  const rules = bullets.slice(i * 2, i * 2 + 2);
+                  return [
+                    `### ${letters[i] ?? String(i + 1)} ${sec.title}`,
+                    `围绕「${sec.title}」完成可验证交付。`,
+                    `- 规则：${rules.length > 0 ? rules.join('；') : '严格按 PRD 章节约束实现'}`,
+                    '- 不做：不超出当前迭代范围',
+                    '- 验收：离线沙盒验证与人工签字通过',
+                    ...(demos[i] ? [`- Demo：${demos[i]}`] : []),
+                  ].join('\n');
+                })
+              : [
+                  `### A ${requirement.notes || requirement.slug}`,
+                  '按 PRD 完成核心功能交付。',
+                  `- 规则：${bullets.slice(0, 3).join('；') || '遵循 PRD 业务规则'}`,
+                  '- 验收：核心路径验收通过',
+                  ...(demos[0] ? [`- Demo：${demos[0]}`] : []),
+                ];
+
+          draft = [
+            '# AI Context',
+            '',
+            '## 核心结论',
+            `- 本次迭代聚焦 **${requirement.notes || requirement.slug}**（${snapshot.versionLabel}）`,
+            `- 共梳理 ${featureBlocks.length} 个核心功能域${demos.length > 0 ? `，附带 ${demos.length} 个交互原型` : ''}`,
+            '',
+            '## 功能',
+            featureBlocks.join('\n\n'),
+            '',
+            '## 全局约束',
+            '- 保持不可变快照与 Repo-Native OpenSpec 双向密码学溯源',
+            '',
+            '## 待验证',
+            '- 确认各关联代码仓库的拓扑波次与接口契约边界',
+            '',
+            '## 开发',
+            `- 需求标识：${requirement.slug}`,
+            `- 版本：${snapshot.versionLabel}`,
+          ].join('\n');
+        }
+
+        return reply.send({ ok: true, draft });
+      } catch (error) {
+        return sendError(reply, error);
+      }
+    },
+  );
+
   app.post<{ Params: { slug: string; defectId: string } }>(
     '/api/v1/requirements/:slug/defects/:defectId/comments',
     async (request, reply) => {
@@ -1238,6 +1412,28 @@ export function registerRequirementRoutes(
           throw new RequirementRouteError(404, 'REQUIREMENT_NOT_FOUND', 'Requirement not found');
         }
         const body = unwrapBody(request.body);
+        const rawAttachments = Array.isArray(body.attachments)
+          ? (body.attachments as Array<{ filename?: string; contentBase64?: string }>).slice(0, 8)
+          : [];
+        const storedAttachments: RequirementAttachment[] = [];
+        for (const item of rawAttachments) {
+          const bytes = Buffer.from(String(item.contentBase64 ?? ''), 'base64');
+          const detected = detectImageContentType(bytes);
+          if (!detected) continue;
+          const attachmentId = crypto.randomUUID();
+          const stored = await deps.objectStore.putBytes(
+            `defects/${orgId}/${request.params.defectId}/comments/${attachmentId}`,
+            bytes,
+          );
+          storedAttachments.push({
+            id: attachmentId,
+            objectUri: stored.uri,
+            sha256: stored.sha256,
+            filename: String(item.filename ?? 'comment-image.png'),
+            contentType: detected,
+            sizeBytes: stored.sizeBytes,
+          });
+        }
         const comment = await deps.requirementRepository.createComment({
           orgId,
           requirementId: requirement.id,
@@ -1247,9 +1443,36 @@ export function registerRequirementRoutes(
           parentId: null,
           quote: '',
           body: String(body.body ?? ''),
+          attachments: storedAttachments,
           authorUserId: actorUserId,
         });
         return reply.code(201).send({ comment: sanitizeComment(comment) });
+      } catch (error) {
+        return sendError(reply, error);
+      }
+    },
+  );
+
+  app.get<{ Params: { slug: string; commentId: string; attachmentId: string } }>(
+    '/api/v1/requirements/:slug/comments/:commentId/attachments/:attachmentId',
+    async (request, reply) => {
+      try {
+        requireRole(request, deps, 'viewer');
+        const orgId = deps.resolveOrgId(request);
+        const comment = await deps.requirementRepository.getComment(orgId, request.params.commentId);
+        if (!comment) {
+          throw new RequirementRouteError(404, 'COMMENT_NOT_FOUND', 'Comment not found');
+        }
+        const att = comment.attachments.find((a) => a.id === request.params.attachmentId);
+        if (!att) {
+          throw new RequirementRouteError(404, 'ATTACHMENT_NOT_FOUND', 'Attachment not found');
+        }
+        const bytes = await deps.objectStore.getBytes(att.objectUri, att.sha256);
+        return reply
+          .header('Content-Type', att.contentType)
+          .header('X-Content-Type-Options', 'nosniff')
+          .header('Cache-Control', 'private, max-age=300')
+          .send(bytes);
       } catch (error) {
         return sendError(reply, error);
       }
