@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
   Archive,
+  Bookmark,
   BookOpen,
   Bot,
   Bug,
@@ -23,6 +24,7 @@ import {
   Plus,
   RefreshCw,
   Rocket,
+  Rows3,
   Search,
   Smartphone,
   Sparkles,
@@ -178,31 +180,62 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+interface SavedRequirementView {
+  id: string;
+  name: string;
+  searchQuery: string;
+  confirmFilter: 'all' | 'pending' | 'confirmed';
+  showArchived: boolean;
+}
+
+const SAVED_VIEWS_STORAGE_KEY = 'aidevos_products_saved_views_v1';
+
+function loadSavedViews(): SavedRequirementView[] {
+  try {
+    const raw = window.localStorage.getItem(SAVED_VIEWS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SavedRequirementView[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function ProductsPage(): React.ReactElement {
   const { isZh } = useI18n();
   const { projects } = useWorkspace();
   const { pushToast } = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [topology, setTopology] = useState<ProductTopology | null>(null);
   const [requirements, setRequirements] = useState<RequirementSummary[]>([]);
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(
+    () => searchParams.get('slug') || null,
+  );
   const [selectedSnapshotId, setSelectedSnapshotId] = useState<string | null>(null);
   const [reqDetail, setReqDetail] = useState<RequirementDetail | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'requirements' | 'topology' | 'guide'>('requirements');
+  const [activeTab, setActiveTab] = useState<'requirements' | 'topology' | 'guide'>(() => {
+    const t = searchParams.get('tab');
+    return t === 'topology' || t === 'guide' ? t : 'requirements';
+  });
   const [detailTab, setDetailTab] = useState<'docs' | 'demo' | 'defects' | 'history'>('docs');
   const [docKey, setDocKey] = useState<DocKey>('prd');
   const [aiView, setAiView] = useState<'board' | 'source'>('board');
   const [rightRail, setRightRail] = useState<'outline' | 'reviews'>('reviews');
   const [commentFilter, setCommentFilter] = useState<'open' | 'resolved' | 'all'>('open');
 
-  // Requirement list filters (Gap #7)
+  // Requirement list filters, Saved Views & Compact density (Linear-style)
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmFilter, setConfirmFilter] = useState<'all' | 'pending' | 'confirmed'>('all');
   const [showArchived, setShowArchived] = useState(false);
+  const [compactList, setCompactList] = useState(false);
+  const [savedViews, setSavedViews] = useState<SavedRequirementView[]>(loadSavedViews);
+  const [savingView, setSavingView] = useState(false);
+  const [newViewName, setNewViewName] = useState('');
 
   // Prototype viewer state
   const [selectedDemoPath, setSelectedDemoPath] = useState<string | null>(null);
@@ -830,6 +863,98 @@ export function ProductsPage(): React.ReactElement {
   );
   const activeDemo =
     reqDetail?.demos.find((d) => d.path === selectedDemoPath) ?? reqDetail?.demos[0] ?? null;
+
+  // Sync URL query params (?slug=...&tab=...) when navigating from Cmd+K
+  useEffect(() => {
+    const paramSlug = searchParams.get('slug');
+    const paramTab = searchParams.get('tab');
+    if (paramSlug && paramSlug !== selectedSlug) {
+      setSelectedSlug(paramSlug);
+      setSelectedSnapshotId(null);
+      setActiveTab('requirements');
+    }
+    if (paramTab === 'topology' || paramTab === 'guide' || paramTab === 'requirements') {
+      setActiveTab(paramTab);
+    }
+  }, [searchParams]);
+
+  // Linear-style J/K list navigation and 1-4 detail tab switching
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable);
+      if (isEditable || event.metaKey || event.ctrlKey || event.altKey) return;
+
+      const key = event.key.toLowerCase();
+      if ((key === 'j' || key === 'k') && activeTab === 'requirements' && filteredRequirements.length > 0) {
+        event.preventDefault();
+        const idx = filteredRequirements.findIndex((r) => r.slug === selectedSlug);
+        const nextIdx =
+          key === 'j'
+            ? (idx + 1) % filteredRequirements.length
+            : (idx - 1 + filteredRequirements.length) % filteredRequirements.length;
+        const nextReq = filteredRequirements[nextIdx];
+        if (nextReq) {
+          setSelectedSlug(nextReq.slug);
+          setSelectedSnapshotId(null);
+        }
+        return;
+      }
+
+      if (activeTab === 'requirements' && reqDetail) {
+        if (key === '1') setDetailTab('docs');
+        else if (key === '2') setDetailTab('demo');
+        else if (key === '3') setDetailTab('defects');
+        else if (key === '4') setDetailTab('history');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, filteredRequirements, selectedSlug, reqDetail]);
+
+  function handleSaveCurrentView(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = newViewName.trim();
+    if (!trimmed) return;
+    const next: SavedRequirementView = {
+      id: `v-${Date.now()}`,
+      name: trimmed,
+      searchQuery,
+      confirmFilter,
+      showArchived,
+    };
+    const updated = [...savedViews, next];
+    setSavedViews(updated);
+    try {
+      window.localStorage.setItem(SAVED_VIEWS_STORAGE_KEY, JSON.stringify(updated));
+    } catch {
+      // ignore storage quota errors
+    }
+    setNewViewName('');
+    setSavingView(false);
+    pushToast('ok', `已保存视图「${trimmed}」`);
+  }
+
+  function handleDeleteSavedView(id: string) {
+    const updated = savedViews.filter((v) => v.id !== id);
+    setSavedViews(updated);
+    try {
+      window.localStorage.setItem(SAVED_VIEWS_STORAGE_KEY, JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+  }
+
+  function applySavedView(view: SavedRequirementView) {
+    setSearchQuery(view.searchQuery);
+    setConfirmFilter(view.confirmFilter);
+    setShowArchived(view.showArchived);
+    pushToast('info', `已切换视图「${view.name}」`);
+  }
   const activeDefectCount = (reqDetail?.defects ?? []).filter(
     (d) => d.status === 'open' || d.status === 'in_progress',
   ).length;
@@ -1261,20 +1386,90 @@ export function ProductsPage(): React.ReactElement {
                     </button>
                   ))}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowArchived((v) => !v)}
-                  title="显示已归档需求"
-                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition ${
-                    showArchived
-                      ? 'bg-[var(--surface-hover)] font-medium text-[var(--text-primary)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Archive className="h-3 w-3" />
-                  归档
-                </button>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowArchived((v) => !v)}
+                    title="显示已归档需求"
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition ${
+                      showArchived
+                        ? 'bg-[var(--surface-hover)] font-medium text-[var(--text-primary)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Archive className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCompactList((v) => !v)}
+                    title={compactList ? '切换为标准密度' : '切换为紧凑列表'}
+                    className={`inline-flex items-center rounded px-1.5 py-0.5 transition ${
+                      compactList
+                        ? 'bg-[var(--surface-hover)] font-medium text-[var(--text-primary)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Rows3 className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSavingView((v) => !v)}
+                    title="保存当前筛选为自定义视图"
+                    className={`inline-flex items-center rounded px-1.5 py-0.5 transition ${
+                      savingView
+                        ? 'bg-[var(--surface-hover)] font-medium text-[var(--text-primary)]'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Bookmark className="h-3 w-3" />
+                  </button>
+                </div>
               </div>
+
+              {savingView && (
+                <form onSubmit={handleSaveCurrentView} className="flex items-center gap-1 pt-0.5">
+                  <input
+                    autoFocus
+                    value={newViewName}
+                    onChange={(e) => setNewViewName(e.target.value)}
+                    placeholder="视图名称（如：待签字）"
+                    className="min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[11.5px] outline-none focus:border-[var(--border-strong)]"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded bg-zinc-900 px-2 py-1 text-[11px] font-medium text-white dark:bg-zinc-100 dark:text-zinc-950"
+                  >
+                    保存
+                  </button>
+                </form>
+              )}
+
+              {savedViews.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {savedViews.map((view) => (
+                    <span
+                      key={view.id}
+                      className="group inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => applySavedView(view)}
+                        className="hover:text-[var(--text-primary)]"
+                      >
+                        {view.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSavedView(view.id)}
+                        title="删除视图"
+                        className="text-[var(--text-muted)] opacity-60 hover:text-rose-500 hover:opacity-100"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-auto">
@@ -1295,41 +1490,58 @@ export function ProductsPage(): React.ReactElement {
                         setSelectedSlug(r.slug);
                         setSelectedSnapshotId(null);
                       }}
-                      className={`w-full px-3.5 py-3 text-left transition ${
+                      className={`w-full text-left transition ${
+                        compactList ? 'px-3 py-2' : 'px-3.5 py-3'
+                      } ${
                         active
                           ? 'bg-[var(--surface-card)] shadow-[inset_2px_0_0_0_var(--text-primary)]'
                           : 'hover:bg-[var(--surface-hover)]/50'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                          {r.notes || r.slug}
+                        <span className="inline-flex min-w-0 items-center gap-1.5">
+                          {compactList && (
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                r.status === 'archived'
+                                  ? 'bg-zinc-400'
+                                  : confirmed
+                                    ? 'bg-emerald-500'
+                                    : 'bg-amber-500'
+                              }`}
+                            />
+                          )}
+                          <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                            {r.notes || r.slug}
+                          </span>
                         </span>
                         <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
                           {r.latestVersionLabel ?? 'draft'}
                         </span>
                       </div>
-                      <div className="mt-1.5 flex items-center justify-between text-[11px]">
-                        <span className="truncate font-mono text-[var(--text-muted)]">
-                          {r.slug}
-                        </span>
-                        <span className="inline-flex shrink-0 items-center gap-1 text-[var(--text-muted)]">
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              r.status === 'archived'
-                                ? 'bg-zinc-400'
-                                : confirmed
-                                  ? 'bg-emerald-500'
-                                  : 'bg-amber-500'
-                            }`}
-                          />
-                          {r.status === 'archived'
-                            ? '已归档'
-                            : confirmed
-                              ? '已确认'
-                              : '待确认'}
-                        </span>
-                      </div>
+                      {!compactList && (
+                        <div className="mt-1.5 flex items-center justify-between text-[11px]">
+                          <span className="truncate font-mono text-[var(--text-muted)]">
+                            {r.slug}
+                          </span>
+                          <span className="inline-flex shrink-0 items-center gap-1 text-[var(--text-muted)]">
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                r.status === 'archived'
+                                  ? 'bg-zinc-400'
+                                  : confirmed
+                                    ? 'bg-emerald-500'
+                                    : 'bg-amber-500'
+                              }`}
+                            />
+                            {r.status === 'archived'
+                              ? '已归档'
+                              : confirmed
+                                ? '已确认'
+                                : '待确认'}
+                          </span>
+                        </div>
+                      )}
                     </button>
                   );
                 })

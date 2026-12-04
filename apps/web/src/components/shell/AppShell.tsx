@@ -10,6 +10,7 @@ import {
   Database,
   FolderGit2,
   Gauge,
+  Keyboard,
   KeyRound,
   Languages,
   LogOut,
@@ -40,6 +41,7 @@ import {
 } from '../../lib/workspace';
 import { BrandMark } from '../ui/BrandMark';
 import { CommandPalette, PRIMARY_NAV_ITEMS } from './CommandPalette';
+import { KeyboardShortcutsModal } from './KeyboardShortcutsModal';
 
 const breadcrumbKeys: Record<SettingsSection, TranslationKey> = {
   general: 'settings.section.general',
@@ -161,6 +163,9 @@ export function AppShell(): React.ReactElement {
   const location = useLocation();
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const gChordTimerRef = useRef<number | null>(null);
+  const awaitingGChordRef = useRef(false);
   const workspaceReturnPath = useRef('/runs');
   const settingsMode = isSettingsRoute(location.pathname);
 
@@ -171,23 +176,69 @@ export function AppShell(): React.ReactElement {
   }, [location.pathname, settingsMode]);
 
   useEffect(() => {
+    const clearGChord = () => {
+      awaitingGChordRef.current = false;
+      if (gChordTimerRef.current !== null) {
+        window.clearTimeout(gChordTimerRef.current);
+        gChordTimerRef.current = null;
+      }
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key === '[' &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !(event.target instanceof HTMLInputElement) &&
-        !(event.target instanceof HTMLTextAreaElement) &&
-        !(event.target instanceof HTMLSelectElement)
-      ) {
+      const target = event.target as HTMLElement | null;
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable);
+      if (isEditable || event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+
+      if (event.key === '[') {
         event.preventDefault();
         setCollapsed((current) => !current);
+        clearGChord();
+        return;
+      }
+
+      if (event.key === '?') {
+        event.preventDefault();
+        setShortcutsOpen((open) => !open);
+        clearGChord();
+        return;
+      }
+
+      const lower = event.key.toLowerCase();
+      if (awaitingGChordRef.current) {
+        clearGChord();
+        const routes: Record<string, string> = {
+          i: '/inbox',
+          p: '/products',
+          l: '/plans',
+          s: '/specs',
+          r: '/runs',
+          ',': resolveSettingsPath('general'),
+        };
+        const dest = routes[lower];
+        if (dest) {
+          event.preventDefault();
+          navigate(dest);
+        }
+        return;
+      }
+
+      if (lower === 'g') {
+        awaitingGChordRef.current = true;
+        gChordTimerRef.current = window.setTimeout(clearGChord, 900);
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      clearGChord();
+    };
+  }, [navigate]);
 
   const breadcrumbPrefix = getBreadcrumbPrefix(
     location.pathname,
@@ -695,6 +746,16 @@ export function AppShell(): React.ReactElement {
                 </kbd>
               </button>
 
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(true)}
+                title={isZh ? '键盘快捷键 (?)' : 'Keyboard Shortcuts (?)'}
+                aria-label={isZh ? '键盘快捷键' : 'Keyboard Shortcuts'}
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Keyboard className="h-4 w-4" />
+              </button>
+
               <Tooltip.Root>
                 <Tooltip.Trigger asChild>
                   <button
@@ -731,7 +792,8 @@ export function AppShell(): React.ReactElement {
         </div>
       </div>
 
-      <CommandPalette />
+      <CommandPalette onOpenShortcuts={() => setShortcutsOpen(true)} />
+      <KeyboardShortcutsModal open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </Tooltip.Provider>
   );
 }
