@@ -247,6 +247,15 @@ export function AppShell(): React.ReactElement {
     ).length,
   };
   const accountAuthMode = authStatus?.authMode ?? auth?.authMode;
+  const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
+  const isIssuesSubTab =
+    normalizedPath === '/plans' && new URLSearchParams(location.search).get('tab') === 'issues';
+  const showRepoSwitcher =
+    !settingsMode &&
+    (normalizedPath === '/specs' ||
+      normalizedPath === '/runs' ||
+      normalizedPath.startsWith('/runs/') ||
+      isIssuesSubTab);
 
   return (
     <Tooltip.Provider delayDuration={250}>
@@ -267,24 +276,27 @@ export function AppShell(): React.ReactElement {
                 </span>
               </button>
 
-              <span className="text-[15px] text-[var(--border-strong)] select-none">/</span>
-
               {settingsMode ? (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => navigate(workspaceReturnPath.current)}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    {t('settings.backToWorkspace')}
-                  </button>
-                  <span className="text-[13px] font-semibold text-[var(--text-primary)]">
-                    {t('settings.title')}
-                  </span>
-                </div>
-              ) : (
-                <DropdownMenu.Root>
+                <>
+                  <span className="text-[15px] text-[var(--border-strong)] select-none">/</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => navigate(workspaceReturnPath.current)}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      {t('settings.backToWorkspace')}
+                    </button>
+                    <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                      {t('settings.title')}
+                    </span>
+                  </div>
+                </>
+              ) : showRepoSwitcher ? (
+                <>
+                  <span className="text-[15px] text-[var(--border-strong)] select-none">/</span>
+                  <DropdownMenu.Root>
                   <DropdownMenu.Trigger asChild>
                     <button
                       type="button"
@@ -353,7 +365,8 @@ export function AppShell(): React.ReactElement {
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>
                 </DropdownMenu.Root>
-              )}
+                </>
+              ) : null}
             </div>
 
             {/* Right Global Utilities */}

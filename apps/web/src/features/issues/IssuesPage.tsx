@@ -250,7 +250,7 @@ export function resolvePrimaryIssueAction(
   return 'inspect';
 }
 
-export function IssuesPage(): React.ReactElement {
+export function IssuesPage({ embedded = false }: { embedded?: boolean } = {}): React.ReactElement {
   const { api, activeProject, activeProjectId, openSettings } = useWorkspace();
   const { formatEnum, t } = useI18n();
   const { pushToast } = useToast();
@@ -434,7 +434,7 @@ export function IssuesPage(): React.ReactElement {
 
   if (!activeProject) {
     return (
-      <div className="p-6 max-w-[1200px] mx-auto">
+      <div className={embedded ? '' : 'mx-auto max-w-[1360px] px-5 py-6'}>
         <EmptyState
           icon={Layers}
           title={t('nav.noRepositories')}
@@ -450,16 +450,22 @@ export function IssuesPage(): React.ReactElement {
   }
 
   return (
-    <div className="p-6 max-w-[1440px] mx-auto space-y-5">
-      <div className="flex items-start justify-between gap-4 flex-wrap">
-        <div>
-          <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            {t('issues.title')}
-          </h1>
-          <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
+    <div className={embedded ? 'space-y-4' : 'mx-auto max-w-[1360px] space-y-5 px-5 py-6'}>
+      <div className="flex items-center justify-between gap-4 flex-wrap">
+        {embedded ? (
+          <div className="text-[12.5px] text-[var(--text-secondary)]">
             {t('issues.subtitle')}
-          </p>
-        </div>
+          </div>
+        ) : (
+          <div>
+            <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+              {t('issues.title')}
+            </h1>
+            <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
+              {t('issues.subtitle')}
+            </p>
+          </div>
+        )}
         <div className="flex items-center gap-2">
           <Button variant="secondary" size="sm" onClick={() => setTriggerOpen(true)}>
             <Sparkles className="h-3.5 w-3.5" />

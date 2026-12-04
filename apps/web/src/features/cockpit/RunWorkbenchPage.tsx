@@ -304,7 +304,7 @@ export function RunWorkbenchPage(): React.ReactElement {
   ];
 
   return (
-    <div className="p-6 max-w-[1520px] mx-auto space-y-5">
+    <div className="mx-auto max-w-[1360px] space-y-5 px-5 py-6">
       {/* Top Bar: Back + Run Identity + Generation + Actions */}
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div className="space-y-1.5 min-w-0">

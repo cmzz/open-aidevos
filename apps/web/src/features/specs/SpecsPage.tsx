@@ -75,6 +75,29 @@ export function SpecsPage(): React.ReactElement {
     queryFn: () => api.listSpecs(activeProjectId!),
     enabled: Boolean(activeProjectId),
   });
+  const intakesQuery = useQuery({
+    queryKey: ['issue-intakes', activeProjectId],
+    queryFn: () => api.listIssueIntakes(activeProjectId!),
+    enabled: Boolean(activeProjectId),
+  });
+  const intakeByChangeKey = useMemo(() => {
+    const map = new Map<string, { externalId: string; title: string; url: string | null }>();
+    for (const intake of intakesQuery.data ?? []) {
+      const info = {
+        externalId: intake.issueNumber,
+        title: intake.title,
+        url: intake.issueUrl ?? null,
+      };
+      if (intake.reservedChangeKey) {
+        map.set(intake.reservedChangeKey, info);
+      }
+      const decomposed = Array.isArray(intake.metadata?.decomposedChangeKeys)
+        ? (intake.metadata?.decomposedChangeKeys as unknown[]).map(String)
+        : [];
+      for (const ck of decomposed) map.set(ck, info);
+    }
+    return map;
+  }, [intakesQuery.data]);
   const specFilesQuery = useQuery({
     queryKey: ['spec-files', activeProjectId, inspectSpec?.id],
     queryFn: () => api.getSpecFiles(activeProjectId!, inspectSpec!.id),
@@ -337,6 +360,7 @@ export function SpecsPage(): React.ReactElement {
                 >
                   <th className="py-2.5 pl-4 pr-2 w-9"></th>
                   <th className="py-2.5 px-3">{t('specs.changeKeyAndTitle')}</th>
+                  <th className="py-2.5 px-3">{isZh ? '来源溯源' : 'Source'}</th>
                   <th className="py-2.5 px-3">{t('specs.stateAndSize')}</th>
                   <th className="py-2.5 px-3">{t('specs.sourceCommit')}</th>
                   <th className="py-2.5 px-3">{t('specs.targetPaths')}</th>
@@ -369,11 +393,33 @@ export function SpecsPage(): React.ReactElement {
                           className="h-3.5 w-3.5 accent-[var(--accent-primary)] cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                         />
                       </td>
-                      <td className="py-2.5 px-3 max-w-[380px]">
+                      <td className="py-2.5 px-3 max-w-[360px]">
                         <div className="font-mono-tabular text-[13px] font-medium text-[var(--text-primary)] truncate">
                           {spec.changeKey}
                         </div>
                         <div className="text-[12px] text-[var(--text-secondary)] truncate">{spec.title}</div>
+                      </td>
+                      <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
+                        {(() => {
+                          const linked = intakeByChangeKey.get(spec.changeKey);
+                          if (linked) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => navigate('/plans?tab=issues')}
+                                title={linked.title}
+                                className="inline-flex max-w-[160px] items-center gap-1 truncate rounded-[var(--radius-xs)] border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-2 py-0.5 font-mono-tabular text-[11px] font-medium text-[var(--status-info-fg)] hover:underline cursor-pointer"
+                              >
+                                Issue #{linked.externalId}
+                              </button>
+                            );
+                          }
+                          return (
+                            <span className="inline-flex items-center rounded-[var(--radius-xs)] border border-[var(--border-subtle)] bg-[var(--surface-recessed)] px-2 py-0.5 font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                              Repo-Native
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="py-2.5 px-3">
                         <div className="flex items-center gap-1.5">
