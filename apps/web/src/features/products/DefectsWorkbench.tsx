@@ -490,7 +490,7 @@ export function DefectsWorkbench({
                         disabled={dispatchingId === defect.id}
                         onClick={() => handleDispatchBugfix(defect.id)}
                         title="一键派发 Bugfix 交付计划"
-                        className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-1 text-[11.5px] font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+                        className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--action-primary-bg)] px-2 py-1 text-[11.5px] font-medium text-[var(--action-primary-fg)] hover:bg-[var(--action-primary-bg-hover)] disabled:opacity-50 cursor-pointer"
                       >
                         <Rocket className="h-3 w-3" />
                         {dispatchingId === defect.id ? '派发中…' : '派发修复'}
@@ -528,7 +528,7 @@ export function DefectsWorkbench({
                 {isOpen && (
                   <div className="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--surface-canvas)]/60 px-4 py-3.5">
                     {defect.description && (
-                      <div className="prose prose-sm max-w-none text-[13px] text-[var(--text-primary)] dark:prose-invert">
+                      <div className="md-editorial text-[13px]">
                         <ReactMarkdown remarkPlugins={[remarkGfm]}>
                           {defect.description}
                         </ReactMarkdown>
@@ -690,7 +690,7 @@ export function DefectsWorkbench({
                           type="button"
                           disabled={busy}
                           onClick={() => handleAddComment(defect.id)}
-                          className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50 cursor-pointer"
                         >
                           <Send className="h-3 w-3" /> 回复
                         </button>

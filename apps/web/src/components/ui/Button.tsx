@@ -13,20 +13,21 @@ const buttonVariants = cva(
     variants: {
       variant: {
         primary:
-          'bg-[var(--accent-primary)] text-[var(--text-inverse)] hover:bg-[var(--accent-primary-hover)] border border-transparent shadow-[var(--highlight-inner)]',
+          'bg-[var(--action-primary-bg)] text-[var(--action-primary-fg)] hover:bg-[var(--action-primary-bg-hover)] border border-transparent shadow-[var(--shadow-control)]',
         secondary:
-          'bg-[var(--surface-elevated)] text-[var(--text-primary)] border border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)] shadow-[var(--highlight-inner)]',
+          'bg-[var(--surface-elevated)] text-[var(--text-primary)] border border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)] shadow-[var(--shadow-control)]',
         ghost:
           'bg-transparent text-[var(--text-secondary)] border border-transparent hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
         danger:
-          'bg-[var(--status-danger-bg)] text-[var(--status-danger-fg)] border border-[var(--status-danger-border)] hover:bg-[rgba(248,113,113,0.18)]',
+          'bg-[var(--status-danger-bg)] text-[var(--status-danger-fg)] border border-[var(--status-danger-border)] hover:opacity-90',
         'danger-solid':
-          'bg-[#dc2626] text-white border border-transparent hover:bg-[#b91c1c]',
+          'bg-[var(--status-danger-fg)] text-white border border-transparent hover:opacity-90',
       },
       size: {
         xs: 'h-6 px-2 text-[12px]',
-        sm: 'h-7 px-2.5 text-[13px]',
-        md: 'h-8 px-3 text-[13.5px]',
+        sm: 'h-7 px-2.5 text-[12.5px]',
+        md: 'h-8 px-3 text-[13px]',
+        icon: 'h-7 w-7 p-0',
       },
     },
     defaultVariants: {

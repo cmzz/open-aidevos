@@ -48,7 +48,7 @@ export function PlansPage(): React.ReactElement {
   const projectMap = new Map(projects.map((p) => [p.id, p]));
 
   return (
-    <div className="mx-auto max-w-[1400px] space-y-5">
+    <div className="mx-auto max-w-[1440px] space-y-5 p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">

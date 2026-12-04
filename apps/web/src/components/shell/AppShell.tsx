@@ -115,6 +115,15 @@ export function getBreadcrumbPrefix(
   if (isSettingsRoute(pathname)) {
     return { kind: 'translation', key: 'settings.title' };
   }
+  const normalizedPath = pathname.replace(/\/+$/, '') || '/';
+  if (
+    normalizedPath === '/products' ||
+    normalizedPath.startsWith('/products/') ||
+    normalizedPath === '/plans' ||
+    normalizedPath.startsWith('/plans/')
+  ) {
+    return { kind: 'translation', key: 'nav.console' };
+  }
   if (activeProjectRepoId !== null) {
     return { kind: 'literal', text: activeProjectRepoId };
   }
@@ -786,7 +795,14 @@ export function AppShell(): React.ReactElement {
             </div>
           </header>
 
-          <main className="flex-1 overflow-y-auto bg-[var(--surface-canvas)]">
+          <main
+            className={cn(
+              'flex-1 bg-[var(--surface-canvas)]',
+              location.pathname === '/products' || location.pathname.startsWith('/products/')
+                ? 'overflow-hidden'
+                : 'overflow-y-auto',
+            )}
+          >
             <Outlet />
           </main>
         </div>

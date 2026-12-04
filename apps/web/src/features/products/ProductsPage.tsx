@@ -20,12 +20,15 @@ import {
   List,
   MessageSquare,
   Monitor,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   Plus,
   RefreshCw,
   Rocket,
   Rows3,
   Search,
+  SlidersHorizontal,
   Smartphone,
   Sparkles,
   StickyNote,
@@ -34,6 +37,9 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { Button } from '../../components/ui/Button';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { Modal } from '../../components/ui/Modal';
 import { useToast } from '../../components/ui/Toast';
 import { useI18n } from '../../lib/i18n';
 import { useWorkspace } from '../../lib/workspace';
@@ -132,9 +138,19 @@ interface RequirementDetail {
 }
 
 type DocKey = 'prd' | 'solution' | 'aiContext';
+type UnifiedSurfaceTab = 'prd' | 'solution' | 'aiContext' | 'demo' | 'defects' | 'history';
+
+interface SavedRequirementView {
+  id: string;
+  name: string;
+  searchQuery: string;
+  confirmFilter: 'all' | 'pending' | 'confirmed';
+  showArchived: boolean;
+}
 
 const MAX_PROTO_STORAGE_KEYS = 100;
 const MAX_PROTO_STORAGE_BYTES = 1024 * 1024;
+const SAVED_VIEWS_STORAGE_KEY = 'aidevos_products_saved_views_v1';
 
 const REQ_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'draft', label: '草稿' },
@@ -145,10 +161,19 @@ const REQ_STATUS_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'archived', label: '已归档' },
 ];
 
-const CARBON_BTN_PRIMARY =
-  'inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-3 py-1.5 text-[12.5px] font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200';
-const CARBON_BTN_GHOST =
-  'inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50';
+const FIELD_CLS =
+  'rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-focus)]';
+
+function loadSavedViews(): SavedRequirementView[] {
+  try {
+    const raw = window.localStorage.getItem(SAVED_VIEWS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SavedRequirementView[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 function slugifyHeading(text: string): string {
   return text
@@ -180,27 +205,6 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-interface SavedRequirementView {
-  id: string;
-  name: string;
-  searchQuery: string;
-  confirmFilter: 'all' | 'pending' | 'confirmed';
-  showArchived: boolean;
-}
-
-const SAVED_VIEWS_STORAGE_KEY = 'aidevos_products_saved_views_v1';
-
-function loadSavedViews(): SavedRequirementView[] {
-  try {
-    const raw = window.localStorage.getItem(SAVED_VIEWS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SavedRequirementView[]) : [];
-  } catch {
-    return [];
-  }
-}
-
 export function ProductsPage(): React.ReactElement {
   const { isZh } = useI18n();
   const { projects } = useWorkspace();
@@ -222,14 +226,17 @@ export function ProductsPage(): React.ReactElement {
     const t = searchParams.get('tab');
     return t === 'topology' || t === 'guide' ? t : 'requirements';
   });
-  const [detailTab, setDetailTab] = useState<'docs' | 'demo' | 'defects' | 'history'>('docs');
-  const [docKey, setDocKey] = useState<DocKey>('prd');
+  const [surfaceTab, setSurfaceTab] = useState<UnifiedSurfaceTab>('prd');
   const [aiView, setAiView] = useState<'board' | 'source'>('board');
+
+  // Collapsible Right Inspector (DEFAULT CLOSED for maximum reading canvas!)
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [rightRail, setRightRail] = useState<'outline' | 'reviews'>('reviews');
   const [commentFilter, setCommentFilter] = useState<'open' | 'resolved' | 'all'>('open');
 
-  // Requirement list filters, Saved Views & Compact density (Linear-style)
+  // Left Rail filters (tucked into Filter popover)
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
   const [confirmFilter, setConfirmFilter] = useState<'all' | 'pending' | 'confirmed'>('all');
   const [showArchived, setShowArchived] = useState(false);
   const [compactList, setCompactList] = useState(false);
@@ -251,35 +258,12 @@ export function ProductsPage(): React.ReactElement {
   } | null>(null);
   const [diffDocKey, setDiffDocKey] = useState<DocKey>('prd');
 
-  // Online Editor & AI Context Generator state (Gap #1)
-  const [editing, setEditing] = useState(false);
-  const [editDocKey, setEditDocKey] = useState<DocKey>('prd');
-  const [editDraft, setEditDraft] = useState('');
-  const [editVersion, setEditVersion] = useState('');
-  const [editSummary, setEditSummary] = useState('');
-  const [editReason, setEditReason] = useState('');
-  const [generatingAi, setGeneratingAi] = useState(false);
-
-  // Requirement Notes / Warnings Drawer (Gap #2 & #6)
-  const [notesOpen, setNotesOpen] = useState(false);
-  const [notesDraft, setNotesDraft] = useState('');
-  const [warningsOpen, setWarningsOpen] = useState(false);
-  const [highlightedHeading, setHighlightedHeading] = useState<string | null>(null);
-
-  // Copy feedback
-  const [copiedAgent, setCopiedAgent] = useState(false);
-
-  // Create Product form
+  // Modals (Zero inline layout-shifting forms!)
   const [showNewProduct, setShowNewProduct] = useState(false);
   const [newProdSlug, setNewProdSlug] = useState('');
   const [newProdName, setNewProdName] = useState('');
   const [newProdLine, setNewProdLine] = useState('');
 
-  // Attach Repo form
-  const [attachProjectId, setAttachProjectId] = useState('');
-  const [attachRole, setAttachRole] = useState('backend');
-
-  // Upload Package Modal
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [uploadSlug, setUploadSlug] = useState('');
   const [uploadTitle, setUploadTitle] = useState('');
@@ -299,7 +283,25 @@ export function ProductsPage(): React.ReactElement {
     warnings: Array<{ message: string }>;
   } | null>(null);
 
-  // Section comments, replies, edit/delete (Gap #3)
+  const [editing, setEditing] = useState(false);
+  const [editDocKey, setEditDocKey] = useState<DocKey>('prd');
+  const [editDraft, setEditDraft] = useState('');
+  const [editVersion, setEditVersion] = useState('');
+  const [editSummary, setEditSummary] = useState('');
+  const [editReason, setEditReason] = useState('');
+  const [generatingAi, setGeneratingAi] = useState(false);
+
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesDraft, setNotesDraft] = useState('');
+  const [warningsOpen, setWarningsOpen] = useState(false);
+  const [highlightedHeading, setHighlightedHeading] = useState<string | null>(null);
+  const [copiedAgent, setCopiedAgent] = useState(false);
+
+  // Attach Repo form (Topology view)
+  const [attachProjectId, setAttachProjectId] = useState('');
+  const [attachRole, setAttachRole] = useState('backend');
+
+  // Section comments & replies
   const [selectedQuote, setSelectedQuote] = useState('');
   const [commentSection, setCommentSection] = useState('');
   const [commentBody, setCommentBody] = useState('');
@@ -311,6 +313,9 @@ export function ProductsPage(): React.ReactElement {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const docContainerRef = useRef<HTMLDivElement | null>(null);
   const protoStoreRef = useRef<Map<string, Record<string, string>>>(new Map());
+
+  const activeDocKey: DocKey =
+    surfaceTab === 'solution' || surfaceTab === 'aiContext' ? surfaceTab : 'prd';
 
   // Secure postMessage handler for opaque-origin sandboxed HTML Demo iframe
   useEffect(() => {
@@ -419,7 +424,7 @@ export function ProductsPage(): React.ReactElement {
   }, [selectedSlug, selectedSnapshotId]);
 
   useEffect(() => {
-    if (detailTab !== 'history' || !selectedSlug || !compareFromId || !compareToId) return;
+    if (surfaceTab !== 'history' || !selectedSlug || !compareFromId || !compareToId) return;
     Promise.all([
       apiJson<RequirementDetail>(
         `/api/v1/requirements/${encodeURIComponent(selectedSlug)}?snapshotId=${encodeURIComponent(compareFromId)}`,
@@ -432,15 +437,14 @@ export function ProductsPage(): React.ReactElement {
         setCompareDocs({ before: before.documents, after: after.documents }),
       )
       .catch(() => setCompareDocs(null));
-  }, [detailTab, selectedSlug, compareFromId, compareToId]);
+  }, [surfaceTab, selectedSlug, compareFromId, compareToId]);
 
-  const activeDocText = reqDetail?.documents[docKey] ?? '';
+  const activeDocText = reqDetail?.documents[activeDocKey] ?? '';
   const parsedAiBoard = useMemo(
-    () => (docKey === 'aiContext' ? parseAiContext(activeDocText) : null),
-    [docKey, activeDocText],
+    () => (surfaceTab === 'aiContext' ? parseAiContext(activeDocText) : null),
+    [surfaceTab, activeDocText],
   );
 
-  // Filtered requirements list (Gap #7)
   const filteredRequirements = useMemo(() => {
     return requirements.filter((r) => {
       if (!showArchived && r.status === 'archived') return false;
@@ -452,9 +456,77 @@ export function ProductsPage(): React.ReactElement {
     });
   }, [requirements, showArchived, confirmFilter]);
 
+  const activeFilterCount =
+    (confirmFilter !== 'all' ? 1 : 0) + (showArchived ? 1 : 0) + (compactList ? 1 : 0);
+
+  // Sync URL query params (?slug=...&tab=...) when navigating from Cmd+K
+  useEffect(() => {
+    const paramSlug = searchParams.get('slug');
+    const paramTab = searchParams.get('tab');
+    if (paramSlug && paramSlug !== selectedSlug) {
+      setSelectedSlug(paramSlug);
+      setSelectedSnapshotId(null);
+      setActiveTab('requirements');
+    }
+    if (paramTab === 'topology' || paramTab === 'guide' || paramTab === 'requirements') {
+      setActiveTab(paramTab);
+    }
+  }, [searchParams]);
+
+  // Linear-style keyboard shortcuts (J/K, 1-6, ], E, C)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable);
+      if (isEditable || event.metaKey || event.ctrlKey || event.altKey) return;
+
+      const key = event.key.toLowerCase();
+      if (key === ']') {
+        event.preventDefault();
+        setInspectorOpen((v) => !v);
+        return;
+      }
+      if (
+        (key === 'j' || key === 'k') &&
+        activeTab === 'requirements' &&
+        filteredRequirements.length > 0
+      ) {
+        event.preventDefault();
+        const idx = filteredRequirements.findIndex((r) => r.slug === selectedSlug);
+        const nextIdx =
+          key === 'j'
+            ? (idx + 1) % filteredRequirements.length
+            : (idx - 1 + filteredRequirements.length) % filteredRequirements.length;
+        const nextReq = filteredRequirements[nextIdx];
+        if (nextReq) {
+          setSelectedSlug(nextReq.slug);
+          setSelectedSnapshotId(null);
+        }
+        return;
+      }
+
+      if (activeTab === 'requirements' && reqDetail) {
+        if (key === '1') setSurfaceTab('prd');
+        else if (key === '2') setSurfaceTab('solution');
+        else if (key === '3') setSurfaceTab('aiContext');
+        else if (key === '4') setSurfaceTab('demo');
+        else if (key === '5') setSurfaceTab('defects');
+        else if (key === '6') setSurfaceTab('history');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, filteredRequirements, selectedSlug, reqDetail]);
+
   function scrollToSection(sectionTitle: string | null) {
     if (!sectionTitle) return;
-    setDetailTab('docs');
+    if (surfaceTab !== 'prd' && surfaceTab !== 'solution' && surfaceTab !== 'aiContext') {
+      setSurfaceTab('prd');
+    }
     const targetSlug = slugifyHeading(sectionTitle);
     requestAnimationFrame(() => {
       const container = docContainerRef.current;
@@ -633,7 +705,7 @@ export function ProductsPage(): React.ReactElement {
         `/api/v1/requirements/${encodeURIComponent(reqDetail.requirement.slug)}/snapshots/${reqDetail.activeSnapshot.id}/generate-ai-context`,
         { method: 'POST', body: '{}' },
       );
-      setDocKey('aiContext');
+      setSurfaceTab('aiContext');
       setEditDocKey('aiContext');
       setEditDraft(res.draftMarkdown);
       setEditVersion(reqDetail.activeSnapshot.versionLabel);
@@ -682,8 +754,8 @@ export function ProductsPage(): React.ReactElement {
 
   function startOnlineEdit() {
     if (!reqDetail || !reqDetail.activeSnapshot) return;
-    setEditDocKey(docKey);
-    setEditDraft(reqDetail.documents[docKey] ?? '');
+    setEditDocKey(activeDocKey);
+    setEditDraft(reqDetail.documents[activeDocKey] ?? '');
     setEditVersion(reqDetail.activeSnapshot.versionLabel);
     setEditSummary('');
     setEditReason('');
@@ -835,11 +907,53 @@ export function ProductsPage(): React.ReactElement {
     }
   }
 
+  function handleSaveCurrentView(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = newViewName.trim();
+    if (!trimmed) return;
+    const next: SavedRequirementView = {
+      id: `v-${Date.now()}`,
+      name: trimmed,
+      searchQuery,
+      confirmFilter,
+      showArchived,
+    };
+    const updated = [...savedViews, next];
+    setSavedViews(updated);
+    try {
+      window.localStorage.setItem(SAVED_VIEWS_STORAGE_KEY, JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+    setNewViewName('');
+    setSavingView(false);
+    setFilterPopoverOpen(false);
+    pushToast('ok', `已保存视图「${trimmed}」`);
+  }
+
+  function handleDeleteSavedView(id: string) {
+    const updated = savedViews.filter((v) => v.id !== id);
+    setSavedViews(updated);
+    try {
+      window.localStorage.setItem(SAVED_VIEWS_STORAGE_KEY, JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+  }
+
+  function applySavedView(view: SavedRequirementView) {
+    setSearchQuery(view.searchQuery);
+    setConfirmFilter(view.confirmFilter);
+    setShowArchived(view.showArchived);
+    pushToast('info', `已切换视图「${view.name}」`);
+  }
+
   function handleTextSelection() {
     const sel = window.getSelection()?.toString().trim() ?? '';
     if (sel.length >= 4 && sel.length <= 400) {
       setSelectedQuote(sel);
       setRightRail('reviews');
+      setInspectorOpen(true);
     }
   }
 
@@ -863,98 +977,6 @@ export function ProductsPage(): React.ReactElement {
   );
   const activeDemo =
     reqDetail?.demos.find((d) => d.path === selectedDemoPath) ?? reqDetail?.demos[0] ?? null;
-
-  // Sync URL query params (?slug=...&tab=...) when navigating from Cmd+K
-  useEffect(() => {
-    const paramSlug = searchParams.get('slug');
-    const paramTab = searchParams.get('tab');
-    if (paramSlug && paramSlug !== selectedSlug) {
-      setSelectedSlug(paramSlug);
-      setSelectedSnapshotId(null);
-      setActiveTab('requirements');
-    }
-    if (paramTab === 'topology' || paramTab === 'guide' || paramTab === 'requirements') {
-      setActiveTab(paramTab);
-    }
-  }, [searchParams]);
-
-  // Linear-style J/K list navigation and 1-4 detail tab switching
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const isEditable =
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement ||
-        Boolean(target?.isContentEditable);
-      if (isEditable || event.metaKey || event.ctrlKey || event.altKey) return;
-
-      const key = event.key.toLowerCase();
-      if ((key === 'j' || key === 'k') && activeTab === 'requirements' && filteredRequirements.length > 0) {
-        event.preventDefault();
-        const idx = filteredRequirements.findIndex((r) => r.slug === selectedSlug);
-        const nextIdx =
-          key === 'j'
-            ? (idx + 1) % filteredRequirements.length
-            : (idx - 1 + filteredRequirements.length) % filteredRequirements.length;
-        const nextReq = filteredRequirements[nextIdx];
-        if (nextReq) {
-          setSelectedSlug(nextReq.slug);
-          setSelectedSnapshotId(null);
-        }
-        return;
-      }
-
-      if (activeTab === 'requirements' && reqDetail) {
-        if (key === '1') setDetailTab('docs');
-        else if (key === '2') setDetailTab('demo');
-        else if (key === '3') setDetailTab('defects');
-        else if (key === '4') setDetailTab('history');
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, filteredRequirements, selectedSlug, reqDetail]);
-
-  function handleSaveCurrentView(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = newViewName.trim();
-    if (!trimmed) return;
-    const next: SavedRequirementView = {
-      id: `v-${Date.now()}`,
-      name: trimmed,
-      searchQuery,
-      confirmFilter,
-      showArchived,
-    };
-    const updated = [...savedViews, next];
-    setSavedViews(updated);
-    try {
-      window.localStorage.setItem(SAVED_VIEWS_STORAGE_KEY, JSON.stringify(updated));
-    } catch {
-      // ignore storage quota errors
-    }
-    setNewViewName('');
-    setSavingView(false);
-    pushToast('ok', `已保存视图「${trimmed}」`);
-  }
-
-  function handleDeleteSavedView(id: string) {
-    const updated = savedViews.filter((v) => v.id !== id);
-    setSavedViews(updated);
-    try {
-      window.localStorage.setItem(SAVED_VIEWS_STORAGE_KEY, JSON.stringify(updated));
-    } catch {
-      // ignore
-    }
-  }
-
-  function applySavedView(view: SavedRequirementView) {
-    setSearchQuery(view.searchQuery);
-    setConfirmFilter(view.confirmFilter);
-    setShowArchived(view.showArchived);
-    pushToast('info', `已切换视图「${view.name}」`);
-  }
   const activeDefectCount = (reqDetail?.defects ?? []).filter(
     (d) => d.status === 'open' || d.status === 'in_progress',
   ).length;
@@ -973,10 +995,14 @@ export function ProductsPage(): React.ReactElement {
         return (
           <Tag
             id={id}
-            className={
+            style={
               isHighlighted
-                ? 'rounded bg-amber-500/15 px-1.5 py-0.5 transition-colors duration-300'
-                : 'transition-colors duration-300'
+                ? {
+                    backgroundColor: 'var(--status-warning-bg)',
+                    borderRadius: '4px',
+                    padding: '2px 6px',
+                  }
+                : undefined
             }
           >
             {children}
@@ -993,476 +1019,291 @@ export function ProductsPage(): React.ReactElement {
   }, [highlightedHeading]);
 
   return (
-    <div className="mx-auto max-w-[1520px] space-y-4">
-      {/* Row 1: Calm Carbon Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-baseline gap-3">
-          <h1 className="text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">
-            {isZh ? '产品与需求' : 'Products & Requirements'}
-          </h1>
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--surface-canvas)]">
+      {/* Layer 1: Compact 44px Workbench Topbar (No duplicate H1, No inline forms!) */}
+      <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          {products.length > 0 ? (
+            <select
+              value={selectedProductId ?? ''}
+              onChange={(e) => setSelectedProductId(e.target.value)}
+              aria-label="选择产品"
+              className="h-7 max-w-[240px] rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-2 text-[12.5px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]"
+            >
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.memberCount ?? 0} repos)
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="text-[12.5px] text-[var(--text-muted)]">暂无产品</span>
+          )}
+
           {topology && (
-            <span className="font-mono text-[12px] text-[var(--text-muted)]">
-              {topology.members.length} repos · {topology.waves.length} waves
-            </span>
+            <>
+              <span className="h-4 w-px bg-[var(--border-subtle)]" />
+              <div className="flex items-center gap-0.5 text-[12.5px]">
+                {(
+                  [
+                    ['requirements', `需求工作台 (${requirements.length})`],
+                    ['topology', `多仓拓扑 (${topology.waves.length}w)`],
+                    ['guide', 'Skill 指南'],
+                  ] as const
+                ).map(([tabId, label]) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    onClick={() => setActiveTab(tabId)}
+                    className={`rounded-[var(--radius-sm)] px-2.5 py-1 transition cursor-pointer ${
+                      activeTab === tabId
+                        ? 'bg-[var(--surface-active)] font-medium text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </>
           )}
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowNewProduct((v) => !v)}
-            className={CARBON_BTN_GHOST}
-          >
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button variant="ghost" size="sm" onClick={() => setShowNewProduct(true)}>
             <Plus className="h-3.5 w-3.5" />
             {isZh ? '新建产品' : 'New Product'}
-          </button>
+          </Button>
           {selectedProductId && (
-            <button
-              type="button"
-              onClick={() => setShowUploadModal((v) => !v)}
-              className={CARBON_BTN_PRIMARY}
-            >
+            <Button variant="secondary" size="sm" onClick={() => setShowUploadModal(true)}>
               <Upload className="h-3.5 w-3.5" />
-              {isZh ? '上传需求包' : 'Upload Package'}
-            </button>
+              {isZh ? '上传需求包' : 'Upload'}
+            </Button>
           )}
         </div>
-      </div>
-
-      {/* Collapsible New Product Form */}
-      {showNewProduct && (
-        <form
-          onSubmit={handleCreateProduct}
-          className="grid grid-cols-1 gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] p-3.5 md:grid-cols-4"
-        >
-          <input
-            required
-            placeholder="slug (e.g. checkout-suite)"
-            value={newProdSlug}
-            onChange={(e) => setNewProdSlug(e.target.value)}
-            className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--border-strong)]"
-          />
-          <input
-            required
-            placeholder={isZh ? '产品名称' : 'Product Name'}
-            value={newProdName}
-            onChange={(e) => setNewProdName(e.target.value)}
-            className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--border-strong)]"
-          />
-          <input
-            placeholder={isZh ? '业务线（可选）' : 'Business Line'}
-            value={newProdLine}
-            onChange={(e) => setNewProdLine(e.target.value)}
-            className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-3 py-1.5 text-[12.5px] outline-none focus:border-[var(--border-strong)]"
-          />
-          <div className="flex gap-2">
-            <button type="submit" className={`${CARBON_BTN_PRIMARY} flex-1 justify-center`}>
-              {isZh ? '保存产品' : 'Create'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowNewProduct(false)}
-              className={CARBON_BTN_GHOST}
-            >
-              取消
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Collapsible Upload Package Form */}
-      {showUploadModal && (
-        <form
-          onSubmit={handleUploadPackage}
-          className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--surface-card)] p-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
-            <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-              上传不可变需求包（支持导入 JSON 或在线填写 PRD / 方案 / AI Context / HTML 原型）
-            </div>
-            <label className={`${CARBON_BTN_GHOST} cursor-pointer`}>
-              <Upload className="h-3.5 w-3.5" />
-              导入 JSON 需求包
-              <input
-                type="file"
-                accept="application/json,.json"
-                className="hidden"
-                onChange={(e) => handleJsonFileImport(e.target.files?.[0])}
-              />
-            </label>
-          </div>
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-5">
-            <input
-              required
-              placeholder="slug (e.g. checkout-v1-6)"
-              value={uploadSlug}
-              onChange={(e) => setUploadSlug(e.target.value)}
-              className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-3 py-1.5 text-[12.5px] outline-none"
-            />
-            <input
-              required
-              placeholder="需求标题"
-              value={uploadTitle}
-              onChange={(e) => setUploadTitle(e.target.value)}
-              className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-3 py-1.5 text-[12.5px] outline-none"
-            />
-            <input
-              required
-              placeholder="版本号 (如 v1.6)"
-              value={uploadVersion}
-              onChange={(e) => setUploadVersion(e.target.value)}
-              className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-3 py-1.5 text-[12.5px] outline-none"
-            />
-            <input
-              required
-              placeholder="变更摘要（必填）"
-              value={uploadSummary}
-              onChange={(e) => setUploadSummary(e.target.value)}
-              className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-3 py-1.5 text-[12.5px] outline-none"
-            />
-            <input
-              required
-              placeholder="变更原因（必填）"
-              value={uploadReason}
-              onChange={(e) => setUploadReason(e.target.value)}
-              className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-3 py-1.5 text-[12.5px] outline-none"
-            />
-          </div>
-          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
-            <textarea
-              rows={5}
-              value={uploadPrd}
-              onChange={(e) => setUploadPrd(e.target.value)}
-              placeholder="docs/prd.md (PRD Markdown)"
-              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2.5 font-mono text-[12px] outline-none"
-            />
-            <textarea
-              rows={5}
-              value={uploadAiContext}
-              onChange={(e) => setUploadAiContext(e.target.value)}
-              placeholder="docs/ai-context.md (结构化 AI Context，支持自动渲染看板)"
-              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2.5 font-mono text-[12px] outline-none"
-            />
-            <textarea
-              rows={3}
-              value={uploadSolution}
-              onChange={(e) => setUploadSolution(e.target.value)}
-              placeholder="可选：docs/solution.md (方案说明)"
-              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2.5 font-mono text-[12px] outline-none"
-            />
-            <textarea
-              rows={3}
-              value={uploadDemo}
-              onChange={(e) => setUploadDemo(e.target.value)}
-              placeholder="可选：demo/index.html (交互 HTML 原型源码)"
-              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2.5 font-mono text-[12px] outline-none"
-            />
-          </div>
-          {validateReport && (
-            <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-3 text-[12px]">
-              <div
-                className={
-                  validateReport.ok
-                    ? 'font-semibold text-emerald-600 dark:text-emerald-400'
-                    : 'font-semibold text-rose-600 dark:text-rose-400'
-                }
-              >
-                {validateReport.ok ? '✓ 预检通过' : '✕ 预检存在阻断错误'}
-              </div>
-              {validateReport.errors.map((e, i) => (
-                <div key={i} className="text-rose-500">
-                  • [错误] {e.message}
-                </div>
-              ))}
-              {validateReport.fixes.map((f, i) => (
-                <div key={i} className="text-sky-500">
-                  • [自动修复] {f.message}
-                </div>
-              ))}
-              {validateReport.warnings.map((w, i) => (
-                <div key={i} className="text-amber-500">
-                  • [待规范] {w.message}
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={handleValidatePackage} className={CARBON_BTN_GHOST}>
-              上传前预检
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowUploadModal(false)}
-              className={CARBON_BTN_GHOST}
-            >
-              取消
-            </button>
-            <button type="submit" className={CARBON_BTN_PRIMARY}>
-              发布不可变快照
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Row 2: Horizontal Product Switcher Strip + View Mode Tabs (Hairline Bottom Border) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {products.length === 0 ? (
-            <span className="text-[12.5px] text-[var(--text-muted)]">
-              暂无产品，请点击右上角「新建产品」。
-            </span>
-          ) : (
-            products.map((p) => {
-              const active = selectedProductId === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setSelectedProductId(p.id)}
-                  className={`inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-[12.5px] transition ${
-                    active
-                      ? 'bg-[var(--surface-card)] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-default)] shadow-xs'
-                      : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <span>{p.name}</span>
-                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                    {p.memberCount ?? 0}
-                  </span>
-                </button>
-              );
-            })
-          )}
-        </div>
-
-        {topology && (
-          <div className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-0.5 text-[12px]">
-            <button
-              type="button"
-              onClick={() => setActiveTab('requirements')}
-              className={`rounded px-2.5 py-1 font-medium transition ${
-                activeTab === 'requirements'
-                  ? 'bg-[var(--surface-card)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              需求工作台 ({requirements.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('topology')}
-              className={`rounded px-2.5 py-1 font-medium transition ${
-                activeTab === 'topology'
-                  ? 'bg-[var(--surface-card)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              多仓拓扑
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('guide')}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium transition ${
-                activeTab === 'guide'
-                  ? 'bg-[var(--surface-card)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <BookOpen className="h-3.5 w-3.5" />
-              Skill 指南
-            </button>
-          </div>
-        )}
       </div>
 
       {/* Main Content Area */}
       {!topology ? (
-        <div className="py-20 text-center text-[13px] text-[var(--text-muted)]">
-          请先在上方选择或创建一个产品。
+        <div className="flex flex-1 items-center justify-center p-8">
+          <EmptyState
+            icon={GitBranch}
+            title="尚未创建产品"
+            description="先创建一个组织级产品（Logical System），关联多仓拓扑并发布不可变需求快照。"
+            action={
+              <Button variant="primary" size="sm" onClick={() => setShowNewProduct(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                新建产品
+              </Button>
+            }
+          />
         </div>
       ) : activeTab === 'guide' ? (
-        <SkillGuidePanel productId={selectedProductId} />
-      ) : activeTab === 'topology' ? (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-              拓扑波次视图（Kahn 无环校验）
-            </div>
-            <form onSubmit={handleAttachRepo} className="flex flex-wrap items-center gap-2">
-              <select
-                value={attachProjectId}
-                onChange={(e) => setAttachProjectId(e.target.value)}
-                className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[12px] outline-none"
-              >
-                <option value="">选择仓库...</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.forgeRepoId}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={attachRole}
-                onChange={(e) => setAttachRole(e.target.value)}
-                className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[12px] outline-none"
-              >
-                <option value="api-contract">api-contract</option>
-                <option value="backend">backend</option>
-                <option value="frontend">frontend</option>
-                <option value="shared-lib">shared-lib</option>
-                <option value="infra">infra</option>
-                <option value="monorepo">monorepo</option>
-              </select>
-              <button type="submit" className={CARBON_BTN_PRIMARY}>
-                关联仓库
-              </button>
-            </form>
+        <div className="flex-1 overflow-y-auto">
+          <div className="mx-auto max-w-[1200px] p-6">
+            <SkillGuidePanel productId={selectedProductId} />
           </div>
-
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            {topology.waves.map((wave, idx) => (
-              <div
-                key={idx}
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3.5"
-              >
-                <div className="mb-2.5 flex items-center gap-1.5 font-mono text-[11.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                  <Layers className="h-3.5 w-3.5" />
-                  Wave {idx + 1}
-                </div>
-                <div className="divide-y divide-[var(--border-subtle)]">
-                  {wave.map((pid) => {
-                    const member = topology.members.find((m) => m.projectId === pid);
-                    const proj = projectMap.get(pid);
-                    return (
-                      <div key={pid} className="flex items-center justify-between py-2">
-                        <span className="truncate font-mono text-[12.5px] text-[var(--text-primary)]">
-                          {proj?.forgeRepoId ?? pid.slice(0, 8)}
-                        </span>
-                        <span className="rounded bg-[var(--surface-canvas)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
-                          {member?.repoRole ?? 'repo'}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
+        </div>
+      ) : activeTab === 'topology' ? (
+        <div className="flex-1 overflow-y-auto">
+          <div className="mx-auto max-w-[1200px] space-y-5 p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                  多仓拓扑与波次（Kahn 无环校验）
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[var(--text-secondary)]">
+                  {topology.product.name} · {topology.members.length} 个关联代码仓 ·{' '}
+                  {topology.waves.length} 个执行波次
+                </p>
               </div>
-            ))}
+              <form onSubmit={handleAttachRepo} className="flex flex-wrap items-center gap-2">
+                <select
+                  value={attachProjectId}
+                  onChange={(e) => setAttachProjectId(e.target.value)}
+                  className={`h-8 ${FIELD_CLS}`}
+                >
+                  <option value="">选择代码仓...</option>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.forgeRepoId}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={attachRole}
+                  onChange={(e) => setAttachRole(e.target.value)}
+                  className={`h-8 ${FIELD_CLS}`}
+                >
+                  <option value="api-contract">api-contract</option>
+                  <option value="backend">backend</option>
+                  <option value="frontend">frontend</option>
+                  <option value="shared-lib">shared-lib</option>
+                  <option value="infra">infra</option>
+                  <option value="monorepo">monorepo</option>
+                </select>
+                <Button type="submit" variant="primary" size="md">
+                  关联仓库
+                </Button>
+              </form>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              {topology.waves.map((wave, idx) => (
+                <div key={idx} className="surface-card p-4">
+                  <div className="mb-3 flex items-center gap-1.5 font-mono-tabular text-[11.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    <Layers className="h-3.5 w-3.5" />
+                    Wave {idx + 1}
+                  </div>
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {wave.map((pid) => {
+                      const member = topology.members.find((m) => m.projectId === pid);
+                      const proj = projectMap.get(pid);
+                      return (
+                        <div key={pid} className="flex items-center justify-between py-2.5">
+                          <span className="truncate font-mono-tabular text-[12.5px] text-[var(--text-primary)]">
+                            {proj?.forgeRepoId ?? pid.slice(0, 8)}
+                          </span>
+                          <span className="rounded-[var(--radius-xs)] bg-[var(--surface-recessed)] px-1.5 py-0.5 font-mono-tabular text-[10.5px] text-[var(--text-secondary)]">
+                            {member?.repoRole ?? 'repo'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       ) : (
-        /* Flat Carbon Master-Detail Split: 260px Left Rail + 78%+ Right Canvas */
-        <div className="flex flex-col overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] lg:min-h-[680px] lg:flex-row">
-          {/* Left Rail: Flat Master List */}
-          <aside className="flex w-full shrink-0 flex-col border-b border-[var(--border-subtle)] bg-[var(--surface-canvas)]/40 lg:w-[260px] lg:border-b-0 lg:border-r">
-            <div className="space-y-2 border-b border-[var(--border-subtle)] p-3">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--text-muted)]" />
-                <input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索需求..."
-                  className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] py-1.5 pl-8 pr-2.5 text-[12px] outline-none focus:border-[var(--border-strong)]"
-                />
-              </div>
-              <div className="flex items-center justify-between gap-1 text-[11px]">
-                <div className="inline-flex rounded bg-[var(--surface-card)] p-0.5 ring-1 ring-[var(--border-subtle)]">
-                  {(
-                    [
-                      ['all', '全部'],
-                      ['pending', '待确认'],
-                      ['confirmed', '已确认'],
-                    ] as const
-                  ).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setConfirmFilter(val)}
-                      className={`rounded px-1.5 py-0.5 transition ${
-                        confirmFilter === val
-                          ? 'bg-[var(--surface-hover)] font-medium text-[var(--text-primary)]'
-                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+        /* Edge-to-Edge Master-Detail Split: Zero outer cards, hairline dividers, independent scrolling */
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {/* L1 Left Rail (260px) */}
+          <aside className="flex w-[260px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-sidebar)]">
+            <div className="relative space-y-2 border-b border-[var(--border-subtle)] p-2.5">
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="搜索需求..."
+                    className="h-7 w-full rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] pl-7 pr-2 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-focus)]"
+                  />
                 </div>
-                <div className="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowArchived((v) => !v)}
-                    title="显示已归档需求"
-                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition ${
-                      showArchived
-                        ? 'bg-[var(--surface-hover)] font-medium text-[var(--text-primary)]'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Archive className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCompactList((v) => !v)}
-                    title={compactList ? '切换为标准密度' : '切换为紧凑列表'}
-                    className={`inline-flex items-center rounded px-1.5 py-0.5 transition ${
-                      compactList
-                        ? 'bg-[var(--surface-hover)] font-medium text-[var(--text-primary)]'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Rows3 className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSavingView((v) => !v)}
-                    title="保存当前筛选为自定义视图"
-                    className={`inline-flex items-center rounded px-1.5 py-0.5 transition ${
-                      savingView
-                        ? 'bg-[var(--surface-hover)] font-medium text-[var(--text-primary)]'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Bookmark className="h-3 w-3" />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setFilterPopoverOpen((v) => !v)}
+                  title="筛选、视图与密度"
+                  className={`relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border transition cursor-pointer ${
+                    filterPopoverOpen || activeFilterCount > 0
+                      ? 'border-[var(--border-strong)] bg-[var(--surface-elevated)] text-[var(--text-primary)]'
+                      : 'border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  {activeFilterCount > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--action-primary-bg)] font-mono-tabular text-[9px] text-[var(--action-primary-fg)]">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </button>
               </div>
 
-              {savingView && (
-                <form onSubmit={handleSaveCurrentView} className="flex items-center gap-1 pt-0.5">
-                  <input
-                    autoFocus
-                    value={newViewName}
-                    onChange={(e) => setNewViewName(e.target.value)}
-                    placeholder="视图名称（如：待签字）"
-                    className="min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[11.5px] outline-none focus:border-[var(--border-strong)]"
-                  />
-                  <button
-                    type="submit"
-                    className="rounded bg-zinc-900 px-2 py-1 text-[11px] font-medium text-white dark:bg-zinc-100 dark:text-zinc-950"
-                  >
-                    保存
-                  </button>
-                </form>
+              {/* Filter & Saved Views Popover */}
+              {filterPopoverOpen && (
+                <div className="absolute left-2.5 right-2.5 top-11 z-30 space-y-3 rounded-[var(--radius-md)] border border-[var(--border-default)] bg-[var(--surface-popover)] p-3 shadow-[var(--shadow-popover)]">
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-[var(--text-muted)]">签字状态</div>
+                    <div className="grid grid-cols-3 gap-1 rounded-[var(--radius-sm)] bg-[var(--surface-recessed)] p-0.5 text-[11.5px]">
+                      {(
+                        [
+                          ['all', '全部'],
+                          ['pending', '待确认'],
+                          ['confirmed', '已确认'],
+                        ] as const
+                      ).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setConfirmFilter(val)}
+                          className={`rounded-[var(--radius-xs)] py-1 transition cursor-pointer ${
+                            confirmFilter === val
+                              ? 'bg-[var(--surface-elevated)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)]'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[12px]">
+                    <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showArchived}
+                        onChange={(e) => setShowArchived(e.target.checked)}
+                      />
+                      <Archive className="h-3 w-3" /> 显示已归档
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={compactList}
+                        onChange={(e) => setCompactList(e.target.checked)}
+                      />
+                      <Rows3 className="h-3 w-3" /> 紧凑行
+                    </label>
+                  </div>
+
+                  <div className="border-t border-[var(--border-subtle)] pt-2">
+                    {savingView ? (
+                      <form onSubmit={handleSaveCurrentView} className="flex items-center gap-1.5">
+                        <input
+                          autoFocus
+                          value={newViewName}
+                          onChange={(e) => setNewViewName(e.target.value)}
+                          placeholder="视图名称..."
+                          className="h-7 min-w-0 flex-1 rounded-[var(--radius-xs)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-2 text-[11.5px] outline-none"
+                        />
+                        <Button type="submit" variant="primary" size="xs">
+                          保存
+                        </Button>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setSavingView(true)}
+                        className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <Bookmark className="h-3 w-3" /> 保存当前筛选为视图
+                      </button>
+                    )}
+                  </div>
+                </div>
               )}
 
               {savedViews.length > 0 && (
-                <div className="flex flex-wrap gap-1 pt-0.5">
+                <div className="flex flex-wrap gap-1">
                   {savedViews.map((view) => (
                     <span
                       key={view.id}
-                      className="group inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]"
                     >
                       <button
                         type="button"
                         onClick={() => applySavedView(view)}
-                        className="hover:text-[var(--text-primary)]"
+                        className="hover:text-[var(--text-primary)] cursor-pointer"
                       >
                         {view.name}
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDeleteSavedView(view.id)}
-                        title="删除视图"
-                        className="text-[var(--text-muted)] opacity-60 hover:text-rose-500 hover:opacity-100"
+                        className="text-[var(--text-muted)] hover:text-[var(--status-danger-fg)] cursor-pointer"
                       >
                         <X className="h-2.5 w-2.5" />
                       </button>
@@ -1472,16 +1313,22 @@ export function ProductsPage(): React.ReactElement {
               )}
             </div>
 
-            <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-auto">
+            <div className="flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto">
               {filteredRequirements.length === 0 ? (
                 <div className="px-4 py-10 text-center text-[12px] text-[var(--text-muted)]">
-                  当前筛选下暂无需求包。
+                  当前筛选下暂无需求包
                 </div>
               ) : (
                 filteredRequirements.map((r) => {
                   const confirmed =
                     r.confirmedSnapshotId !== null && r.confirmedSnapshotId === r.latestSnapshotId;
                   const active = selectedSlug === r.slug;
+                  const dotColor =
+                    r.status === 'archived'
+                      ? 'var(--text-muted)'
+                      : confirmed
+                        ? 'var(--status-success-fg)'
+                        : 'var(--status-warning-fg)';
                   return (
                     <button
                       key={r.id}
@@ -1490,49 +1337,39 @@ export function ProductsPage(): React.ReactElement {
                         setSelectedSlug(r.slug);
                         setSelectedSnapshotId(null);
                       }}
-                      className={`w-full text-left transition ${
+                      className={`w-full text-left transition cursor-pointer ${
                         compactList ? 'px-3 py-2' : 'px-3.5 py-3'
                       } ${
                         active
-                          ? 'bg-[var(--surface-card)] shadow-[inset_2px_0_0_0_var(--text-primary)]'
-                          : 'hover:bg-[var(--surface-hover)]/50'
+                          ? 'bg-[var(--surface-elevated)] shadow-[inset_2px_0_0_0_var(--text-primary)]'
+                          : 'hover:bg-[var(--surface-hover)]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex min-w-0 items-center gap-1.5">
                           {compactList && (
                             <span
-                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                r.status === 'archived'
-                                  ? 'bg-zinc-400'
-                                  : confirmed
-                                    ? 'bg-emerald-500'
-                                    : 'bg-amber-500'
-                              }`}
+                              className="h-1.5 w-1.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: dotColor }}
                             />
                           )}
                           <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
                             {r.notes || r.slug}
                           </span>
                         </span>
-                        <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
+                        <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--text-muted)]">
                           {r.latestVersionLabel ?? 'draft'}
                         </span>
                       </div>
                       {!compactList && (
-                        <div className="mt-1.5 flex items-center justify-between text-[11px]">
-                          <span className="truncate font-mono text-[var(--text-muted)]">
+                        <div className="mt-1 flex items-center justify-between text-[11px]">
+                          <span className="truncate font-mono-tabular text-[var(--text-muted)]">
                             {r.slug}
                           </span>
-                          <span className="inline-flex shrink-0 items-center gap-1 text-[var(--text-muted)]">
+                          <span className="inline-flex shrink-0 items-center gap-1 text-[var(--text-secondary)]">
                             <span
-                              className={`h-1.5 w-1.5 rounded-full ${
-                                r.status === 'archived'
-                                  ? 'bg-zinc-400'
-                                  : confirmed
-                                    ? 'bg-emerald-500'
-                                    : 'bg-amber-500'
-                              }`}
+                              className="h-1.5 w-1.5 rounded-full"
+                              style={{ backgroundColor: dotColor }}
                             />
                             {r.status === 'archived'
                               ? '已归档'
@@ -1549,850 +1386,1102 @@ export function ProductsPage(): React.ReactElement {
             </div>
           </aside>
 
-          {/* Right Main Workbench Canvas (78%+ width) */}
-          <section className="flex min-w-0 flex-1 flex-col">
+          {/* L2 Center Main Canvas + L3 Collapsible Right Inspector */}
+          <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
             {reqDetail ? (
               <>
-                {/* Flat Requirement Header */}
-                <div className="space-y-2.5 border-b border-[var(--border-subtle)] px-5 py-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="truncate text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">
-                          {reqDetail.requirement.notes || reqDetail.requirement.slug}
-                        </h2>
-                        <select
-                          value={activeSnap?.id ?? ''}
-                          onChange={(e) => setSelectedSnapshotId(e.target.value)}
-                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--text-primary)] outline-none"
+                {/* Layer 2: Compact Entity Sub-Header (Single-row, 1 Primary CTA!) */}
+                <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-5 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <h2 className="truncate text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+                        {reqDetail.requirement.notes || reqDetail.requirement.slug}
+                      </h2>
+                      <select
+                        value={activeSnap?.id ?? ''}
+                        onChange={(e) => setSelectedSnapshotId(e.target.value)}
+                        aria-label="选择快照版本"
+                        className="h-7 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-2 font-mono-tabular text-[11.5px] text-[var(--text-primary)] outline-none"
+                      >
+                        {reqDetail.snapshots.map((s, idx) => (
+                          <option key={s.id} value={s.id}>
+                            {s.versionLabel} ({s.id.slice(0, 6)}){idx === 0 ? ' · 最新' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={reqDetail.requirement.status}
+                        onChange={(e) =>
+                          void handleUpdateRequirementMeta({ status: e.target.value })
+                        }
+                        aria-label="更新需求状态"
+                        className="h-7 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-[11.5px] text-[var(--text-secondary)] outline-none"
+                      >
+                        {REQ_STATUS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      {activeSnap && activeSnap.warnings.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setWarningsOpen((v) => !v)}
+                          className="inline-flex h-6 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-2 text-[11px] font-medium text-[var(--status-warning-fg)] cursor-pointer"
                         >
-                          {reqDetail.snapshots.map((s, idx) => (
-                            <option key={s.id} value={s.id}>
-                              {s.versionLabel} ({s.id.slice(0, 6)})
-                              {idx === 0 ? ' · 最新' : ''}
-                            </option>
-                          ))}
-                        </select>
-                        <select
-                          value={reqDetail.requirement.status}
-                          onChange={(e) =>
-                            void handleUpdateRequirementMeta({ status: e.target.value })
-                          }
-                          title="更新需求状态"
-                          className="rounded-md border border-[var(--border-subtle)] bg-transparent px-2 py-0.5 text-[11.5px] text-[var(--text-secondary)] outline-none hover:border-[var(--border-default)]"
-                        >
-                          {REQ_STATUS_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                        {activeSnap && activeSnap.warnings.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setWarningsOpen((v) => !v)}
-                            className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
-                          >
-                            <AlertTriangle className="h-3 w-3" />
-                            待规范 ({activeSnap.warnings.length})
-                          </button>
-                        )}
-                      </div>
-                      {activeSnap && (
-                        <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-[11px] text-[var(--text-muted)]">
-                          <span>SHA {activeSnap.snapshotSha.slice(0, 12)}</span>
-                          <span className="font-sans">{activeSnap.changeSummary}</span>
-                        </div>
+                          <AlertTriangle className="h-3 w-3" />
+                          待规范 ({activeSnap.warnings.length})
+                        </button>
                       )}
                     </div>
 
-                    {/* Action Bar: 1 Carbon Primary CTA + Calm Ghost Secondary Actions */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setNotesOpen((v) => !v)}
-                        title="编辑需求备注"
-                        className={CARBON_BTN_GHOST}
+                    {/* Action Bar: Ghost secondary + 1 Primary CTA + Inspector Toggle */}
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        title="备注与归档"
+                        onClick={() => setNotesOpen(true)}
                       >
                         <StickyNote className="h-3.5 w-3.5" />
-                        备注
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleCopyForAgent}
-                        className={CARBON_BTN_GHOST}
-                      >
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={handleCopyForAgent}>
                         {copiedAgent ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                          <Check className="h-3.5 w-3.5 text-[var(--status-success-fg)]" />
                         ) : (
                           <Bot className="h-3.5 w-3.5" />
                         )}
                         复制给 Agent
-                      </button>
-                      <button
-                        type="button"
-                        onClick={startOnlineEdit}
-                        className={CARBON_BTN_GHOST}
-                      >
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={startOnlineEdit}>
                         <Pencil className="h-3.5 w-3.5" />
-                        在线编辑
-                      </button>
+                        编辑
+                      </Button>
+
+                      {/* Dynamic 1-Primary-CTA Rule */}
                       {!isConfirmed ? (
-                        <button
-                          type="button"
-                          onClick={handleConfirmLatest}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/8 px-2.5 py-1.5 text-[12px] font-medium text-emerald-700 transition hover:bg-emerald-500/15 dark:text-emerald-300"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          签字确认
-                        </button>
+                        <>
+                          <Button variant="primary" size="sm" onClick={handleConfirmLatest}>
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            签字确认
+                          </Button>
+                          <Button variant="secondary" size="sm" onClick={handleCreateDeliveryPlan}>
+                            <Rocket className="h-3.5 w-3.5" />
+                            派发计划
+                          </Button>
+                        </>
                       ) : (
-                        <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/25 bg-emerald-500/5 px-2.5 py-1.5 text-[12px] font-medium text-emerald-700 dark:text-emerald-300">
-                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                          已确认 ({reqDetail.confirmations.length})
-                        </span>
+                        <>
+                          <span className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--status-success-border)] bg-[var(--status-success-bg)] px-2.5 text-[12px] font-medium text-[var(--status-success-fg)]">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-success-fg)]" />
+                            已确认 ({reqDetail.confirmations.length})
+                          </span>
+                          <Button variant="primary" size="sm" onClick={handleCreateDeliveryPlan}>
+                            <Rocket className="h-3.5 w-3.5" />
+                            派发跨仓计划
+                          </Button>
+                        </>
                       )}
-                      <button
-                        type="button"
-                        onClick={handleCreateDeliveryPlan}
-                        className={CARBON_BTN_PRIMARY}
+
+                      <span className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
+                      <Button
+                        variant={inspectorOpen ? 'secondary' : 'ghost'}
+                        size="sm"
+                        title="展开/收起评审与目录抽屉 (])"
+                        onClick={() => setInspectorOpen((v) => !v)}
                       >
-                        <Rocket className="h-3.5 w-3.5" />
-                        派发跨仓计划
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Expandable Warnings Drawer (Gap #6) */}
-                  {warningsOpen && activeSnap && activeSnap.warnings.length > 0 && (
-                    <div className="rounded-md border border-amber-500/25 bg-amber-500/5 px-3.5 py-2.5 text-[12px]">
-                      <div className="mb-1 flex items-center justify-between font-medium text-amber-700 dark:text-amber-300">
-                        <span>快照规范化提示（不阻断发布，建议后续补齐）</span>
-                        <button type="button" onClick={() => setWarningsOpen(false)}>
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                      <ul className="space-y-0.5 text-[var(--text-secondary)]">
-                        {activeSnap.warnings.map((w, idx) => (
-                          <li key={idx}>
-                            • {String(w.message ?? w.code ?? JSON.stringify(w))}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {/* Inline Notes / Archive Editor (Gap #2) */}
-                  {notesOpen && (
-                    <div className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2.5">
-                      <input
-                        value={notesDraft}
-                        onChange={(e) => setNotesDraft(e.target.value)}
-                        placeholder="输入需求标题或交付备注..."
-                        className="min-w-[240px] flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2.5 py-1 text-[12.5px] outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void handleUpdateRequirementMeta({ notes: notesDraft })}
-                        className={CARBON_BTN_PRIMARY}
-                      >
-                        保存备注
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleUpdateRequirementMeta({
-                            status:
-                              reqDetail.requirement.status === 'archived' ? 'in_review' : 'archived',
-                          })
-                        }
-                        className={CARBON_BTN_GHOST}
-                      >
-                        <Archive className="h-3.5 w-3.5" />
-                        {reqDetail.requirement.status === 'archived' ? '取消归档' : '归档需求'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Underline Detail Tab Bar */}
-                <div className="flex items-center gap-5 border-b border-[var(--border-subtle)] px-5 text-[12.5px]">
-                  {(
-                    [
-                      ['docs', FileText, '文档与评审'],
-                      ['demo', Eye, `原型预览 (${reqDetail.demos.length})`],
-                      ['defects', Bug, `缺陷清单 (${activeDefectCount}/${reqDetail.defects.length})`],
-                      ['history', History, `版本历史与对比 (${reqDetail.snapshots.length})`],
-                    ] as const
-                  ).map(([key, Icon, label]) => {
-                    const active = detailTab === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setDetailTab(key)}
-                        className={`inline-flex items-center gap-1.5 border-b-2 py-2.5 transition ${
-                          active
-                            ? 'border-[var(--text-primary)] font-medium text-[var(--text-primary)]'
-                            : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <Icon className="h-3.5 w-3.5" />
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Online Editor Panel */}
-                {editing && (
-                  <form
-                    onSubmit={handleSaveOnlineEdit}
-                    className="space-y-3 border-b border-[var(--border-subtle)] bg-[var(--surface-canvas)]/70 px-5 py-4"
-                  >
-                    <div className="flex items-center justify-between text-[13px] font-semibold text-[var(--text-primary)]">
-                      <span>
-                        在线修订（
-                        {editDocKey === 'prd'
-                          ? 'PRD'
-                          : editDocKey === 'solution'
-                            ? '方案'
-                            : 'AI 上下文'}
-                        ）— 提交后生成新不可变快照
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setEditing(false)}
-                        className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-                      <input
-                        value={editVersion}
-                        onChange={(e) => setEditVersion(e.target.value)}
-                        placeholder="版本号（默认保留）"
-                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-1.5 text-[12.5px] outline-none"
-                      />
-                      <input
-                        required
-                        value={editSummary}
-                        onChange={(e) => setEditSummary(e.target.value)}
-                        placeholder="变更摘要（必填）"
-                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-1.5 text-[12.5px] outline-none"
-                      />
-                      <input
-                        required
-                        value={editReason}
-                        onChange={(e) => setEditReason(e.target.value)}
-                        placeholder="变更原因（必填）"
-                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-1.5 text-[12.5px] outline-none"
-                      />
-                    </div>
-                    <textarea
-                      rows={10}
-                      value={editDraft}
-                      onChange={(e) => setEditDraft(e.target.value)}
-                      className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3 font-mono text-[12px] outline-none"
-                    />
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEditing(false)}
-                        className={CARBON_BTN_GHOST}
-                      >
-                        取消
-                      </button>
-                      <button type="submit" className={CARBON_BTN_PRIMARY}>
-                        提交生成新快照
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {/* TAB 1: Docs + AI Context Board + Outline + Section Reviews */}
-                {detailTab === 'docs' && (
-                  <div className="flex flex-1 flex-col xl:flex-row">
-                    {/* Document Reading Canvas */}
-                    <div className="flex min-w-0 flex-1 flex-col p-5">
-                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                        <div className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-0.5 text-[12px]">
-                          {(['prd', 'solution', 'aiContext'] as DocKey[]).map((k) => (
-                            <button
-                              key={k}
-                              type="button"
-                              onClick={() => setDocKey(k)}
-                              className={`rounded px-2.5 py-1 font-medium transition ${
-                                docKey === k
-                                  ? 'bg-[var(--surface-card)] text-[var(--text-primary)] shadow-xs'
-                                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                              }`}
-                            >
-                              {k === 'prd' ? 'PRD' : k === 'solution' ? '方案' : 'AI 上下文'}
-                            </button>
-                          ))}
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          {docKey === 'aiContext' && (
-                            <button
-                              type="button"
-                              disabled={generatingAi}
-                              onClick={handleGenerateAiContext}
-                              className={CARBON_BTN_GHOST}
-                            >
-                              <Sparkles className="h-3.5 w-3.5" />
-                              {generatingAi ? '生成中…' : 'AI 生成草稿'}
-                            </button>
-                          )}
-                          {docKey === 'aiContext' && parsedAiBoard && (
-                            <div className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-0.5 text-[11.5px]">
-                              <button
-                                type="button"
-                                onClick={() => setAiView('board')}
-                                className={`rounded px-2 py-0.5 ${
-                                  aiView === 'board'
-                                    ? 'bg-[var(--surface-card)] font-medium text-[var(--text-primary)]'
-                                    : 'text-[var(--text-muted)]'
-                                }`}
-                              >
-                                结构化看板
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setAiView('source')}
-                                className={`rounded px-2 py-0.5 ${
-                                  aiView === 'source'
-                                    ? 'bg-[var(--surface-card)] font-medium text-[var(--text-primary)]'
-                                    : 'text-[var(--text-muted)]'
-                                }`}
-                              >
-                                Markdown 原文
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {docKey === 'aiContext' && aiView === 'board' && parsedAiBoard ? (
-                        <AiContextBoardView
-                          board={parsedAiBoard}
-                          onOpenDemo={(demoPath) => {
-                            setSelectedDemoPath(demoPath);
-                            setDetailTab('demo');
-                          }}
-                        />
-                      ) : (
-                        <div
-                          ref={docContainerRef}
-                          onMouseUp={handleTextSelection}
-                          className="prose prose-sm max-h-[580px] max-w-none flex-1 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)]/40 px-6 py-5 text-[13.5px] leading-relaxed text-[var(--text-primary)] dark:prose-invert"
-                        >
-                          {activeDocText ? (
-                            <ReactMarkdown
-                              remarkPlugins={[remarkGfm]}
-                              components={markdownHeadingComponents}
-                            >
-                              {activeDocText}
-                            </ReactMarkdown>
-                          ) : (
-                            <p className="text-[var(--text-muted)]">
-                              当前快照未包含该文档，可点击右上角「在线编辑」或「AI 生成草稿」补充。
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Right Rail: Section Reviews & Document Outline */}
-                    <aside className="flex w-full shrink-0 flex-col border-t border-[var(--border-subtle)] bg-[var(--surface-canvas)]/30 p-4 xl:w-[320px] xl:border-l xl:border-t-0">
-                      <div className="mb-3 inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] p-0.5 text-[12px]">
-                        <button
-                          type="button"
-                          onClick={() => setRightRail('reviews')}
-                          className={`flex-1 inline-flex items-center justify-center gap-1 rounded py-1 font-medium ${
-                            rightRail === 'reviews'
-                              ? 'bg-[var(--surface-hover)] text-[var(--text-primary)]'
-                              : 'text-[var(--text-muted)]'
-                          }`}
-                        >
-                          <MessageSquare className="h-3.5 w-3.5" /> 评审 ({topComments.length})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setRightRail('outline')}
-                          className={`flex-1 inline-flex items-center justify-center gap-1 rounded py-1 font-medium ${
-                            rightRail === 'outline'
-                              ? 'bg-[var(--surface-hover)] text-[var(--text-primary)]'
-                              : 'text-[var(--text-muted)]'
-                          }`}
-                        >
-                          <List className="h-3.5 w-3.5" /> 目录 ({reqDetail.latestSections.length})
-                        </button>
-                      </div>
-
-                      {rightRail === 'outline' ? (
-                        <div className="space-y-0.5 overflow-auto">
-                          {reqDetail.latestSections.map((sec) => (
-                            <button
-                              key={sec.anchor}
-                              type="button"
-                              onClick={() => {
-                                setCommentSection(sec.title);
-                                scrollToSection(sec.title);
-                              }}
-                              className="block w-full truncate rounded px-2.5 py-1.5 text-left text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
-                              style={{ paddingLeft: `${(sec.level - 1) * 12 + 10}px` }}
-                            >
-                              {sec.title}
-                            </button>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="flex flex-1 flex-col space-y-3">
-                          <div className="flex items-center justify-between text-[11.5px]">
-                            <div className="flex gap-1">
-                              {(['open', 'resolved', 'all'] as const).map((f) => (
-                                <button
-                                  key={f}
-                                  type="button"
-                                  onClick={() => setCommentFilter(f)}
-                                  className={`rounded px-2 py-0.5 ${
-                                    commentFilter === f
-                                      ? 'bg-[var(--surface-card)] font-medium text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)]'
-                                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                                  }`}
-                                >
-                                  {f === 'open' ? '待处理' : f === 'resolved' ? '已解决' : '全部'}
-                                </button>
-                              ))}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCommentBody((b) => (b.startsWith('【采纳】') ? b : `【采纳】${b}`))
-                              }
-                              className="text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
-                            >
-                              + 【采纳】
-                            </button>
-                          </div>
-
-                          <form onSubmit={handleAddComment} className="space-y-2">
-                            {selectedQuote && (
-                              <div className="flex items-start justify-between gap-2 rounded border-l-2 border-[var(--text-primary)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]">
-                                <span className="line-clamp-2">“{selectedQuote}”</span>
-                                <button type="button" onClick={() => setSelectedQuote('')}>
-                                  <X className="h-3 w-3" />
-                                </button>
-                              </div>
-                            )}
-                            <select
-                              value={commentSection}
-                              onChange={(e) => setCommentSection(e.target.value)}
-                              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-[12px] outline-none"
-                            >
-                              <option value="">关联章节（划词自动引用）</option>
-                              {reqDetail.latestSections.map((s) => (
-                                <option key={s.anchor} value={s.title}>
-                                  § {s.title}
-                                </option>
-                              ))}
-                            </select>
-                            <textarea
-                              rows={2}
-                              value={commentBody}
-                              onChange={(e) => setCommentBody(e.target.value)}
-                              placeholder="填写评审意见（划选正文可自动引用）..."
-                              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] p-2 text-[12px] outline-none focus:border-[var(--border-strong)]"
-                            />
-                            <button
-                              type="submit"
-                              className={`${CARBON_BTN_PRIMARY} w-full justify-center`}
-                            >
-                              发表章节评审
-                            </button>
-                          </form>
-
-                          <div className="max-h-[360px] space-y-2 overflow-auto">
-                            {visibleComments.map((c) => {
-                              const replies = repliesByParent.get(c.id) ?? [];
-                              const isEditing = editingCommentId === c.id;
-                              return (
-                                <div
-                                  key={c.id}
-                                  className="space-y-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] p-2.5 text-[12px]"
-                                >
-                                  <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
-                                    <button
-                                      type="button"
-                                      onClick={() => scrollToSection(c.sectionTitle)}
-                                      title="点击定位到对应章节"
-                                      className="truncate text-left font-medium hover:text-[var(--text-primary)] hover:underline"
-                                    >
-                                      § {c.sectionTitle ?? 'General'}
-                                    </button>
-                                    <div className="flex shrink-0 items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleToggleResolve(c)}
-                                        className="hover:text-[var(--text-primary)] hover:underline"
-                                      >
-                                        {c.resolved ? '重开' : '解决'}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        title="编辑"
-                                        onClick={() => {
-                                          setEditingCommentId(c.id);
-                                          setEditingCommentBody(c.body);
-                                        }}
-                                        className="hover:text-[var(--text-primary)]"
-                                      >
-                                        <Pencil className="h-3 w-3" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        title="删除"
-                                        onClick={() => handleDeleteComment(c.id)}
-                                        className="hover:text-rose-500"
-                                      >
-                                        <Trash2 className="h-3 w-3" />
-                                      </button>
-                                    </div>
-                                  </div>
-                                  {c.quote && (
-                                    <button
-                                      type="button"
-                                      onClick={() => scrollToSection(c.sectionTitle)}
-                                      className="block w-full border-l-2 border-[var(--border-default)] pl-2 text-left text-[11.5px] italic text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                    >
-                                      {c.quote}
-                                    </button>
-                                  )}
-                                  {isEditing ? (
-                                    <div className="space-y-1.5">
-                                      <textarea
-                                        rows={2}
-                                        value={editingCommentBody}
-                                        onChange={(e) => setEditingCommentBody(e.target.value)}
-                                        className="w-full rounded border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-1.5 text-[12px] outline-none"
-                                      />
-                                      <div className="flex justify-end gap-1.5">
-                                        <button
-                                          type="button"
-                                          onClick={() => setEditingCommentId(null)}
-                                          className="text-[11px] text-[var(--text-muted)]"
-                                        >
-                                          取消
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleSaveCommentEdit(c.id)}
-                                          className="rounded bg-zinc-900 px-2 py-0.5 text-[11px] text-white dark:bg-zinc-100 dark:text-zinc-950"
-                                        >
-                                          保存
-                                        </button>
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <div className="whitespace-pre-wrap leading-relaxed text-[var(--text-primary)]">
-                                      {c.body}
-                                    </div>
-                                  )}
-
-                                  {replies.length > 0 && (
-                                    <div className="space-y-1 border-t border-[var(--border-subtle)] pt-2">
-                                      {replies.map((r) => (
-                                        <div
-                                          key={r.id}
-                                          className="flex items-start justify-between gap-2 rounded bg-[var(--surface-canvas)] px-2 py-1.5 text-[11.5px] text-[var(--text-primary)]"
-                                        >
-                                          <span>↳ {r.body}</span>
-                                          <button
-                                            type="button"
-                                            title="删除回复"
-                                            onClick={() => handleDeleteComment(r.id)}
-                                            className="shrink-0 text-[var(--text-muted)] hover:text-rose-500"
-                                          >
-                                            <Trash2 className="h-3 w-3" />
-                                          </button>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
-
-                                  {replyTargetId === c.id ? (
-                                    <div className="flex gap-1.5 pt-1">
-                                      <input
-                                        value={replyBody}
-                                        onChange={(e) => setReplyBody(e.target.value)}
-                                        placeholder="回复..."
-                                        className="flex-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-2 py-1 text-[11.5px] outline-none"
-                                      />
-                                      <button
-                                        type="button"
-                                        onClick={() => handleReplyComment(c.id)}
-                                        className="rounded bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white dark:bg-zinc-100 dark:text-zinc-950"
-                                      >
-                                        发送
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => setReplyTargetId(c.id)}
-                                      className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                    >
-                                      回复
-                                    </button>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-                    </aside>
-                  </div>
-                )}
-
-                {/* TAB 2: Multi-Demo Prototype Viewer */}
-                {detailTab === 'demo' && (
-                  <div className="space-y-3 p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {reqDetail.demos.map((demo) => (
-                          <button
-                            key={demo.path}
-                            type="button"
-                            onClick={() => setSelectedDemoPath(demo.path)}
-                            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] transition ${
-                              activeDemo?.path === demo.path
-                                ? 'bg-[var(--surface-hover)] font-medium text-[var(--text-primary)]'
-                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            <span className="rounded bg-[var(--surface-canvas)] px-1 font-mono text-[10px] uppercase text-[var(--text-muted)]">
-                              {demo.kind === 'b_end' ? 'B端' : demo.kind === 'c_end' ? 'C端' : 'HTML'}
-                            </span>
-                            {demo.name}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-0.5">
-                          {(
-                            [
-                              ['desktop', Monitor, '桌面 100%'],
-                              ['tablet', Tablet, '平板 1024px'],
-                              ['mobile', Smartphone, '手机 390px'],
-                            ] as const
-                          ).map(([vp, Icon, title]) => (
-                            <button
-                              key={vp}
-                              type="button"
-                              onClick={() => setDemoViewport(vp)}
-                              className={`rounded p-1.5 ${
-                                demoViewport === vp
-                                  ? 'bg-[var(--surface-card)] text-[var(--text-primary)] shadow-xs'
-                                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                              }`}
-                              title={title}
-                            >
-                              <Icon className="h-3.5 w-3.5" />
-                            </button>
-                          ))}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setDemoReloadKey((k) => k + 1)}
-                          className={CARBON_BTN_GHOST}
-                          title="刷新原型"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                        </button>
-                        {prototypeFullScreenUrl && (
-                          <a
-                            href={prototypeFullScreenUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className={CARBON_BTN_GHOST}
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" /> 新窗口全屏
-                          </a>
+                        {inspectorOpen ? (
+                          <PanelRightClose className="h-3.5 w-3.5" />
+                        ) : (
+                          <PanelRightOpen className="h-3.5 w-3.5" />
                         )}
-                      </div>
+                        评审 ({topComments.length})
+                      </Button>
                     </div>
-
-                    {activeDemo?.previewUrl ? (
-                      <div className="flex justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-3">
-                        <iframe
-                          key={`${activeDemo.previewUrl}-${demoReloadKey}`}
-                          ref={iframeRef}
-                          title={`Isolated Demo ${activeDemo.name}`}
-                          sandbox="allow-scripts allow-forms"
-                          referrerPolicy="no-referrer"
-                          src={activeDemo.previewUrl}
-                          style={{
-                            width:
-                              demoViewport === 'mobile'
-                                ? '390px'
-                                : demoViewport === 'tablet'
-                                  ? '1024px'
-                                  : '100%',
-                          }}
-                          className="h-[560px] rounded-md border border-[var(--border-subtle)] bg-white shadow-xs transition-all"
-                        />
-                      </div>
-                    ) : (
-                      <p className="py-12 text-center text-[13px] text-[var(--text-muted)]">
-                        当前快照未包含 HTML 原型，或 OIDC 模式下尚未配置独立 PREVIEW_ORIGIN。
-                      </p>
-                    )}
                   </div>
-                )}
 
-                {/* TAB 3: Full Bug / Defect Checklist */}
-                {detailTab === 'defects' && (
-                  <div className="p-5">
-                    <DefectsWorkbench
-                      slug={reqDetail.requirement.slug}
-                      defects={reqDetail.defects}
-                      onChanged={() =>
-                        refreshRequirementDetail(reqDetail.requirement.slug, selectedSnapshotId)
-                      }
-                    />
-                  </div>
-                )}
-
-                {/* TAB 4: Version History & Snapshot Diff */}
-                {detailTab === 'history' && (
-                  <div className="space-y-5 p-5">
-                    <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)]">
-                      {reqDetail.snapshots.map((snap, idx) => (
-                        <div
-                          key={snap.id}
-                          className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[12.5px]"
+                  {/* Unified Underline Tab Row (Docs + Delivery merged into 1 crisp row!) */}
+                  <div className="mt-2 -mb-2.5 flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-4 text-[12.5px]">
+                      {(
+                        [
+                          ['prd', FileText, 'PRD'],
+                          ['solution', BookOpen, '方案'],
+                          ['aiContext', Sparkles, 'AI 上下文'],
+                        ] as const
+                      ).map(([key, Icon, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setSurfaceTab(key)}
+                          className={`inline-flex items-center gap-1.5 border-b-2 pb-2 pt-1 transition cursor-pointer ${
+                            surfaceTab === key
+                              ? 'border-[var(--text-primary)] font-medium text-[var(--text-primary)]'
+                              : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
                         >
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono font-semibold text-[var(--text-primary)]">
-                                {snap.versionLabel}
-                              </span>
-                              <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                {snap.snapshotSha.slice(0, 12)}
-                              </span>
-                              {idx === 0 && (
-                                <span className="rounded bg-[var(--surface-canvas)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
-                                  最新
-                                </span>
-                              )}
-                              {reqDetail.requirement.confirmedSnapshotId === snap.id && (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                                  已确认
-                                </span>
-                              )}
-                              {snap.warnings.length > 0 && (
-                                <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10.5px] text-amber-600 dark:text-amber-400">
-                                  待规范 ({snap.warnings.length})
-                                </span>
-                              )}
-                            </div>
-                            <div className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                              {snap.changeSummary} · 原因：{snap.changeReason}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedSnapshotId(snap.id);
-                              setDetailTab('docs');
-                            }}
-                            className={CARBON_BTN_GHOST}
-                          >
-                            查看快照
-                          </button>
-                        </div>
+                          <Icon className="h-3.5 w-3.5" />
+                          {label}
+                        </button>
+                      ))}
+
+                      <span className="mb-1 h-3.5 w-px bg-[var(--border-default)]" />
+
+                      {(
+                        [
+                          ['demo', Eye, `原型 (${reqDetail.demos.length})`],
+                          ['defects', Bug, `缺陷 (${activeDefectCount}/${reqDetail.defects.length})`],
+                          ['history', History, `版本 (${reqDetail.snapshots.length})`],
+                        ] as const
+                      ).map(([key, Icon, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setSurfaceTab(key)}
+                          className={`inline-flex items-center gap-1.5 border-b-2 pb-2 pt-1 transition cursor-pointer ${
+                            surfaceTab === key
+                              ? 'border-[var(--text-primary)] font-medium text-[var(--text-primary)]'
+                              : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5" />
+                          {label}
+                        </button>
                       ))}
                     </div>
 
-                    {reqDetail.snapshots.length >= 2 && (
-                      <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-                            <span className="font-medium text-[var(--text-primary)]">版本对比</span>
-                            <select
-                              value={compareFromId}
-                              onChange={(e) => setCompareFromId(e.target.value)}
-                              className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-2 py-1 font-mono text-[11.5px] outline-none"
+                    {activeSnap && (
+                      <div className="hidden items-center gap-2 pb-1.5 font-mono-tabular text-[11px] text-[var(--text-muted)] xl:flex">
+                        <span>SHA {activeSnap.snapshotSha.slice(0, 10)}</span>
+                        <span>·</span>
+                        <span className="max-w-[260px] truncate font-sans">
+                          {activeSnap.changeSummary}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Expandable Warnings Banner (only when user clicks Warnings pill) */}
+                {warningsOpen && activeSnap && activeSnap.warnings.length > 0 && (
+                  <div className="shrink-0 border-b border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-5 py-2.5 text-[12px]">
+                    <div className="mb-1 flex items-center justify-between font-medium text-[var(--status-warning-fg)]">
+                      <span>快照规范化提示（不阻断发布，建议后续补齐）</span>
+                      <button type="button" onClick={() => setWarningsOpen(false)} className="cursor-pointer">
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <ul className="space-y-0.5 text-[var(--text-secondary)]">
+                      {activeSnap.warnings.map((w, idx) => (
+                        <li key={idx}>• {String(w.message ?? w.code ?? JSON.stringify(w))}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Body: Center Reading/Work Canvas + Collapsible Right Inspector */}
+                <div className="flex min-h-0 flex-1 overflow-hidden">
+                  {/* Center Canvas (Single independent scrollbar!) */}
+                  <div className="flex-1 overflow-y-auto px-6 py-6 lg:px-10">
+                    {/* DOC TABS: PRD / Solution / AI Context */}
+                    {(surfaceTab === 'prd' || surfaceTab === 'solution' || surfaceTab === 'aiContext') && (
+                      <div className="mx-auto max-w-[780px] space-y-4">
+                        {surfaceTab === 'aiContext' && (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              loading={generatingAi}
+                              onClick={handleGenerateAiContext}
                             >
-                              {reqDetail.snapshots.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {s.versionLabel} ({s.id.slice(0, 6)})
-                                </option>
-                              ))}
-                            </select>
-                            <span className="text-[var(--text-muted)]">→</span>
-                            <select
-                              value={compareToId}
-                              onChange={(e) => setCompareToId(e.target.value)}
-                              className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-2 py-1 font-mono text-[11.5px] outline-none"
-                            >
-                              {reqDetail.snapshots.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {s.versionLabel} ({s.id.slice(0, 6)})
-                                </option>
-                              ))}
-                            </select>
+                              <Sparkles className="h-3.5 w-3.5 text-[var(--accent-primary-text)]" />
+                              AI 生成结构化草稿
+                            </Button>
+                            {parsedAiBoard && (
+                              <div className="inline-flex rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] p-0.5 text-[11.5px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setAiView('board')}
+                                  className={`rounded-[var(--radius-xs)] px-2.5 py-1 transition cursor-pointer ${
+                                    aiView === 'board'
+                                      ? 'bg-[var(--surface-elevated)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)]'
+                                      : 'text-[var(--text-secondary)]'
+                                  }`}
+                                >
+                                  结构化看板
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setAiView('source')}
+                                  className={`rounded-[var(--radius-xs)] px-2.5 py-1 transition cursor-pointer ${
+                                    aiView === 'source'
+                                      ? 'bg-[var(--surface-elevated)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)]'
+                                      : 'text-[var(--text-secondary)]'
+                                  }`}
+                                >
+                                  Markdown 原文
+                                </button>
+                              </div>
+                            )}
                           </div>
-                          <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-0.5 text-[11.5px]">
-                            {(['prd', 'solution', 'aiContext'] as DocKey[]).map((k) => (
+                        )}
+
+                        {surfaceTab === 'aiContext' && aiView === 'board' && parsedAiBoard ? (
+                          <AiContextBoardView
+                            board={parsedAiBoard}
+                            onOpenDemo={(demoPath) => {
+                              setSelectedDemoPath(demoPath);
+                              setSurfaceTab('demo');
+                            }}
+                          />
+                        ) : (
+                          <article
+                            ref={docContainerRef}
+                            onMouseUp={handleTextSelection}
+                            className="rounded-[var(--radius-md)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-9 py-8 shadow-[var(--shadow-card)]"
+                          >
+                            {activeDocText ? (
+                              <div className="md-editorial">
+                                <ReactMarkdown
+                                  remarkPlugins={[remarkGfm]}
+                                  components={markdownHeadingComponents}
+                                >
+                                  {activeDocText}
+                                </ReactMarkdown>
+                              </div>
+                            ) : (
+                              <EmptyState
+                                icon={FileText}
+                                title="当前快照未包含该文档"
+                                description="可点击右上角「编辑」补充内容，或在 AI 上下文页点击「AI 生成结构化草稿」。"
+                                action={
+                                  <Button variant="secondary" size="sm" onClick={startOnlineEdit}>
+                                    <Pencil className="h-3.5 w-3.5" />
+                                    补充文档
+                                  </Button>
+                                }
+                              />
+                            )}
+                          </article>
+                        )}
+                      </div>
+                    )}
+
+                    {/* DEMO TAB */}
+                    {surfaceTab === 'demo' && (
+                      <div className="mx-auto max-w-[1160px] space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3.5 py-2 shadow-[var(--shadow-control)]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {reqDetail.demos.map((demo) => (
                               <button
-                                key={k}
+                                key={demo.path}
                                 type="button"
-                                onClick={() => setDiffDocKey(k)}
-                                className={`rounded px-2 py-0.5 ${
-                                  diffDocKey === k
-                                    ? 'bg-[var(--surface-card)] font-medium text-[var(--text-primary)]'
-                                    : 'text-[var(--text-muted)]'
+                                onClick={() => setSelectedDemoPath(demo.path)}
+                                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1 text-[12px] transition cursor-pointer ${
+                                  activeDemo?.path === demo.path
+                                    ? 'bg-[var(--surface-active)] font-medium text-[var(--text-primary)]'
+                                    : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
                                 }`}
                               >
-                                {k === 'prd' ? 'PRD' : k === 'solution' ? '方案' : 'AI 上下文'}
+                                <span className="rounded-[var(--radius-xs)] bg-[var(--surface-recessed)] px-1 font-mono-tabular text-[10px] uppercase text-[var(--text-muted)]">
+                                  {demo.kind === 'b_end'
+                                    ? 'B端'
+                                    : demo.kind === 'c_end'
+                                      ? 'C端'
+                                      : 'HTML'}
+                                </span>
+                                {demo.name}
                               </button>
                             ))}
                           </div>
+                          <div className="flex items-center gap-1.5">
+                            <div className="inline-flex rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] p-0.5">
+                              {(
+                                [
+                                  ['desktop', Monitor, '桌面 100%'],
+                                  ['tablet', Tablet, '平板 1024px'],
+                                  ['mobile', Smartphone, '手机 390px'],
+                                ] as const
+                              ).map(([vp, Icon, title]) => (
+                                <button
+                                  key={vp}
+                                  type="button"
+                                  onClick={() => setDemoViewport(vp)}
+                                  className={`rounded-[var(--radius-xs)] p-1.5 cursor-pointer ${
+                                    demoViewport === vp
+                                      ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-control)]'
+                                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                                  }`}
+                                  title={title}
+                                >
+                                  <Icon className="h-3.5 w-3.5" />
+                                </button>
+                              ))}
+                            </div>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              title="刷新原型"
+                              onClick={() => setDemoReloadKey((k) => k + 1)}
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                            </Button>
+                            {prototypeFullScreenUrl && (
+                              <a
+                                href={prototypeFullScreenUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" /> 新窗口全屏
+                              </a>
+                            )}
+                          </div>
                         </div>
-                        {compareDocs && (
-                          <DocumentDiffView
-                            beforeLabel={
-                              reqDetail.snapshots.find((s) => s.id === compareFromId)
-                                ?.versionLabel ?? '旧版'
-                            }
-                            afterLabel={
-                              reqDetail.snapshots.find((s) => s.id === compareToId)?.versionLabel ??
-                              '新版'
-                            }
-                            beforeText={compareDocs.before[diffDocKey]}
-                            afterText={compareDocs.after[diffDocKey]}
+
+                        {activeDemo?.previewUrl ? (
+                          <div className="flex justify-center rounded-[var(--radius-md)] border border-[var(--border-default)] bg-[var(--surface-recessed)] p-4">
+                            <iframe
+                              key={`${activeDemo.previewUrl}-${demoReloadKey}`}
+                              ref={iframeRef}
+                              title={`Isolated Demo ${activeDemo.name}`}
+                              sandbox="allow-scripts allow-forms"
+                              referrerPolicy="no-referrer"
+                              src={activeDemo.previewUrl}
+                              style={{
+                                width:
+                                  demoViewport === 'mobile'
+                                    ? '390px'
+                                    : demoViewport === 'tablet'
+                                      ? '1024px'
+                                      : '100%',
+                              }}
+                              className="h-[620px] rounded-[var(--radius-md)] border border-[var(--border-default)] bg-white shadow-[var(--shadow-card)] transition-all"
+                            />
+                          </div>
+                        ) : (
+                          <EmptyState
+                            icon={Eye}
+                            title="当前快照未包含 HTML 原型"
+                            description="通过上传需求包附带 demo/*.html，即可在隔离沙箱中交互验收。"
                           />
                         )}
                       </div>
                     )}
+
+                    {/* DEFECTS TAB */}
+                    {surfaceTab === 'defects' && (
+                      <div className="mx-auto max-w-[960px]">
+                        <DefectsWorkbench
+                          slug={reqDetail.requirement.slug}
+                          defects={reqDetail.defects}
+                          onChanged={() =>
+                            refreshRequirementDetail(reqDetail.requirement.slug, selectedSnapshotId)
+                          }
+                        />
+                      </div>
+                    )}
+
+                    {/* HISTORY & DIFF TAB */}
+                    {surfaceTab === 'history' && (
+                      <div className="mx-auto max-w-[960px] space-y-5">
+                        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-card)]">
+                          {reqDetail.snapshots.map((snap, idx) => (
+                            <div
+                              key={snap.id}
+                              className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[12.5px]"
+                            >
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono-tabular font-semibold text-[var(--text-primary)]">
+                                    {snap.versionLabel}
+                                  </span>
+                                  <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                                    {snap.snapshotSha.slice(0, 12)}
+                                  </span>
+                                  {idx === 0 && (
+                                    <span className="rounded-[var(--radius-xs)] bg-[var(--surface-recessed)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
+                                      最新
+                                    </span>
+                                  )}
+                                  {reqDetail.requirement.confirmedSnapshotId === snap.id && (
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--status-success-fg)]">
+                                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-success-fg)]" />
+                                      已确认
+                                    </span>
+                                  )}
+                                  {snap.warnings.length > 0 && (
+                                    <span className="rounded-[var(--radius-xs)] bg-[var(--status-warning-bg)] px-1.5 py-0.5 text-[10.5px] text-[var(--status-warning-fg)]">
+                                      待规范 ({snap.warnings.length})
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
+                                  {snap.changeSummary} · 原因：{snap.changeReason}
+                                </div>
+                              </div>
+                              <Button
+                                variant="secondary"
+                                size="xs"
+                                onClick={() => {
+                                  setSelectedSnapshotId(snap.id);
+                                  setSurfaceTab('prd');
+                                }}
+                              >
+                                查看快照
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+
+                        {reqDetail.snapshots.length >= 2 && (
+                          <div className="space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                                <span className="font-medium text-[var(--text-primary)]">
+                                  版本对比
+                                </span>
+                                <select
+                                  value={compareFromId}
+                                  onChange={(e) => setCompareFromId(e.target.value)}
+                                  className={`h-7 font-mono-tabular text-[11.5px] ${FIELD_CLS}`}
+                                >
+                                  {reqDetail.snapshots.map((s) => (
+                                    <option key={s.id} value={s.id}>
+                                      {s.versionLabel} ({s.id.slice(0, 6)})
+                                    </option>
+                                  ))}
+                                </select>
+                                <span className="text-[var(--text-muted)]">→</span>
+                                <select
+                                  value={compareToId}
+                                  onChange={(e) => setCompareToId(e.target.value)}
+                                  className={`h-7 font-mono-tabular text-[11.5px] ${FIELD_CLS}`}
+                                >
+                                  {reqDetail.snapshots.map((s) => (
+                                    <option key={s.id} value={s.id}>
+                                      {s.versionLabel} ({s.id.slice(0, 6)})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div className="inline-flex rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] p-0.5 text-[11.5px]">
+                                {(['prd', 'solution', 'aiContext'] as DocKey[]).map((k) => (
+                                  <button
+                                    key={k}
+                                    type="button"
+                                    onClick={() => setDiffDocKey(k)}
+                                    className={`rounded-[var(--radius-xs)] px-2 py-0.5 cursor-pointer ${
+                                      diffDocKey === k
+                                        ? 'bg-[var(--surface-elevated)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)]'
+                                        : 'text-[var(--text-secondary)]'
+                                    }`}
+                                  >
+                                    {k === 'prd' ? 'PRD' : k === 'solution' ? '方案' : 'AI 上下文'}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            {compareDocs && (
+                              <DocumentDiffView
+                                beforeLabel={
+                                  reqDetail.snapshots.find((s) => s.id === compareFromId)
+                                    ?.versionLabel ?? '旧版'
+                                }
+                                afterLabel={
+                                  reqDetail.snapshots.find((s) => s.id === compareToId)
+                                    ?.versionLabel ?? '新版'
+                                }
+                                beforeText={compareDocs.before[diffDocKey]}
+                                afterText={compareDocs.after[diffDocKey]}
+                              />
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                )}
+
+                  {/* L3 Collapsible Right Inspector (340px, DEFAULT CLOSED!) */}
+                  {inspectorOpen && (
+                    <aside className="flex w-[340px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-elevated)]">
+                      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+                        <div className="inline-flex rounded-[var(--radius-sm)] bg-[var(--surface-recessed)] p-0.5 text-[12px]">
+                          <button
+                            type="button"
+                            onClick={() => setRightRail('reviews')}
+                            className={`inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2.5 py-1 font-medium cursor-pointer ${
+                              rightRail === 'reviews'
+                                ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-control)]'
+                                : 'text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" /> 评审 ({topComments.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRightRail('outline')}
+                            className={`inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-2.5 py-1 font-medium cursor-pointer ${
+                              rightRail === 'outline'
+                                ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-control)]'
+                                : 'text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            <List className="h-3.5 w-3.5" /> 目录 ({reqDetail.latestSections.length})
+                          </button>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title="收起抽屉 (])"
+                          onClick={() => setInspectorOpen(false)}
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+
+                      <div className="flex-1 overflow-y-auto p-3.5">
+                        {rightRail === 'outline' ? (
+                          <div className="space-y-0.5">
+                            {reqDetail.latestSections.map((sec) => (
+                              <button
+                                key={sec.anchor}
+                                type="button"
+                                onClick={() => {
+                                  setCommentSection(sec.title);
+                                  scrollToSection(sec.title);
+                                }}
+                                className="block w-full truncate rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                                style={{ paddingLeft: `${(sec.level - 1) * 12 + 10}px` }}
+                              >
+                                {sec.title}
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between text-[11.5px]">
+                              <div className="flex gap-1">
+                                {(['open', 'resolved', 'all'] as const).map((f) => (
+                                  <button
+                                    key={f}
+                                    type="button"
+                                    onClick={() => setCommentFilter(f)}
+                                    className={`rounded-[var(--radius-xs)] px-2 py-0.5 cursor-pointer ${
+                                      commentFilter === f
+                                        ? 'bg-[var(--surface-active)] font-medium text-[var(--text-primary)]'
+                                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                                    }`}
+                                  >
+                                    {f === 'open' ? '待处理' : f === 'resolved' ? '已解决' : '全部'}
+                                  </button>
+                                ))}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCommentBody((b) =>
+                                    b.startsWith('【采纳】') ? b : `【采纳】${b}`,
+                                  )
+                                }
+                                className="text-[11.5px] font-medium text-[var(--accent-primary-text)] hover:underline cursor-pointer"
+                              >
+                                + 【采纳】
+                              </button>
+                            </div>
+
+                            <form onSubmit={handleAddComment} className="space-y-2">
+                              {selectedQuote && (
+                                <div className="flex items-start justify-between gap-2 rounded-[var(--radius-sm)] border-l-2 border-[var(--border-strong)] bg-[var(--surface-recessed)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                                  <span className="line-clamp-2">“{selectedQuote}”</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedQuote('')}
+                                    className="cursor-pointer"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              )}
+                              <select
+                                value={commentSection}
+                                onChange={(e) => setCommentSection(e.target.value)}
+                                className={`h-7 w-full text-[12px] ${FIELD_CLS}`}
+                              >
+                                <option value="">关联章节（划词自动引用）</option>
+                                {reqDetail.latestSections.map((s) => (
+                                  <option key={s.anchor} value={s.title}>
+                                    § {s.title}
+                                  </option>
+                                ))}
+                              </select>
+                              <textarea
+                                rows={2}
+                                value={commentBody}
+                                onChange={(e) => setCommentBody(e.target.value)}
+                                placeholder="填写评审意见（划选正文可自动引用）..."
+                                className={`w-full ${FIELD_CLS}`}
+                              />
+                              <div className="flex justify-end">
+                                <Button
+                                  type="submit"
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={!commentBody.trim()}
+                                >
+                                  发表评审
+                                </Button>
+                              </div>
+                            </form>
+
+                            <div className="space-y-2">
+                              {visibleComments.map((c) => {
+                                const replies = repliesByParent.get(c.id) ?? [];
+                                const isEditing = editingCommentId === c.id;
+                                return (
+                                  <div
+                                    key={c.id}
+                                    className="space-y-2 rounded-[var(--radius-md)] border border-[var(--border-default)] bg-[var(--surface-canvas)] p-2.5 text-[12px]"
+                                  >
+                                    <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--text-muted)]">
+                                      <button
+                                        type="button"
+                                        onClick={() => scrollToSection(c.sectionTitle)}
+                                        className="truncate text-left font-medium hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                                      >
+                                        § {c.sectionTitle ?? 'General'}
+                                      </button>
+                                      <div className="flex shrink-0 items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleToggleResolve(c)}
+                                          className="hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                                        >
+                                          {c.resolved ? '重开' : '解决'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="编辑"
+                                          onClick={() => {
+                                            setEditingCommentId(c.id);
+                                            setEditingCommentBody(c.body);
+                                          }}
+                                          className="hover:text-[var(--text-primary)] cursor-pointer"
+                                        >
+                                          <Pencil className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="删除"
+                                          onClick={() => handleDeleteComment(c.id)}
+                                          className="hover:text-[var(--status-danger-fg)] cursor-pointer"
+                                        >
+                                          <Trash2 className="h-3 w-3" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                    {c.quote && (
+                                      <button
+                                        type="button"
+                                        onClick={() => scrollToSection(c.sectionTitle)}
+                                        className="block w-full border-l-2 border-[var(--border-strong)] pl-2 text-left text-[11.5px] italic text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                                      >
+                                        {c.quote}
+                                      </button>
+                                    )}
+                                    {isEditing ? (
+                                      <div className="space-y-1.5">
+                                        <textarea
+                                          rows={2}
+                                          value={editingCommentBody}
+                                          onChange={(e) => setEditingCommentBody(e.target.value)}
+                                          className={`w-full ${FIELD_CLS}`}
+                                        />
+                                        <div className="flex justify-end gap-1.5">
+                                          <Button
+                                            variant="ghost"
+                                            size="xs"
+                                            onClick={() => setEditingCommentId(null)}
+                                          >
+                                            取消
+                                          </Button>
+                                          <Button
+                                            variant="primary"
+                                            size="xs"
+                                            onClick={() => handleSaveCommentEdit(c.id)}
+                                          >
+                                            保存
+                                          </Button>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <div className="whitespace-pre-wrap leading-relaxed text-[var(--text-primary)]">
+                                        {c.body}
+                                      </div>
+                                    )}
+
+                                    {replies.length > 0 && (
+                                      <div className="space-y-1 border-t border-[var(--border-subtle)] pt-2">
+                                        {replies.map((r) => (
+                                          <div
+                                            key={r.id}
+                                            className="flex items-start justify-between gap-2 rounded-[var(--radius-xs)] bg-[var(--surface-recessed)] px-2 py-1.5 text-[11.5px] text-[var(--text-primary)]"
+                                          >
+                                            <span>↳ {r.body}</span>
+                                            <button
+                                              type="button"
+                                              title="删除回复"
+                                              onClick={() => handleDeleteComment(r.id)}
+                                              className="shrink-0 text-[var(--text-muted)] hover:text-[var(--status-danger-fg)] cursor-pointer"
+                                            >
+                                              <Trash2 className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+
+                                    {replyTargetId === c.id ? (
+                                      <div className="flex gap-1.5 pt-1">
+                                        <input
+                                          value={replyBody}
+                                          onChange={(e) => setReplyBody(e.target.value)}
+                                          placeholder="回复..."
+                                          className={`h-7 flex-1 text-[11.5px] ${FIELD_CLS}`}
+                                        />
+                                        <Button
+                                          variant="secondary"
+                                          size="xs"
+                                          onClick={() => handleReplyComment(c.id)}
+                                        >
+                                          发送
+                                        </Button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setReplyTargetId(c.id)}
+                                        className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                      >
+                                        回复
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </aside>
+                  )}
+                </div>
               </>
             ) : (
-              <div className="flex flex-1 flex-col items-center justify-center py-20 text-[13px] text-[var(--text-muted)]">
-                <GitBranch className="mb-2 h-5 w-5 opacity-40" />
-                从左侧选择一条需求包，或点击右上角「上传需求包」开始。
+              <div className="flex flex-1 items-center justify-center p-8">
+                <EmptyState
+                  icon={FileText}
+                  title="选择或上传需求包"
+                  description="从左侧选择一条需求包查看不可变 PRD、交互原型与缺陷清单，或上传新需求包。"
+                  action={
+                    <Button variant="primary" size="sm" onClick={() => setShowUploadModal(true)}>
+                      <Upload className="h-3.5 w-3.5" />
+                      上传需求包
+                    </Button>
+                  }
+                />
               </div>
             )}
           </section>
         </div>
       )}
+
+      {/* MODAL 1: Create Product (Zero inline layout shift!) */}
+      <Modal
+        open={showNewProduct}
+        onOpenChange={setShowNewProduct}
+        title={isZh ? '新建产品' : 'New Product'}
+        description="创建一个组织级产品（Logical System），用于编排多个关联代码仓与需求快照。"
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setShowNewProduct(false)}>
+              取消
+            </Button>
+            <Button type="submit" form="create-product-form" variant="primary" size="sm">
+              保存产品
+            </Button>
+          </>
+        }
+      >
+        <form id="create-product-form" onSubmit={handleCreateProduct} className="space-y-3">
+          <div className="space-y-1">
+            <label className="text-[12px] font-medium text-[var(--text-secondary)]">
+              产品标识（Slug）
+            </label>
+            <input
+              required
+              autoFocus
+              placeholder="e.g. checkout-suite"
+              value={newProdSlug}
+              onChange={(e) => setNewProdSlug(e.target.value)}
+              className={`h-8 w-full ${FIELD_CLS}`}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[12px] font-medium text-[var(--text-secondary)]">
+              产品名称
+            </label>
+            <input
+              required
+              placeholder="如：AI DevOps Delivery Suite"
+              value={newProdName}
+              onChange={(e) => setNewProdName(e.target.value)}
+              className={`h-8 w-full ${FIELD_CLS}`}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[12px] font-medium text-[var(--text-secondary)]">
+              业务线（可选）
+            </label>
+            <input
+              placeholder="如：Platform Engineering"
+              value={newProdLine}
+              onChange={(e) => setNewProdLine(e.target.value)}
+              className={`h-8 w-full ${FIELD_CLS}`}
+            />
+          </div>
+        </form>
+      </Modal>
+
+      {/* MODAL 2: Upload Requirement Package (Wide Modal) */}
+      <Modal
+        open={showUploadModal}
+        onOpenChange={setShowUploadModal}
+        title="上传不可变需求包"
+        description="支持直接导入 JSON 需求包或在线填写 PRD / 方案 / AI Context / HTML 原型。"
+        size="xl"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setShowUploadModal(false)}>
+              取消
+            </Button>
+            <Button variant="secondary" size="sm" onClick={handleValidatePackage}>
+              上传前预检
+            </Button>
+            <Button type="submit" form="upload-package-form" variant="primary" size="sm">
+              发布不可变快照
+            </Button>
+          </>
+        }
+      >
+        <form id="upload-package-form" onSubmit={handleUploadPackage} className="space-y-3">
+          <div className="flex justify-end">
+            <label className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]">
+              <Upload className="h-3.5 w-3.5" />
+              导入 JSON 需求包
+              <input
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(e) => handleJsonFileImport(e.target.files?.[0])}
+              />
+            </label>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+            <input
+              required
+              placeholder="slug (e.g. checkout-v1-6)"
+              value={uploadSlug}
+              onChange={(e) => setUploadSlug(e.target.value)}
+              className={`h-8 ${FIELD_CLS}`}
+            />
+            <input
+              required
+              placeholder="需求标题"
+              value={uploadTitle}
+              onChange={(e) => setUploadTitle(e.target.value)}
+              className={`h-8 ${FIELD_CLS}`}
+            />
+            <input
+              required
+              placeholder="版本号 (如 v1.6)"
+              value={uploadVersion}
+              onChange={(e) => setUploadVersion(e.target.value)}
+              className={`h-8 ${FIELD_CLS}`}
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            <input
+              required
+              placeholder="变更摘要（必填）"
+              value={uploadSummary}
+              onChange={(e) => setUploadSummary(e.target.value)}
+              className={`h-8 ${FIELD_CLS}`}
+            />
+            <input
+              required
+              placeholder="变更原因（必填）"
+              value={uploadReason}
+              onChange={(e) => setUploadReason(e.target.value)}
+              className={`h-8 ${FIELD_CLS}`}
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+            <textarea
+              rows={6}
+              value={uploadPrd}
+              onChange={(e) => setUploadPrd(e.target.value)}
+              placeholder="docs/prd.md (PRD Markdown)"
+              className={`w-full font-mono text-[12px] ${FIELD_CLS}`}
+            />
+            <textarea
+              rows={6}
+              value={uploadAiContext}
+              onChange={(e) => setUploadAiContext(e.target.value)}
+              placeholder="docs/ai-context.md (结构化 AI Context)"
+              className={`w-full font-mono text-[12px] ${FIELD_CLS}`}
+            />
+            <textarea
+              rows={4}
+              value={uploadSolution}
+              onChange={(e) => setUploadSolution(e.target.value)}
+              placeholder="可选：docs/solution.md (方案说明)"
+              className={`w-full font-mono text-[12px] ${FIELD_CLS}`}
+            />
+            <textarea
+              rows={4}
+              value={uploadDemo}
+              onChange={(e) => setUploadDemo(e.target.value)}
+              placeholder="可选：demo/index.html (交互 HTML 原型源码)"
+              className={`w-full font-mono text-[12px] ${FIELD_CLS}`}
+            />
+          </div>
+          {validateReport && (
+            <div className="rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] p-3 text-[12px]">
+              <div
+                className={
+                  validateReport.ok
+                    ? 'font-semibold text-[var(--status-success-fg)]'
+                    : 'font-semibold text-[var(--status-danger-fg)]'
+                }
+              >
+                {validateReport.ok ? '✓ 预检通过' : '✕ 预检存在阻断错误'}
+              </div>
+              {validateReport.errors.map((e, i) => (
+                <div key={i} className="text-[var(--status-danger-fg)]">
+                  • [错误] {e.message}
+                </div>
+              ))}
+              {validateReport.fixes.map((f, i) => (
+                <div key={i} className="text-[var(--status-info-fg)]">
+                  • [自动修复] {f.message}
+                </div>
+              ))}
+              {validateReport.warnings.map((w, i) => (
+                <div key={i} className="text-[var(--status-warning-fg)]">
+                  • [待规范] {w.message}
+                </div>
+              ))}
+            </div>
+          )}
+        </form>
+      </Modal>
+
+      {/* MODAL 3: Online Document Revision (Wide Modal) */}
+      <Modal
+        open={editing}
+        onOpenChange={setEditing}
+        title={`在线修订（${editDocKey === 'prd' ? 'PRD' : editDocKey === 'solution' ? '方案' : 'AI 上下文'}）`}
+        description="提交后将生成新的不可变快照，历史快照保持只读。"
+        size="xl"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setEditing(false)}>
+              取消
+            </Button>
+            <Button type="submit" form="online-edit-form" variant="primary" size="sm">
+              提交生成新快照
+            </Button>
+          </>
+        }
+      >
+        <form id="online-edit-form" onSubmit={handleSaveOnlineEdit} className="space-y-3">
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+            <input
+              value={editVersion}
+              onChange={(e) => setEditVersion(e.target.value)}
+              placeholder="版本号（默认保留）"
+              className={`h-8 ${FIELD_CLS}`}
+            />
+            <input
+              required
+              value={editSummary}
+              onChange={(e) => setEditSummary(e.target.value)}
+              placeholder="变更摘要（必填）"
+              className={`h-8 ${FIELD_CLS}`}
+            />
+            <input
+              required
+              value={editReason}
+              onChange={(e) => setEditReason(e.target.value)}
+              placeholder="变更原因（必填）"
+              className={`h-8 ${FIELD_CLS}`}
+            />
+          </div>
+          <textarea
+            rows={14}
+            value={editDraft}
+            onChange={(e) => setEditDraft(e.target.value)}
+            className={`w-full font-mono text-[12.5px] leading-relaxed ${FIELD_CLS}`}
+          />
+        </form>
+      </Modal>
+
+      {/* MODAL 4: Notes & Archive */}
+      <Modal
+        open={notesOpen}
+        onOpenChange={setNotesOpen}
+        title="需求标题备注与归档"
+        size="sm"
+        footer={
+          reqDetail && (
+            <>
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={() =>
+                  void handleUpdateRequirementMeta({
+                    status: reqDetail.requirement.status === 'archived' ? 'in_review' : 'archived',
+                  })
+                }
+              >
+                <Archive className="h-3.5 w-3.5" />
+                {reqDetail.requirement.status === 'archived' ? '取消归档' : '归档需求'}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => void handleUpdateRequirementMeta({ notes: notesDraft })}
+              >
+                保存备注
+              </Button>
+            </>
+          )
+        }
+      >
+        <div className="space-y-1.5">
+          <label className="text-[12px] font-medium text-[var(--text-secondary)]">
+            需求显示名称 / 交付备注
+          </label>
+          <input
+            value={notesDraft}
+            onChange={(e) => setNotesDraft(e.target.value)}
+            placeholder="输入需求标题或交付备注..."
+            className={`h-8 w-full ${FIELD_CLS}`}
+          />
+        </div>
+      </Modal>
     </div>
   );
 }
