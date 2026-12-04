@@ -8,11 +8,11 @@ import {
   Tablet,
 } from 'lucide-react';
 
-interface PreviewTokenPayload {
-  token: string;
-  previewBaseUrl: string;
-  demoFiles: string[];
-  expiresAt: string;
+interface DemoAsset {
+  path: string;
+  name: string;
+  kind: 'b_end' | 'c_end' | 'html';
+  previewUrl: string | null;
 }
 
 interface SnapshotSummary {
@@ -23,8 +23,8 @@ interface SnapshotSummary {
 
 interface RequirementBrief {
   slug: string;
-  title: string;
-  currentSnapshotId: string | null;
+  notes: string;
+  latestSnapshotId: string | null;
 }
 
 const MAX_PROTO_KEYS = 100;
@@ -38,8 +38,8 @@ export function PrototypeHostPage(): React.ReactElement {
 
   const [requirement, setRequirement] = useState<RequirementBrief | null>(null);
   const [snapshot, setSnapshot] = useState<SnapshotSummary | null>(null);
-  const [preview, setPreview] = useState<PreviewTokenPayload | null>(null);
-  const [activeDemo, setActiveDemo] = useState<string>(requestedDemo);
+  const [demos, setDemos] = useState<DemoAsset[]>([]);
+  const [activeDemoPath, setActiveDemoPath] = useState<string>(requestedDemo);
   const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [reloadNonce, setReloadNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -57,43 +57,32 @@ export function PrototypeHostPage(): React.ReactElement {
     setError(null);
     (async () => {
       try {
-        const detailRes = await fetch(`/api/v1/requirements/${encodeURIComponent(slug)}`, {
+        const qs = requestedSnapshotId
+          ? `?snapshotId=${encodeURIComponent(requestedSnapshotId)}`
+          : '';
+        const detailRes = await fetch(`/api/v1/requirements/${encodeURIComponent(slug)}${qs}`, {
           credentials: 'include',
         });
         const detail = await detailRes.json().catch(() => ({}));
         if (!detailRes.ok) {
-          throw new Error(detail.error || `Failed to load requirement (${detailRes.status})`);
+          throw new Error(detail.error || `加载需求失败 (${detailRes.status})`);
         }
         const reqData = detail.requirement as RequirementBrief;
-        const snapshots = (detail.snapshots ?? []) as SnapshotSummary[];
-        const targetSnap =
-          snapshots.find((s) => s.id === requestedSnapshotId) ??
-          snapshots.find((s) => s.id === reqData.currentSnapshotId) ??
-          snapshots[0] ??
-          null;
-        if (!targetSnap) {
+        const activeSnap = (detail.activeSnapshot ?? null) as SnapshotSummary | null;
+        const demoList = Array.isArray(detail.demos) ? (detail.demos as DemoAsset[]) : [];
+        if (!activeSnap) {
           throw new Error('该需求暂无可预览的快照。');
-        }
-        const tokenRes = await fetch(
-          `/api/v1/requirements/${encodeURIComponent(slug)}/snapshots/${encodeURIComponent(targetSnap.id)}/preview-token`,
-          { method: 'POST', credentials: 'include' },
-        );
-        const tokenData = (await tokenRes.json().catch(() => ({}))) as PreviewTokenPayload & {
-          error?: string;
-        };
-        if (!tokenRes.ok) {
-          throw new Error(tokenData.error || `Preview token failed (${tokenRes.status})`);
         }
         if (cancelled) return;
         setRequirement(reqData);
-        setSnapshot(targetSnap);
-        setPreview(tokenData);
-        const initialDemo =
-          (requestedDemo && tokenData.demoFiles.includes(requestedDemo) ? requestedDemo : null) ??
-          targetSnap.entryDemoPath ??
-          tokenData.demoFiles[0] ??
+        setSnapshot(activeSnap);
+        setDemos(demoList);
+        const matched =
+          demoList.find((d) => d.path === requestedDemo)?.path ??
+          demoList.find((d) => d.path === activeSnap.entryDemoPath)?.path ??
+          demoList[0]?.path ??
           '';
-        setActiveDemo(initialDemo);
+        setActiveDemoPath(matched);
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : String(err));
@@ -107,18 +96,16 @@ export function PrototypeHostPage(): React.ReactElement {
     };
   }, [slug, requestedSnapshotId]);
 
-  // Sandboxed iframe storage shim host listener (strictly bound to iframe contentWindow & opaque null origin)
+  // Sandboxed iframe storage shim host listener (bound to iframe contentWindow & opaque null origin)
   useEffect(() => {
     if (!snapshot) return;
     const prefix = `proto:${snapshot.id}:`;
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow || event.origin !== 'null') return;
       const data = event.data as
-        | { type?: string; key?: string; value?: string | null; requestId?: string }
+        | { type?: string; snapshotId?: string; op?: string; key?: string; value?: string }
         | null;
-      if (!data || typeof data.type !== 'string') return;
-      const target = iframeRef.current?.contentWindow;
-      if (!target) return;
+      if (!data || data.type !== 'aidevos-proto-storage') return;
 
       const listKeys = (): string[] => {
         const keys: string[] = [];
@@ -129,17 +116,7 @@ export function PrototypeHostPage(): React.ReactElement {
         return keys;
       };
 
-      if (data.type === 'proto:storage:sync-request') {
-        const snapshotMap: Record<string, string> = {};
-        for (const fullKey of listKeys()) {
-          const val = window.localStorage.getItem(fullKey);
-          if (val !== null) snapshotMap[fullKey.slice(prefix.length)] = val;
-        }
-        target.postMessage({ type: 'proto:storage:sync', entries: snapshotMap }, '*');
-        return;
-      }
-
-      if (data.type === 'proto:storage:set' && typeof data.key === 'string') {
+      if (data.op === 'set' && typeof data.key === 'string') {
         const fullKey = `${prefix}${data.key}`;
         const existingKeys = listKeys();
         if (!existingKeys.includes(fullKey) && existingKeys.length >= MAX_PROTO_KEYS) return;
@@ -150,9 +127,9 @@ export function PrototypeHostPage(): React.ReactElement {
         const nextVal = String(data.value ?? '');
         if (totalBytes + nextVal.length > MAX_PROTO_BYTES) return;
         window.localStorage.setItem(fullKey, nextVal);
-      } else if (data.type === 'proto:storage:remove' && typeof data.key === 'string') {
+      } else if (data.op === 'remove' && typeof data.key === 'string') {
         window.localStorage.removeItem(`${prefix}${data.key}`);
-      } else if (data.type === 'proto:storage:clear') {
+      } else if (data.op === 'clear') {
         for (const k of listKeys()) window.localStorage.removeItem(k);
       }
     };
@@ -160,13 +137,11 @@ export function PrototypeHostPage(): React.ReactElement {
     return () => window.removeEventListener('message', onMessage);
   }, [snapshot]);
 
-  const demoSrc =
-    preview && activeDemo
-      ? `${preview.previewBaseUrl.replace(/\/+$/, '')}/${activeDemo.replace(/^\/+/, '')}?v=${reloadNonce}`
-      : null;
+  const activeDemo = demos.find((d) => d.path === activeDemoPath) ?? demos[0] ?? null;
+  const demoSrc = activeDemo?.previewUrl ?? null;
 
   const viewportWidth =
-    viewport === 'mobile' ? '390px' : viewport === 'tablet' ? '820px' : '100%';
+    viewport === 'mobile' ? '390px' : viewport === 'tablet' ? '1024px' : '100%';
 
   return (
     <div className="flex h-screen w-screen flex-col bg-[var(--surface-canvas)] text-[var(--text-primary)]">
@@ -182,7 +157,7 @@ export function PrototypeHostPage(): React.ReactElement {
           </Link>
           <div className="h-4 w-px bg-[var(--border-subtle)]" />
           <div className="min-w-0 truncate text-[13px] font-medium">
-            {requirement ? requirement.title : slug || '原型预览'}
+            {requirement ? requirement.notes || requirement.slug : slug || '原型预览'}
           </div>
           {snapshot ? (
             <span className="rounded bg-[var(--surface-canvas)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
@@ -192,26 +167,29 @@ export function PrototypeHostPage(): React.ReactElement {
         </div>
 
         <div className="flex items-center gap-2">
-          {preview && preview.demoFiles.length > 1 ? (
+          {demos.length > 1 ? (
             <select
-              value={activeDemo}
+              value={activeDemo?.path ?? ''}
               onChange={(e) => {
                 const next = e.target.value;
-                setActiveDemo(next);
+                setActiveDemoPath(next);
                 const params = new URLSearchParams(searchParams);
                 params.set('demo', next);
                 setSearchParams(params, { replace: true });
               }}
               className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1 font-mono text-[12px] text-[var(--text-primary)] outline-none"
             >
-              {preview.demoFiles.map((file) => (
-                <option key={file} value={file}>
-                  {file}
+              {demos.map((d) => (
+                <option key={d.path} value={d.path}>
+                  {d.kind === 'b_end' ? '[B端] ' : d.kind === 'c_end' ? '[C端] ' : ''}
+                  {d.name}
                 </option>
               ))}
             </select>
           ) : activeDemo ? (
-            <span className="font-mono text-[11.5px] text-[var(--text-muted)]">{activeDemo}</span>
+            <span className="font-mono text-[11.5px] text-[var(--text-muted)]">
+              {activeDemo.name}
+            </span>
           ) : null}
 
           <div className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-0.5">
@@ -265,10 +243,11 @@ export function PrototypeHostPage(): React.ReactElement {
           >
             <iframe
               ref={iframeRef}
-              key={`${snapshot?.id}:${activeDemo}:${reloadNonce}`}
+              key={`${snapshot?.id}:${activeDemo?.path}:${reloadNonce}`}
               src={demoSrc}
-              title={`Prototype ${activeDemo}`}
+              title={`Prototype ${activeDemo?.name ?? ''}`}
               sandbox="allow-scripts allow-forms"
+              referrerPolicy="no-referrer"
               className="h-full w-full border-0"
             />
           </div>
