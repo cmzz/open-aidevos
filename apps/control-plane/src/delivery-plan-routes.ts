@@ -6,6 +6,7 @@ import type {
   RequirementRepository,
 } from '@aidevos-open/db';
 import { validateProductTopologyDag } from '@aidevos-open/orchestration';
+import type { DeliveryPlanOrchestrator } from './delivery-plan-orchestrator.js';
 
 export type DeliveryPlanAccessRole = 'viewer' | 'reviewer' | 'maintainer' | 'owner';
 
@@ -13,6 +14,7 @@ export interface DeliveryPlanRouteDeps {
   deliveryPlanRepository: DeliveryPlanRepository;
   productRepository: ProductRepository;
   requirementRepository: RequirementRepository;
+  orchestrator?: DeliveryPlanOrchestrator;
   resolveOrgId: (request: FastifyRequest) => string;
   resolveRole: (request: FastifyRequest) => DeliveryPlanAccessRole | null;
   resolveUserId: (request: FastifyRequest) => string | null;
@@ -133,6 +135,7 @@ export function registerDeliveryPlanRoutes(
       for (const pid of wave) waveByProject.set(pid, idx + 1);
     });
 
+    const actorUserId = deps.resolveUserId(request) ?? FALLBACK_USER_ID;
     const created = await deps.deliveryPlanRepository.createPlan({
       orgId,
       productId,
@@ -140,7 +143,7 @@ export function registerDeliveryPlanRoutes(
       snapshotId: snapshot.id,
       snapshotSha: snapshot.snapshotSha,
       unlockMode,
-      initiatedByUserId: deps.resolveUserId(request) ?? FALLBACK_USER_ID,
+      initiatedByUserId: actorUserId,
       items: selectedMembers.map((member) => ({
         projectId: member.projectId,
         repoRole: member.repoRole,
@@ -150,9 +153,47 @@ export function registerDeliveryPlanRoutes(
           .map((e) => e.upstreamProjectId),
       })),
     });
+    const dispatched = deps.orchestrator
+      ? await deps.orchestrator.dispatchReadyWaveItems(orgId, created.plan.id, actorUserId, {
+          requirementSlug: requirement.slug,
+          requirementVersionLabel: snapshot.versionLabel,
+        })
+      : null;
 
-    return reply.code(201).send(created);
+    return reply.code(201).send({
+      plan: dispatched?.plan ?? created.plan,
+      items: dispatched?.items ?? created.items,
+      dispatchedItemIds: dispatched?.dispatchedItemIds ?? [],
+      errors: dispatched?.errors ?? [],
+    });
   });
+
+  app.post<{ Params: { planId: string } }>(
+    '/api/v1/delivery-plans/:planId/advance',
+    async (request, reply) => {
+      if (!requireRole(request, deps, 'maintainer', reply)) return;
+      if (!deps.orchestrator) {
+        return reply.code(503).send({
+          code: 'DELIVERY_PLAN_ORCHESTRATOR_UNAVAILABLE',
+          error: 'Delivery plan orchestration is unavailable',
+        });
+      }
+      const orgId = deps.resolveOrgId(request);
+      const actorUserId = deps.resolveUserId(request) ?? FALLBACK_USER_ID;
+      const advanced = await deps.orchestrator.advancePlan(
+        orgId,
+        request.params.planId,
+        actorUserId,
+      );
+      if (!advanced) {
+        return reply.code(404).send({
+          code: 'DELIVERY_PLAN_NOT_FOUND',
+          error: 'Delivery plan not found',
+        });
+      }
+      return reply.send(advanced);
+    },
+  );
 
   // Linear-for-Agents: 1-click Defect -> Targeted Bugfix Delivery Plan
   app.post<{ Params: { slug: string; defectId: string } }>(
@@ -196,7 +237,7 @@ export function registerDeliveryPlanRoutes(
         topology.members.find((m) => m.projectId === requestedProjectId) ?? topology.members[0]!;
       const actorUserId = deps.resolveUserId(request) ?? FALLBACK_USER_ID;
 
-      const plan = await deps.deliveryPlanRepository.createPlan({
+      const created = await deps.deliveryPlanRepository.createPlan({
         orgId,
         productId: requirement.productId,
         requirementId: requirement.id,
@@ -214,14 +255,36 @@ export function registerDeliveryPlanRoutes(
         ],
       });
 
+      const dispatched = deps.orchestrator
+        ? await deps.orchestrator.dispatchReadyWaveItems(
+            orgId,
+            created.plan.id,
+            actorUserId,
+            {
+              requirementSlug: requirement.slug,
+              requirementVersionLabel: snapshot.versionLabel,
+              defectId: defect.id,
+              defectTitle: defect.title,
+            },
+          )
+        : null;
+      const linkedIssueIntakeId =
+        dispatched?.items.find((item) => item.issueIntakeId)?.issueIntakeId ?? null;
       const updatedDefect =
         defect.status === 'open'
           ? await deps.requirementRepository.updateDefect({
               orgId,
               defectId: defect.id,
               status: 'in_progress',
+              ...(linkedIssueIntakeId ? { linkedIssueIntakeId } : {}),
             })
-          : defect;
+          : linkedIssueIntakeId
+            ? await deps.requirementRepository.updateDefect({
+                orgId,
+                defectId: defect.id,
+                linkedIssueIntakeId,
+              })
+            : defect;
 
       await deps.requirementRepository.createComment({
         orgId,
@@ -229,12 +292,15 @@ export function registerDeliveryPlanRoutes(
         targetKind: 'defect',
         defectId: defect.id,
         authorUserId: actorUserId,
-        body: `已一键派发 Bugfix 交付计划（Plan ${plan.plan.id.slice(0, 8)}，目标角色 ${targetMember.repoRole}，基于快照 ${snapshot.versionLabel}）。前往 /plans 查看执行进度。`,
+        body: `已一键派发 Bugfix 交付计划（Plan ${created.plan.id.slice(0, 8)}，目标角色 ${targetMember.repoRole}，基于快照 ${snapshot.versionLabel}）。前往 /plans 查看执行进度。`,
       });
 
       return reply.code(201).send({
         ok: true,
-        plan,
+        plan: dispatched?.plan ?? created.plan,
+        items: dispatched?.items ?? created.items,
+        dispatchedItemIds: dispatched?.dispatchedItemIds ?? [],
+        errors: dispatched?.errors ?? [],
         defect: updatedDefect ?? defect,
         targetMember,
       });
