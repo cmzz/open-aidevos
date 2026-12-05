@@ -1,3 +1,12 @@
+{{- $usesUnsupportedEphemeralStorage := and
+      (eq .Values.objectStore.mode "filesystem")
+      (not .Values.objectStore.filesystem.existingClaim)
+      (gt (int .Values.controlPlane.replicas) 1)
+      (not .Values.objectStore.filesystem.allowEphemeralMultiReplica)
+-}}
+{{- if $usesUnsupportedEphemeralStorage }}
+{{- fail "objectStore.filesystem.existingClaim is required for multiple control-plane replicas unless objectStore.filesystem.allowEphemeralMultiReplica is true" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -110,6 +119,8 @@ spec:
             {{ end }}
             - name: ATTESTATION_MODE
               value: {{ .Values.controlPlane.attestationMode | quote }}
+            - name: ATTESTATION_KEY_ID
+              value: {{ .Values.controlPlane.attestationKeyId | quote }}
             {{ if eq .Values.controlPlane.attestationMode "hmac" }}
             - name: ATTESTATION_HMAC_SECRET
               valueFrom:
@@ -122,6 +133,14 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.attestationSecretName }}
                   key: public_key_pem
+            {{ if not .Values.controlPlane.vault.enabled }}
+            - name: ATTESTATION_PRIVATE_KEY_PEM
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.attestationSecretName }}
+                  key: private_key_pem
+                  optional: true
+            {{ end }}
             {{ else }}
             {{ fail "controlPlane.attestationMode must be hmac or kms" }}
             {{ end }}
@@ -163,7 +182,12 @@ spec:
               readOnly: true
       volumes:
         - name: aidevos-data
+          {{ if and (eq .Values.objectStore.mode "filesystem") .Values.objectStore.filesystem.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.objectStore.filesystem.existingClaim }}
+          {{ else }}
           emptyDir: {}
+          {{ end }}
         - name: tmp
           emptyDir:
             sizeLimit: 128Mi

@@ -238,6 +238,8 @@ describe('aidevos-open production Helm chart', () => {
     expect(controlPlane).toContain('name: VAULT_TOKEN');
     expect(migration).toContain('helm.sh/hook: pre-install,pre-upgrade');
     expect(migration).toContain('- packages/db/dist/migrate.js');
+    expect(migration).toContain('name: {{ .Values.secrets.postgresMigrationSecretName }}');
+    expect(migration).not.toContain('name: {{ .Values.secrets.postgresSecretName }}');
     expect(migration).toContain('runAsNonRoot: true');
     expect(migration).toContain('- ALL');
     expect(workspacePvc).toContain('kind: PersistentVolumeClaim');
@@ -253,19 +255,64 @@ describe('aidevos-open production Helm chart', () => {
 
     expect(controlPlane).toContain('ATTESTATION_HMAC_SECRET');
     expect(controlPlane).toContain('key: hmac_secret');
+    expect(controlPlane).toContain('name: ATTESTATION_KEY_ID');
+    expect(controlPlane).toContain(
+      'value: {{ .Values.controlPlane.attestationKeyId | quote }}',
+    );
     expect(controlPlane).toContain('ATTESTATION_PUBLIC_KEY_PEM');
     expect(controlPlane).toContain('key: public_key_pem');
+    expect(controlPlane).toContain('ATTESTATION_PRIVATE_KEY_PEM');
+    expect(controlPlane).toContain('key: private_key_pem');
+    expect(controlPlane).toContain('optional: true');
     expect(controlPlane).toContain('controlPlane.attestationMode must be hmac or kms');
 
     expect(worker).toContain('{{ if .Values.worker.runtimeClassName }}');
     expect(worker).toContain('name: K8S_RUNTIME_CLASS');
     expect(worker).toContain('name: SANDBOX_IMAGE');
+    expect(worker).toContain('name: ENABLE_CONTAINER_HYDRATE');
+    expect(worker).toContain('name: HYDRATE_REGISTRIES');
+    expect(worker).toContain('join "," .Values.worker.hydrateRegistries | quote');
     expect(worker).toContain('name: K8S_SANDBOX_WORKSPACE_PVC');
     expect(worker).toContain('name: SANDBOX_WORKSPACE_ROOT');
     expect(worker).toContain('persistentVolumeClaim:');
     expect(worker).toContain('claimName: {{ .Values.worker.workspacePvcName }}');
 
     expect(pdb).toContain('name: {{ .Release.Name }}-control-plane-pdb');
+  });
+
+  it('uses the 0.3.1 CLI-ready sandbox image and separates migration credentials', async () => {
+    const chart = await readChartFile('Chart.yaml');
+    const values = await readChartFile('values.yaml');
+    const migration = await readTemplate('migration-job.yaml');
+
+    expect(chart).toContain('version: 0.3.1');
+    expect(chart).toContain('appVersion: "0.3.1"');
+    expect(values).toContain('image: ghcr.io/cmzz/open-aidevos-control-plane:0.3.1');
+    expect(values).toContain('image: ghcr.io/cmzz/open-aidevos-worker:0.3.1');
+    expect(values).toContain(
+      'sandboxImage: "ghcr.io/cmzz/open-aidevos-sandbox-node-codex:0.3.1"',
+    );
+    expect(values).toContain('postgresMigrationSecretName: "aidevos-open-pg-migrator"');
+    expect(migration).toContain('name: {{ .Values.secrets.postgresMigrationSecretName }}');
+    expect(migration).not.toContain('{{ .Values.secrets.postgresSecretName }}');
+  });
+
+  it('requires shared filesystem object storage for multi-replica deployments', async () => {
+    const values = await readChartFile('values.yaml');
+    const controlPlane = await readTemplate('control-plane-deployment.yaml');
+    const worker = await readTemplate('worker-deployment.yaml');
+
+    expect(values).toContain('existingClaim: "aidevos-open-objects"');
+    expect(values).toContain('allowEphemeralMultiReplica: false');
+    for (const template of [controlPlane, worker]) {
+      expect(template).toContain('objectStore.filesystem.existingClaim');
+      expect(template).toContain('objectStore.filesystem.allowEphemeralMultiReplica');
+      expect(template).toContain(
+        'claimName: {{ .Values.objectStore.filesystem.existingClaim }}',
+      );
+    }
+    expect(controlPlane).toContain('multiple control-plane replicas');
+    expect(worker).toContain('multiple worker replicas');
   });
 
   it('grants only the worker Job and pod-log permissions required by the sandbox runtime', async () => {
@@ -281,10 +328,10 @@ describe('aidevos-open production Helm chart', () => {
     expect(rbac).toContain('verbs: ["get", "list", "watch"]');
   });
 
-  it('keeps verifier egress closed and parameterizes agent gateway egress', async () => {
+  it('keeps verifier egress closed and parameterizes agent and hydrate egress', async () => {
     const networkPolicy = await readTemplate('networkpolicy-sandbox.yaml');
 
-    expect(networkPolicy.match(/kind: NetworkPolicy/g)).toHaveLength(2);
+    expect(networkPolicy.match(/kind: NetworkPolicy/g)).toHaveLength(3);
     expect(networkPolicy).toContain('aidevos.io/role: verifier');
     expect(networkPolicy).toContain('egress: []');
     expect(networkPolicy).toContain('aidevos.io/role: agent');
@@ -298,6 +345,17 @@ describe('aidevos-open production Helm chart', () => {
     expect(networkPolicy).toContain('port: 53');
     expect(networkPolicy).toContain('port: 443');
     expect(networkPolicy).toContain('port: 4199');
+    expect(networkPolicy).toContain('name: {{ .Release.Name }}-sandbox-hydrate-mirrors-only');
+    expect(networkPolicy).toContain('aidevos.io/role: hydrate');
+    expect(networkPolicy).toContain(
+      'kubernetes.io/metadata.name: {{ .Values.networkPolicy.hydrateMirrorNamespace | quote }}',
+    );
+    expect(networkPolicy).toContain(
+      '{{ toYaml .Values.networkPolicy.hydrateMirrorPodSelector | nindent 14 }}',
+    );
+    expect(networkPolicy).toContain('{{ range .Values.networkPolicy.hydrateMirrorCidrs }}');
+    expect(networkPolicy).toContain('port: 4873');
+    expect(networkPolicy).toContain('port: 8080');
   });
 
   it('provides local kind/k3s values with dev auth, hmac attestation, and no runtime class', async () => {

@@ -1,3 +1,12 @@
+{{- $usesUnsupportedEphemeralStorage := and
+      (eq .Values.objectStore.mode "filesystem")
+      (not .Values.objectStore.filesystem.existingClaim)
+      (gt (int .Values.worker.replicas) 1)
+      (not .Values.objectStore.filesystem.allowEphemeralMultiReplica)
+-}}
+{{- if $usesUnsupportedEphemeralStorage }}
+{{- fail "objectStore.filesystem.existingClaim is required for multiple worker replicas unless objectStore.filesystem.allowEphemeralMultiReplica is true" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -40,6 +49,10 @@ spec:
               value: {{ .Values.worker.sandboxProvider | quote }}
             - name: SANDBOX_IMAGE
               value: {{ .Values.worker.sandboxImage | quote }}
+            - name: ENABLE_CONTAINER_HYDRATE
+              value: {{ .Values.worker.enableContainerHydrate | quote }}
+            - name: HYDRATE_REGISTRIES
+              value: {{ join "," .Values.worker.hydrateRegistries | quote }}
             - name: K8S_SANDBOX_WORKSPACE_PVC
               value: {{ .Values.worker.workspacePvcName | quote }}
             - name: SANDBOX_WORKSPACE_ROOT
@@ -111,7 +124,12 @@ spec:
               readOnly: true
       volumes:
         - name: aidevos-data
+          {{ if and (eq .Values.objectStore.mode "filesystem") .Values.objectStore.filesystem.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.objectStore.filesystem.existingClaim }}
+          {{ else }}
           emptyDir: {}
+          {{ end }}
         - name: tmp
           emptyDir:
             sizeLimit: 128Mi
