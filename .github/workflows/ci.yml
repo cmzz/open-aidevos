@@ -45,6 +45,9 @@ jobs:
       - name: Signed Gitea issue webhook Landing Proof self-check
         run: pnpm verify:issue-webhook-e2e -- --self-check
 
+      - name: GitHub/GitLab/Vault adapter self-check
+        run: node scripts/verify-github-adapter-live.mjs --self-check
+
       - name: Validate docker-compose.yml
         run: docker compose config --quiet
 

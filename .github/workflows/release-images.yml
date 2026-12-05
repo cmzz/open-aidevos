@@ -1,0 +1,82 @@
+name: Release — Publish GHCR Images
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional image tag override (defaults to ref name or latest)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: control-plane
+            image: open-aidevos-control-plane
+            dockerfile: deploy/images/control-plane.Dockerfile
+            build_args: ''
+          - name: worker
+            image: open-aidevos-worker
+            dockerfile: deploy/images/worker.Dockerfile
+            build_args: ''
+          - name: sandbox-node
+            image: open-aidevos-sandbox-node
+            dockerfile: deploy/images/node.Dockerfile
+            build_args: ''
+          - name: sandbox-node-codex
+            image: open-aidevos-sandbox-node-codex
+            dockerfile: deploy/images/node.Dockerfile
+            build_args: |
+              INSTALL_CODEX_CLI=true
+          - name: sandbox-node-claude
+            image: open-aidevos-sandbox-node-claude
+            dockerfile: deploy/images/node.Dockerfile
+            build_args: |
+              INSTALL_CLAUDE_CLI=true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ github.event.inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '' }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
+
+      - name: Build and push ${{ matrix.image }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ matrix.build_args }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
