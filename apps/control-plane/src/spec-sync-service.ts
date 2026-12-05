@@ -247,14 +247,13 @@ export class SpecSyncService {
       }
       if (commitExists) {
         extractedTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-spec-tree-'));
+        const tarFile = path.join(extractedTempDir, 'openspec.tar');
         try {
-          const tarBuf = execFileSync(
+          execFileSync(
             'git',
-            ['-C', repoRoot, 'archive', '--format=tar', sourceSha, 'openspec'],
-            { stdio: ['ignore', 'pipe', 'ignore'] },
+            ['-C', repoRoot, 'archive', '--format=tar', `--output=${tarFile}`, sourceSha, 'openspec'],
+            { stdio: ['ignore', 'ignore', 'ignore'] },
           );
-          const tarFile = path.join(extractedTempDir, 'openspec.tar');
-          fs.writeFileSync(tarFile, tarBuf);
           execFileSync('tar', ['-xf', tarFile, '-C', extractedTempDir], {
             stdio: ['ignore', 'ignore', 'ignore'],
           });
