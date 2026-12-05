@@ -1,7 +1,13 @@
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+export type CandidateBundleResolver = (
+  uri: string,
+  expectedSha256?: string,
+) => Promise<Buffer>;
 
 export function redactCredentials(text: string, secrets: readonly string[]): string {
   let out = text;
@@ -88,6 +94,7 @@ export function pushCandidateBundleExact(input: {
   remoteRef: string;
   expectedRemoteSha: string | null;
   expectedHeadSha: string;
+  expectedBundleDigest?: string;
   username?: string;
   token?: string;
 }): void {
@@ -101,11 +108,57 @@ export function pushCandidateBundleExact(input: {
     throw new Error(`Candidate git bundle not found at ${bundlePath}`);
   }
 
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-push-bundle-'));
+  pushCandidateBundleBytesExact({
+    bundleBytes: fs.readFileSync(bundlePath),
+    remoteUrl: input.remoteUrl,
+    remoteRef: input.remoteRef,
+    expectedRemoteSha: input.expectedRemoteSha,
+    expectedHeadSha: input.expectedHeadSha,
+    expectedBundleDigest: input.expectedBundleDigest,
+    username: input.username,
+    token: input.token,
+  });
+}
+
+export function pushCandidateBundleBytesExact(input: {
+  bundleBytes: Buffer;
+  remoteUrl: string;
+  remoteRef: string;
+  expectedRemoteSha: string | null;
+  expectedHeadSha: string;
+  expectedBundleDigest?: string;
+  username?: string;
+  token?: string;
+}): void {
+  const actualBundleDigest = crypto
+    .createHash('sha256')
+    .update(input.bundleBytes)
+    .digest('hex');
+  if (input.expectedBundleDigest && actualBundleDigest !== input.expectedBundleDigest) {
+    throw new Error(
+      `Candidate bundle digest mismatch before push: expected ${input.expectedBundleDigest}, got ${actualBundleDigest}`,
+    );
+  }
+
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-push-bundle-'));
+  fs.chmodSync(tempRoot, 0o700);
+  const bundlePath = path.join(tempRoot, 'candidate.bundle');
+  const scratch = path.join(tempRoot, 'repository.git');
+  fs.writeFileSync(bundlePath, input.bundleBytes, { mode: 0o600 });
+
   try {
     execFileSync(
       'git',
-      ['-c', 'safe.directory=*', '-c', 'core.hooksPath=/dev/null', 'clone', '--bare', bundlePath, scratch],
+      [
+        '-c',
+        'safe.directory=*',
+        '-c',
+        'core.hooksPath=/dev/null',
+        'clone',
+        '--bare',
+        bundlePath,
+        scratch,
+      ],
       {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -131,7 +184,53 @@ export function pushCandidateBundleExact(input: {
       forceWithLeaseExpected: input.expectedRemoteSha,
     });
   } finally {
-    fs.rmSync(scratch, { recursive: true, force: true });
+    fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 }
 
+export async function pushCandidateBundleFromStoreExact(input: {
+  bundleUri: string;
+  remoteUrl: string;
+  remoteRef: string;
+  expectedRemoteSha: string | null;
+  expectedHeadSha: string;
+  expectedBundleDigest?: string;
+  bundleResolver?: CandidateBundleResolver;
+  username?: string;
+  token?: string;
+}): Promise<void> {
+  if (input.bundleUri.startsWith('file://')) {
+    pushCandidateBundleExact({
+      bundleUri: input.bundleUri,
+      remoteUrl: input.remoteUrl,
+      remoteRef: input.remoteRef,
+      expectedRemoteSha: input.expectedRemoteSha,
+      expectedHeadSha: input.expectedHeadSha,
+      expectedBundleDigest: input.expectedBundleDigest,
+      username: input.username,
+      token: input.token,
+    });
+    return;
+  }
+
+  if (!input.bundleResolver) {
+    throw new Error(
+      `Candidate bundle resolver missing for non-file URI (fail-closed): ${input.bundleUri}`,
+    );
+  }
+
+  const bundleBytes = await input.bundleResolver(
+    input.bundleUri,
+    input.expectedBundleDigest,
+  );
+  pushCandidateBundleBytesExact({
+    bundleBytes,
+    remoteUrl: input.remoteUrl,
+    remoteRef: input.remoteRef,
+    expectedRemoteSha: input.expectedRemoteSha,
+    expectedHeadSha: input.expectedHeadSha,
+    expectedBundleDigest: input.expectedBundleDigest,
+    username: input.username,
+    token: input.token,
+  });
+}

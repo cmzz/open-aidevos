@@ -1,14 +1,23 @@
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {
+  ObjectStore,
+  StoredObjectRef,
+} from '@aidevos-open/evidence';
 import {
   buildAgentMissionPrompt,
   buildGatewaySettings,
+  createWorkerObjectStore,
+  materializeCandidateBundle,
   resolveGatewayEndpointForRoute,
   resolveAgentTimeoutSeconds,
+  resolveWorkerSourceRepo,
   restorePreviousGenerationCandidate,
+  uploadCandidateBundle,
 } from './index.js';
 
 const temporaryDirectories: string[] = [];
@@ -285,5 +294,146 @@ describe('restorePreviousGenerationCandidate', () => {
       }),
     ).toBe(false);
     expect(runGit(repository, ['status', '--porcelain'])).toBe('');
+  });
+});
+
+describe('worker candidate object store and source mirror', () => {
+  function createS3MockStore(): ObjectStore & {
+    objects: Map<string, Buffer>;
+  } {
+    const objects = new Map<string, Buffer>();
+    return {
+      kind: 's3',
+      objects,
+      async putBytes(key: string, data: Buffer | string): Promise<StoredObjectRef> {
+        const bytes = typeof data === 'string' ? Buffer.from(data) : data;
+        const uri = `s3://candidate-store/${key}`;
+        objects.set(uri, bytes);
+        return {
+          uri,
+          sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+          sizeBytes: bytes.byteLength,
+        };
+      },
+      async putJson(key: string, payload: unknown): Promise<StoredObjectRef> {
+        return this.putBytes(key, JSON.stringify(payload));
+      },
+      async getBytes(uri: string, expectedSha256?: string): Promise<Buffer> {
+        const bytes = objects.get(uri);
+        if (!bytes) {
+          throw new Error(`Missing mock object: ${uri}`);
+        }
+        const digest = crypto.createHash('sha256').update(bytes).digest('hex');
+        if (expectedSha256 && expectedSha256 !== digest) {
+          throw new Error(`Mock object digest mismatch: ${uri}`);
+        }
+        return bytes;
+      },
+      async getJson<T = Record<string, unknown>>(
+        uri: string,
+        expectedSha256?: string,
+      ): Promise<T> {
+        const bytes = await this.getBytes(uri, expectedSha256);
+        return JSON.parse(bytes.toString('utf8')) as T;
+      },
+    };
+  }
+
+  it('selects S3 or filesystem storage from worker environment', () => {
+    const temporaryRoot = makeTemporaryDirectory();
+    const config = { objectStoreRoot: path.join(temporaryRoot, 'objects') };
+
+    const filesystemStore = createWorkerObjectStore(config, {});
+    expect(filesystemStore.kind).toBe('filesystem');
+    expect(fs.existsSync(config.objectStoreRoot)).toBe(true);
+
+    const s3Store = createWorkerObjectStore(config, {
+      OBJECT_STORE_ENDPOINT: 'http://object-store.test',
+      OBJECT_STORE_BUCKET: 'candidate-store',
+      OBJECT_STORE_ACCESS_KEY: 'access-key',
+      OBJECT_STORE_SECRET_KEY: 'secret-key',
+    });
+    expect(s3Store.kind).toBe('s3');
+  });
+
+  it('round-trips candidate bundle bytes through an s3 mock ObjectStore', async () => {
+    const temporaryRoot = makeTemporaryDirectory();
+    const bundlePath = path.join(temporaryRoot, 'candidate.bundle');
+    const materializedPath = path.join(temporaryRoot, 'materialized.bundle');
+    const bundleBytes = Buffer.from('git bundle payload');
+    fs.writeFileSync(bundlePath, bundleBytes);
+    const store = createS3MockStore();
+
+    const uploaded = await uploadCandidateBundle(store, 'run-1', 2, bundlePath);
+    expect(uploaded).toMatchObject({
+      uri: 's3://candidate-store/bundles/run-1-g2.bundle',
+      sha256: crypto.createHash('sha256').update(bundleBytes).digest('hex'),
+      sizeBytes: bundleBytes.byteLength,
+    });
+
+    await materializeCandidateBundle(
+      store,
+      uploaded.uri,
+      uploaded.sha256,
+      materializedPath,
+    );
+    expect(fs.readFileSync(materializedPath)).toEqual(bundleBytes);
+
+    await expect(
+      materializeCandidateBundle(
+        store,
+        uploaded.uri,
+        '0'.repeat(64),
+        path.join(temporaryRoot, 'rejected.bundle'),
+      ),
+    ).rejects.toThrow(/digest mismatch/i);
+  });
+
+  it('prefers an on-disk source repo and falls back to a managed bare mirror', () => {
+    const temporaryRoot = makeTemporaryDirectory();
+    const localRepoPath = path.join(temporaryRoot, 'local-repo');
+    fs.mkdirSync(localRepoPath, { recursive: true });
+
+    expect(
+      resolveWorkerSourceRepo({
+        project: {
+          forgeKind: 'github',
+          forgeInstance: 'github.com',
+          forgeRepoId: 'acme/app',
+          localRepoPath,
+        },
+        mirrorRoot: path.join(temporaryRoot, 'mirrors'),
+      }),
+    ).toBe(localRepoPath);
+
+    const mirrorDir = path.join(temporaryRoot, 'mirrors', 'github', 'acme', 'app.git');
+    const syncManagedBareMirror = vi.fn(() => ({
+      mirrorDir,
+      remoteUrl: 'https://github.com/acme/app.git',
+      headSha: 'a'.repeat(40),
+    }));
+    const sourceRepo = resolveWorkerSourceRepo({
+      project: {
+        forgeKind: 'github',
+        forgeInstance: 'github.com',
+        forgeRepoId: 'acme/app',
+        localRepoPath: path.join(temporaryRoot, 'missing-repo'),
+      },
+      mirrorRoot: path.join(temporaryRoot, 'mirrors'),
+      token: 'clone-secret',
+      syncManagedBareMirror,
+    });
+
+    expect(sourceRepo).toBe(mirrorDir);
+    expect(syncManagedBareMirror).toHaveBeenCalledWith({
+      mirrorRoot: path.join(temporaryRoot, 'mirrors'),
+      forgeKind: 'github',
+      forgeInstance: 'github.com',
+      forgeRepoId: 'acme/app',
+      defaultBranch: undefined,
+      token: 'clone-secret',
+      remoteUrlOverride: undefined,
+    });
+    expect(sourceRepo).not.toContain('clone-secret');
   });
 });
