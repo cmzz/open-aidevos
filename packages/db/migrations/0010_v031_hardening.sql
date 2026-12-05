@@ -5,9 +5,25 @@ ALTER TABLE oidc_pkce_states
   ADD COLUMN IF NOT EXISTS browser_binding_hash text;
 
 ALTER TABLE delivery_plan_items
-  ADD COLUMN IF NOT EXISTS spec_run_id uuid REFERENCES runs(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS spec_run_id uuid,
   ADD COLUMN IF NOT EXISTS published_head_sha text,
   ADD COLUMN IF NOT EXISTS published_review_url text;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'delivery_plan_items_org_spec_run_fkey'
+  ) THEN
+    ALTER TABLE delivery_plan_items
+      ADD CONSTRAINT delivery_plan_items_org_spec_run_fkey
+      FOREIGN KEY (org_id, spec_run_id)
+      REFERENCES runs(org_id, id)
+      ON DELETE SET NULL;
+  END IF;
+END
+$$;
 
 ALTER TABLE delivery_plans
   ALTER COLUMN initiated_by_user_id DROP NOT NULL;

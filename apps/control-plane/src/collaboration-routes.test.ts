@@ -150,6 +150,16 @@ describe('058a Human-AI Collaboration APIs', () => {
         url: '/api/v1/requirements/missing-requirement/defects',
         payload: { title: 'Requirement defect', body: 'Needs review' },
       },
+      {
+        method: 'POST' as const,
+        url: '/api/v1/requirements/missing-requirement/defects/missing-defect/comments',
+        payload: { body: 'Defect comment' },
+      },
+      {
+        method: 'POST' as const,
+        url: '/api/v1/requirements/missing-requirement/defects/missing-defect/attachments',
+        payload: { attachments: [] },
+      },
     ];
 
     try {
@@ -192,6 +202,55 @@ describe('058a Human-AI Collaboration APIs', () => {
       await Promise.all([localApp.close(), oidcApp.close()]);
       fs.rmSync(localObjectStoreRoot, { recursive: true, force: true });
       fs.rmSync(oidcObjectStoreRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('allows maintainers to mutate collaboration resources while approval stays approver-only', async () => {
+    const accountRepository = createAccountRepository();
+    const maintainer = await accountRepository.createMember({
+      orgId: '00000000-0000-0000-0000-000000000001',
+      email: 'maintainer@example.test',
+      displayName: 'Maintainer',
+      role: 'maintainer',
+      passwordHash: null,
+    });
+    const sessionToken = generateSessionToken();
+    await accountRepository.createSession({
+      userId: maintainer.user.id,
+      activeOrgId: maintainer.membership.orgId,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    });
+    const app = buildControlPlaneApp({
+      authMode: 'local',
+      accountRepository,
+      objectStoreRoot: fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-maintainer-')),
+    });
+    const headers = { cookie: serializeSessionCookie(sessionToken) };
+    try {
+      const comment = await app.inject({
+        method: 'POST',
+        url: '/api/v1/runs/missing-run/comments',
+        headers,
+        payload: { generation: 1, filePath: 'src/review.ts', lineNumber: 1, body: 'Maintainer comment' },
+      });
+      expect(comment.statusCode).not.toBe(403);
+      const defectComment = await app.inject({
+        method: 'POST',
+        url: '/api/v1/requirements/missing-requirement/defects/missing-defect/comments',
+        headers,
+        payload: { body: 'Maintainer defect comment' },
+      });
+      expect(defectComment.statusCode).not.toBe(403);
+      const approve = await app.inject({
+        method: 'POST',
+        url: '/api/v1/runs/missing-run/approve',
+        headers,
+        payload: {},
+      });
+      expect(approve.statusCode).toBe(403);
+    } finally {
+      await app.close();
     }
   });
 
