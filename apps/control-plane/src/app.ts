@@ -156,6 +156,13 @@ import {
   type TriageCapacityPolicyOverrides,
   type TrackerWebhookSecrets,
 } from './tracker-routes.js';
+import {
+  ControlPlaneMetrics,
+  PersistentRunLogStore,
+  TokenBudgetTracker,
+  resolveTraceContext,
+  type TraceContext,
+} from './observability.js';
 
 export interface ControlPlaneOptions {
   authMode?: 'oidc' | 'local' | 'dev';
@@ -231,6 +238,21 @@ function selectHighestEnterpriseRole(roles: EnterpriseRole[]): EnterpriseRole {
     (highest, role) => (priority[role] > priority[highest] ? role : highest),
     'viewer',
   );
+}
+
+function reportedTokenUsage(tokenUsage: {
+  totalTokens?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+} | undefined): number | null {
+  const validTokens = (value: number | undefined): number | null =>
+    Number.isSafeInteger(value) && (value ?? -1) >= 0 ? (value as number) : null;
+  const totalTokens = validTokens(tokenUsage?.totalTokens);
+  if (totalTokens !== null) return totalTokens;
+  const promptTokens = validTokens(tokenUsage?.promptTokens);
+  const completionTokens = validTokens(tokenUsage?.completionTokens);
+  if (promptTokens === null && completionTokens === null) return null;
+  return (promptTokens ?? 0) + (completionTokens ?? 0);
 }
 
 function readOidcProfileClaims(
@@ -1052,18 +1074,23 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
   const webhookSecrets = options.webhookSecrets ?? {};
   const processedWebhookDeliveries = new Set<string>();
 
-  // Lightweight Prometheus counters (013/014)
-  const metrics = {
-    runsDispatched: 0,
-    prsPublished: 0,
-    webhooksReceived: 0,
-    workerClaims: 0,
-    leaseReaps: 0,
-  };
+  const metrics = new ControlPlaneMetrics();
+  const tokenBudgetTracker = new TokenBudgetTracker();
+  const runLogStore = new PersistentRunLogStore(
+    objectStore,
+    objectStore.kind === 'filesystem'
+      ? {
+          resolveObjectUri: (key) => `file://${path.resolve(objectStoreRoot, key)}`,
+        }
+      : {},
+  );
+  const dailyTokenBudgets = new Map<string, number>();
+  const traceContexts = new WeakMap<object, TraceContext>();
+  const requestStartedAt = new WeakMap<object, bigint>();
 
   const reapExpiredLeasesInternal = async (): Promise<LeaseReapResult> => {
     const out = await orchestrator.reapExpiredLeases();
-    metrics.leaseReaps += out.reapedTaskIds.length + out.pgReaped;
+    metrics.incrementLeaseReaps(out.reapedTaskIds.length + out.pgReaped);
     return out;
   };
 
@@ -1085,11 +1112,26 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     }
   >();
   const eventBus = new EventEmitter();
-  const runLogs = new Map<string, { entries: Record<string, unknown>[]; bytes: number }>();
   eventBus.setMaxListeners(200);
 
   function emitOrgEvent(orgId: string, type: string, payload: Record<string, unknown>): void {
     eventBus.emit(`org:${orgId}`, { type, payload, timestamp: new Date().toISOString() });
+  }
+
+  async function resolveDailyTokenBudget(orgId: string): Promise<number | undefined> {
+    const configured = dailyTokenBudgets.get(orgId);
+    if (configured !== undefined) return configured;
+    if (!pgPool) return undefined;
+    return withOrgTransaction(pgPool, orgId, async (client) => {
+      const result = await client.query<{ dailyTokenBudget: string | null }>(
+        `SELECT org_settings.settings->'engineeringCapacityPolicy'->>'dailyTokenBudget' AS "dailyTokenBudget"
+         FROM org_settings
+         WHERE org_id = $1`,
+        [orgId],
+      );
+      const value = Number(result.rows[0]?.dailyTokenBudget);
+      return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+    });
   }
 
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
@@ -1115,6 +1157,24 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     }
     return JSON.stringify(reqBody ?? {});
   }
+
+  app.addHook('onRequest', async (request, reply) => {
+    const traceContext = resolveTraceContext(request.headers.traceparent);
+    traceContexts.set(request, traceContext);
+    requestStartedAt.set(request, process.hrtime.bigint());
+    reply.header('traceparent', traceContext.traceparent);
+  });
+
+  app.addHook('onSend', async (request, reply, payload) => {
+    const traceContext = traceContexts.get(request) ?? resolveTraceContext(request.headers.traceparent);
+    const startedAt = requestStartedAt.get(request);
+    const durationMs = startedAt === undefined
+      ? 0
+      : Number(process.hrtime.bigint() - startedAt) / 1_000_000;
+    metrics.recordHttpRequest(request.method, reply.statusCode, durationMs);
+    reply.header('traceparent', traceContext.traceparent);
+    return payload;
+  });
 
   const resolveProjectToken = async (
     forgeKind: ForgeKind,
@@ -1492,6 +1552,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     registerTemplate: (orgId, definition) => orchestrator.registerTemplate(orgId, definition),
     listTemplates: (orgId) => orchestrator.listTemplates(orgId),
     applyCapacityPolicy: (orgId, policy) => {
+      dailyTokenBudgets.set(orgId, policy.dailyTokenBudget);
       memScheduler.setOrgQuota(orgId, {
         maxActiveTasks: policy.maxConcurrentTasks,
         maxQueuedRuns: policy.maxConcurrentRuns,
@@ -1782,24 +1843,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
   }));
 
   app.get('/metrics', async (_req, reply) => {
-    const lines = [
-      '# HELP aidevos_runs_dispatched_total Total delivery runs dispatched',
-      '# TYPE aidevos_runs_dispatched_total counter',
-      `aidevos_runs_dispatched_total ${metrics.runsDispatched}`,
-      '# HELP aidevos_prs_published_total Total verified PRs/MRs published',
-      '# TYPE aidevos_prs_published_total counter',
-      `aidevos_prs_published_total ${metrics.prsPublished}`,
-      '# HELP aidevos_webhooks_received_total Total verified Forge webhooks processed',
-      '# TYPE aidevos_webhooks_received_total counter',
-      `aidevos_webhooks_received_total ${metrics.webhooksReceived}`,
-      '# HELP aidevos_worker_claims_total Total worker task claims',
-      '# TYPE aidevos_worker_claims_total counter',
-      `aidevos_worker_claims_total ${metrics.workerClaims}`,
-      '# HELP aidevos_lease_reaps_total Total expired task leases reaped',
-      '# TYPE aidevos_lease_reaps_total counter',
-      `aidevos_lease_reaps_total ${metrics.leaseReaps}`,
-    ];
-    return reply.type('text/plain; version=0.0.4').send(`${lines.join('\n')}\n`);
+    return reply.type('text/plain; version=0.0.4').send(metrics.formatPrometheus());
   });
 
   app.get('/api/v1/auth/me', async (request) => {
@@ -2367,11 +2411,20 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
 
   app.get('/api/v1/capacity', async (request) => {
     const orgId = resolveOrgId(request);
+    const dailyTokenBudget = await resolveDailyTokenBudget(orgId);
+    const dailyTokensUsed = tokenBudgetTracker.getDailyUsage(orgId);
+    const dailyTokenTelemetry =
+      dailyTokenBudget !== undefined || dailyTokensUsed > 0
+        ? { dailyTokensUsed }
+        : {};
 
     if (!pgPool) {
       const runs = await orchestrator.listRuns(orgId);
       return {
-        quotaPolicies: [DEFAULT_CAPACITY_POLICY],
+        quotaPolicies: [{
+          ...DEFAULT_CAPACITY_POLICY,
+          ...(dailyTokenBudget === undefined ? {} : { dailyTokenBudget }),
+        }],
         activeRuns: runs.filter((run) =>
           run.state === 'running' ||
           run.state === 'publishing' ||
@@ -2379,6 +2432,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
         ).length,
         queuedRuns: runs.filter((run) => run.state === 'queued').length,
         activeLocks: [],
+        ...dailyTokenTelemetry,
       };
     }
 
@@ -2433,8 +2487,12 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
               maxQueuedRuns: row.max_queued_runs,
               maxCpuMillis: row.max_cpu_millis,
               maxMemoryMib: row.max_memory_mib,
+              ...(dailyTokenBudget === undefined ? {} : { dailyTokenBudget }),
             }))
-          : [DEFAULT_CAPACITY_POLICY],
+          : [{
+              ...DEFAULT_CAPACITY_POLICY,
+              ...(dailyTokenBudget === undefined ? {} : { dailyTokenBudget }),
+            }],
         activeRuns:
           (runCounts.get('running') ?? 0) +
           (runCounts.get('publishing') ?? 0) +
@@ -2450,6 +2508,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
               ? row.lease_until.toISOString()
               : String(row.lease_until),
         })),
+        ...dailyTokenTelemetry,
       };
     });
   });
@@ -2803,6 +2862,15 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
       templateSlug: body.templateSlug,
     });
     if (!template) return reply.code(404).send({ error: 'template_not_found' });
+    const dailyTokenBudget = await resolveDailyTokenBudget(orgId);
+    if (!tokenBudgetTracker.checkBudget(orgId, dailyTokenBudget)) {
+      metrics.incrementTokenBudgetRejections();
+      return reply.code(429).send({
+        error: 'daily_token_budget_exceeded',
+        dailyTokensUsed: tokenBudgetTracker.getDailyUsage(orgId),
+        dailyTokenBudget,
+      });
+    }
 
     try {
       const specVerificationCommands =
@@ -2858,7 +2926,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
         if (detail) applyGatewayRoutingToTaskInputs(detail.tasks, gatewayRouting);
       }
       if (created.created) {
-        metrics.runsDispatched += 1;
+        metrics.incrementRunsDispatched();
         emitOrgEvent(orgId, 'run_created', { runId: created.run.id, specChangeKey: spec.changeKey });
       }
       return reply.code(created.created ? 201 : 200).send(created);
@@ -2897,6 +2965,18 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
 
     const template = await orchestrator.findTemplate(orgId, { templateSlug: body.templateSlug });
     if (!template) return reply.code(404).send({ error: 'template_not_found' });
+    const dispatchableSpecs = selectedSpecs.filter((spec) => spec.state === 'frozen');
+    if (dispatchableSpecs.length > 0) {
+      const dailyTokenBudget = await resolveDailyTokenBudget(orgId);
+      if (!tokenBudgetTracker.checkBudget(orgId, dailyTokenBudget)) {
+        metrics.incrementTokenBudgetRejections();
+        return reply.code(429).send({
+          error: 'daily_token_budget_exceeded',
+          dailyTokensUsed: tokenBudgetTracker.getDailyUsage(orgId),
+          dailyTokenBudget,
+        });
+      }
+    }
 
     const specInputs: OpenSpecInput[] = selectedSpecs.map((s) => ({
       changeKey: s.changeKey,
@@ -2920,7 +3000,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     const waveRunsMap = new Map<number, string[]>();
     const dispatched = [];
 
-    for (const spec of selectedSpecs.filter((s) => s.state === 'frozen')) {
+    for (const spec of dispatchableSpecs) {
       const waveIdx = waveIndexByChange.get(spec.changeKey) ?? 1;
       const specVerificationCommands =
         template.slug !== 'compose-demo' && spec.verificationCommands?.length
@@ -2975,7 +3055,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
         const detail = memScheduler.getRun(orgId, created.run.id);
         if (detail) applyGatewayRoutingToTaskInputs(detail.tasks, gatewayRouting);
       }
-      metrics.runsDispatched += 1;
+      metrics.incrementRunsDispatched();
       dispatched.push(created.run);
       const list = waveRunsMap.get(waveIdx) ?? [];
       list.push(created.run.id);
@@ -3282,7 +3362,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
       }
     }
 
-    metrics.prsPublished += 1;
+    metrics.incrementPrsPublished();
     return pullRequest;
   }
 
@@ -3459,7 +3539,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
       leaseSeconds: body.leaseSeconds,
     });
     if (!claimed) return { claimed: null };
-    metrics.workerClaims += 1;
+    metrics.incrementWorkerClaims();
     const project = await specStore.getProject(claimed.run.orgId, claimed.run.projectId);
     const evidence = await publisher.listEvidenceDurable(
       claimed.run.orgId,
@@ -3639,15 +3719,10 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
       [...fields, 'generation', 'leaseEpoch'].map((key) => [key, body[key]]),
     );
     entry.timestamp = new Date().toISOString();
+    entry.traceId = traceContexts.get(request)?.traceId ?? resolveTraceContext().traceId;
     const bytes = Buffer.byteLength(JSON.stringify(entry), 'utf8');
     if (bytes > 64 * 1024) return reply.code(413).send({ error: 'worker_log_too_large' });
-    const buffer = runLogs.get(runId) ?? { entries: [], bytes: 0 };
-    buffer.entries.push(entry);
-    buffer.bytes += bytes;
-    while (buffer.entries.length > 200 || buffer.bytes > 64 * 1024) {
-      buffer.bytes -= Buffer.byteLength(JSON.stringify(buffer.entries.shift()!), 'utf8');
-    }
-    runLogs.set(runId, buffer);
+    await runLogStore.append(orgId, runId, entry);
     emitOrgEvent(orgId, 'task_log', entry);
     return { ok: true };
   });
@@ -3656,7 +3731,10 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     const orgId = resolveOrgId(request);
     const detail = await orchestrator.getRun(orgId, request.params.id);
     if (!detail) return reply.code(404).send({ error: 'run_not_found' });
-    return { runId: detail.run.id, entries: runLogs.get(detail.run.id)?.entries ?? [] };
+    return {
+      runId: detail.run.id,
+      entries: await runLogStore.getEntries(orgId, detail.run.id),
+    };
   });
 
   app.post('/api/v1/worker/heartbeat', async (request, reply) => {
@@ -3692,6 +3770,11 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
       bundleUri?: string;
       exitCode?: number;
       output?: Record<string, unknown>;
+      tokenUsage?: {
+        totalTokens?: number;
+        promptTokens?: number;
+        completionTokens?: number;
+      };
     }>(request.body);
 
     const preDetail = await orchestrator.getRun(body.orgId, body.runId);
@@ -3715,6 +3798,11 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
 
     const res = await orchestrator.completeTask(body);
     if (!res.ok) return reply.code(409).send(res);
+    const tokensConsumed = reportedTokenUsage(body.tokenUsage);
+    if (tokensConsumed !== null) {
+      tokenBudgetTracker.recordUsage(body.orgId, tokensConsumed);
+      metrics.recordTokenUsage(body.orgId, tokensConsumed);
+    }
 
     const detail = await orchestrator.getRun(body.orgId, body.runId);
     const task = detail?.tasks.find((t) => t.id === body.taskId);
@@ -4967,7 +5055,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
           rawBody: rawBodyOf(request.body),
           secret,
         });
-        metrics.webhooksReceived += 1;
+        metrics.incrementWebhooksReceived();
 
         const deliveryEventKey = `webhook:${event.forgeKind}:${event.repoId}:${event.deliveryId}`;
         if (!pgPool) {
