@@ -21,7 +21,8 @@ Running `aidevos-open` in production Kubernetes clusters requires four missing K
    - Update `templates/control-plane-deployment.yaml` to mount a writable `emptyDir` at `/var/lib/aidevos` (plus `OBJECT_STORE_ROOT` / `MIRROR_ROOT`) and conditionally bind `OIDC_*` browser PKCE, `VAULT_*`, and S3 `OBJECT_STORE_*` env vars.
    - Update `templates/worker-deployment.yaml` to mount a writable `emptyDir` at `/var/lib/aidevos` (for worker-local mirror sync) and conditionally bind S3 `OBJECT_STORE_*` env vars (strictly never binding `DATABASE_URL`, `VAULT_TOKEN`, or `OIDC_CLIENT_SECRET`).
    - Add `templates/migration-job.yaml` (Helm `pre-install,pre-upgrade` hook Job running `node packages/db/dist/migrate.js` with `runAsNonRoot: true`, `CapDrop: ALL`), `templates/workspace-pvc.yaml`, and `templates/ingress.yaml`.
-4. **Tests (`packages/sandbox/src/k8s-provider.test.ts`, `packages/openspec/src/docs-guard.test.ts`)**:
+4. **Tests (`packages/sandbox/src/k8s-provider.test.ts`, `packages/sandbox/src/helm-chart.test.ts`, `scripts/verify-k8s-kind-smoke.mjs`, `packages/openspec/src/docs-guard.test.ts`)**:
+   - Update `scripts/verify-k8s-kind-smoke.mjs` (`verifyChartInputs`) to expect `Chart.yaml` version `0.3.0` and `values.yaml` `worker.sandboxImage` `'ghcr.io/cmzz/open-aidevos-sandbox-node:0.3.0'` (while keeping `values-kind.yaml` on `'node:22-alpine'`), and verify the new templates in `packages/sandbox/src/helm-chart.test.ts` (including rendering with `ingress.enabled=true` and `persistence.workspacePvc.create=true`).
    - Add unit tests in `k8s-provider.test.ts` verifying:
      - `K8sHttpApiTransport` loads `caCertPem` / `serviceAccountCaPath` and verifies HTTPS against a local self-signed TLS server using the provided CA cert (rejecting without the CA cert!).
      - `buildKubernetesSandboxJobManifest` mounts `corp-ca` ConfigMap and sets `NODE_EXTRA_CA_CERTS` + `LLM_GATEWAY_CA_BUNDLE` when `caBundleConfigMap` is configured.
@@ -31,6 +32,8 @@ Running `aidevos-open` in production Kubernetes clusters requires four missing K
 ## Target Paths
 - `packages/sandbox/src/k8s-provider.ts`
 - `packages/sandbox/src/k8s-provider.test.ts`
+- `packages/sandbox/src/helm-chart.test.ts`
+- `scripts/verify-k8s-kind-smoke.mjs`
 - `deploy/k8s/helm/aidevos-open/values.yaml`
 - `deploy/k8s/helm/aidevos-open/templates/control-plane-deployment.yaml`
 - `deploy/k8s/helm/aidevos-open/templates/worker-deployment.yaml`
@@ -44,6 +47,7 @@ Running `aidevos-open` in production Kubernetes clusters requires four missing K
 - `pnpm typecheck`
 - `pnpm --filter @aidevos-open/sandbox test`
 - `pnpm --filter @aidevos-open/openspec test`
+- `node scripts/verify-k8s-kind-smoke.mjs --self-check`
 
 ## Acceptance Criteria
 - [ ] `K8sHttpApiTransport` loads `/var/run/secrets/kubernetes.io/serviceaccount/ca.crt` (or explicit `caCertPem`) and verifies in-cluster HTTPS requests strictly (`rejectUnauthorized: true`) without insecure TLS bypasses.
