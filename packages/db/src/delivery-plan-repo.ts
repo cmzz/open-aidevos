@@ -78,10 +78,31 @@ export interface DeliveryPlanWithItems {
   items: DeliveryPlanItem[];
 }
 
+export interface UpdateDeliveryPlanItemInput {
+  orgId: string;
+  itemId: string;
+  state?: DeliveryPlanItemState;
+  issueIntakeId?: string | null;
+  specId?: string | null;
+  implRunId?: string | null;
+  pinnedUpstreamRefs?: Array<Record<string, unknown>>;
+}
+
 export interface DeliveryPlanRepository {
   createPlan(input: CreateDeliveryPlanInput): Promise<DeliveryPlanWithItems>;
   listPlans(orgId: string, options?: { productId?: string; requirementId?: string }): Promise<DeliveryPlanWithItems[]>;
   getPlan(orgId: string, planId: string): Promise<DeliveryPlanWithItems | null>;
+  updatePlanItem(input: UpdateDeliveryPlanItemInput): Promise<DeliveryPlanItem | null>;
+  updatePlanState(
+    orgId: string,
+    planId: string,
+    state: DeliveryPlanState,
+  ): Promise<DeliveryPlan | null>;
+  findItemsByRunId(orgId: string, runId: string): Promise<DeliveryPlanItem[]>;
+  findItemsByIssueIntakeId(
+    orgId: string,
+    issueIntakeId: string,
+  ): Promise<DeliveryPlanItem[]>;
   markUpstreamStaleForRequirement(orgId: string, requirementId: string, latestSnapshotId: string): Promise<number>;
 }
 
@@ -199,16 +220,28 @@ export class PgDeliveryPlanRepository implements DeliveryPlanRepository {
         `SELECT * FROM delivery_plans WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC`,
         params,
       );
+      const planIds = plansRes.rows.map((row) => String((row as Record<string, unknown>).id));
+      const itemsByPlanId = new Map<string, DeliveryPlanItem[]>();
+      if (planIds.length > 0) {
+        const itemsRes = await client.query(
+          `SELECT * FROM delivery_plan_items
+           WHERE org_id = $1 AND plan_id = ANY($2::uuid[])
+           ORDER BY wave_index ASC, project_id ASC`,
+          [orgId, planIds],
+        );
+        for (const row of itemsRes.rows) {
+          const item = mapItem(row as Record<string, unknown>);
+          const items = itemsByPlanId.get(item.planId) ?? [];
+          items.push(item);
+          itemsByPlanId.set(item.planId, items);
+        }
+      }
       const results: DeliveryPlanWithItems[] = [];
       for (const row of plansRes.rows) {
         const plan = mapPlan(row as Record<string, unknown>);
-        const itemsRes = await client.query(
-          `SELECT * FROM delivery_plan_items WHERE org_id = $1 AND plan_id = $2 ORDER BY wave_index ASC, project_id ASC`,
-          [orgId, plan.id],
-        );
         results.push({
           plan,
-          items: itemsRes.rows.map((r) => mapItem(r as Record<string, unknown>)),
+          items: itemsByPlanId.get(plan.id) ?? [],
         });
       }
       return results;
@@ -231,6 +264,84 @@ export class PgDeliveryPlanRepository implements DeliveryPlanRepository {
         plan,
         items: itemsRes.rows.map((r) => mapItem(r as Record<string, unknown>)),
       };
+    });
+  }
+
+  async updatePlanItem(
+    input: UpdateDeliveryPlanItemInput,
+  ): Promise<DeliveryPlanItem | null> {
+    const assignments = ['updated_at = now()'];
+    const params: unknown[] = [input.orgId, input.itemId];
+    const addAssignment = (column: string, value: unknown): void => {
+      params.push(value);
+      assignments.push(`${column} = $${params.length}`);
+    };
+
+    if (input.state !== undefined) addAssignment('state', input.state);
+    if ('issueIntakeId' in input) {
+      addAssignment('issue_intake_id', input.issueIntakeId ?? null);
+    }
+    if ('specId' in input) addAssignment('spec_id', input.specId ?? null);
+    if ('implRunId' in input) addAssignment('impl_run_id', input.implRunId ?? null);
+    if ('pinnedUpstreamRefs' in input) {
+      addAssignment('pinned_upstream_refs', JSON.stringify(input.pinnedUpstreamRefs ?? []));
+    }
+
+    return withOrgTransaction(this.pool, input.orgId, async (client) => {
+      const result = await client.query<Record<string, unknown>>(
+        `UPDATE delivery_plan_items
+         SET ${assignments.join(', ')}
+         WHERE org_id = $1 AND id = $2
+         RETURNING *`,
+        params,
+      );
+      const row = result.rows[0];
+      return row ? mapItem(row) : null;
+    });
+  }
+
+  async updatePlanState(
+    orgId: string,
+    planId: string,
+    state: DeliveryPlanState,
+  ): Promise<DeliveryPlan | null> {
+    return withOrgTransaction(this.pool, orgId, async (client) => {
+      const result = await client.query<Record<string, unknown>>(
+        `UPDATE delivery_plans
+         SET state = $3, updated_at = now()
+         WHERE org_id = $1 AND id = $2
+         RETURNING *`,
+        [orgId, planId, state],
+      );
+      const row = result.rows[0];
+      return row ? mapPlan(row) : null;
+    });
+  }
+
+  async findItemsByRunId(orgId: string, runId: string): Promise<DeliveryPlanItem[]> {
+    return withOrgTransaction(this.pool, orgId, async (client) => {
+      const result = await client.query<Record<string, unknown>>(
+        `SELECT * FROM delivery_plan_items
+         WHERE org_id = $1 AND impl_run_id = $2
+         ORDER BY wave_index ASC, project_id ASC`,
+        [orgId, runId],
+      );
+      return result.rows.map(mapItem);
+    });
+  }
+
+  async findItemsByIssueIntakeId(
+    orgId: string,
+    issueIntakeId: string,
+  ): Promise<DeliveryPlanItem[]> {
+    return withOrgTransaction(this.pool, orgId, async (client) => {
+      const result = await client.query<Record<string, unknown>>(
+        `SELECT * FROM delivery_plan_items
+         WHERE org_id = $1 AND issue_intake_id = $2
+         ORDER BY wave_index ASC, project_id ASC`,
+        [orgId, issueIntakeId],
+      );
+      return result.rows.map(mapItem);
     });
   }
 
@@ -321,6 +432,68 @@ export class InMemoryDeliveryPlanRepository implements DeliveryPlanRepository {
       plan: { ...plan },
       items: (this.items.get(`${orgId}:${planId}`) ?? []).map((i) => ({ ...i })),
     };
+  }
+
+  async updatePlanItem(
+    input: UpdateDeliveryPlanItemInput,
+  ): Promise<DeliveryPlanItem | null> {
+    for (const [planKey, planItems] of this.items.entries()) {
+      if (!planKey.startsWith(`${input.orgId}:`)) continue;
+      const index = planItems.findIndex((item) => item.id === input.itemId);
+      if (index < 0) continue;
+      const current = planItems[index]!;
+      const updated: DeliveryPlanItem = {
+        ...current,
+        state: input.state ?? current.state,
+        issueIntakeId: 'issueIntakeId' in input
+          ? input.issueIntakeId ?? null
+          : current.issueIntakeId,
+        specId: 'specId' in input ? input.specId ?? null : current.specId,
+        implRunId: 'implRunId' in input ? input.implRunId ?? null : current.implRunId,
+        pinnedUpstreamRefs: 'pinnedUpstreamRefs' in input
+          ? (input.pinnedUpstreamRefs ?? []).map((ref) => ({ ...ref }))
+          : current.pinnedUpstreamRefs.map((ref) => ({ ...ref })),
+        updatedAt: new Date().toISOString(),
+      };
+      planItems[index] = updated;
+      return { ...updated, pinnedUpstreamRefs: updated.pinnedUpstreamRefs.map((ref) => ({ ...ref })) };
+    }
+    return null;
+  }
+
+  async updatePlanState(
+    orgId: string,
+    planId: string,
+    state: DeliveryPlanState,
+  ): Promise<DeliveryPlan | null> {
+    const plan = this.plans.get(`${orgId}:${planId}`);
+    if (!plan) return null;
+    plan.state = state;
+    plan.updatedAt = new Date().toISOString();
+    return { ...plan };
+  }
+
+  async findItemsByRunId(orgId: string, runId: string): Promise<DeliveryPlanItem[]> {
+    return [...this.items.values()]
+      .flat()
+      .filter((item) => item.orgId === orgId && item.implRunId === runId)
+      .sort((left, right) =>
+        left.waveIndex - right.waveIndex || left.projectId.localeCompare(right.projectId),
+      )
+      .map((item) => ({ ...item }));
+  }
+
+  async findItemsByIssueIntakeId(
+    orgId: string,
+    issueIntakeId: string,
+  ): Promise<DeliveryPlanItem[]> {
+    return [...this.items.values()]
+      .flat()
+      .filter((item) => item.orgId === orgId && item.issueIntakeId === issueIntakeId)
+      .sort((left, right) =>
+        left.waveIndex - right.waveIndex || left.projectId.localeCompare(right.projectId),
+      )
+      .map((item) => ({ ...item }));
   }
 
   async markUpstreamStaleForRequirement(

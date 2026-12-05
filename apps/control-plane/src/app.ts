@@ -141,6 +141,7 @@ import {
   registerRequirementRoutes,
   type RequirementAccessResolution,
 } from './requirement-routes.js';
+import { DeliveryPlanOrchestrator } from './delivery-plan-orchestrator.js';
 import { registerDeliveryPlanRoutes } from './delivery-plan-routes.js';
 import {
   registerCollaborationRoutes,
@@ -1248,10 +1249,33 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     previewOrigin: process.env.PREVIEW_ORIGIN || undefined,
   });
 
+  const deliveryPlanOrchestrator = new DeliveryPlanOrchestrator({
+    deliveryPlanRepository,
+    requirementRepository,
+    issueIntakeRepository,
+    dispatchSpecAuthoringItem: async ({ orgId, item, issueIntake, actor }) => {
+      const project = await specStore.getProject(orgId, item.projectId);
+      if (!project) {
+        throw Object.assign(new Error('Delivery plan project was not found'), {
+          statusCode: 404,
+          code: 'DELIVERY_PLAN_PROJECT_NOT_FOUND',
+        });
+      }
+      const baseSha = await resolveIssueBaseSha(project);
+      return enqueueSpecAuthoringRun({
+        intake: issueIntake,
+        project,
+        baseSha,
+        actor,
+      });
+    },
+  });
+
   registerDeliveryPlanRoutes(app, {
     deliveryPlanRepository,
     productRepository,
     requirementRepository,
+    orchestrator: deliveryPlanOrchestrator,
     resolveOrgId,
     resolveRole: resolveRequirementRole,
     resolveUserId: (request) => requestAuth.get(request)?.userId ?? null,
@@ -2919,6 +2943,14 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       adapter,
       actorSubject: input.actor,
     });
+    await deliveryPlanOrchestrator.handleRunLifecycleEvent({
+      orgId: input.orgId,
+      runId: input.runId,
+      kind: 'pr_attested',
+      headSha: pullRequest.headSha,
+      reviewUrl: pullRequest.url,
+      actor: input.actor,
+    });
 
     if (pubTask) {
       const claimedPub = await orchestrator.claimSpecificSystemTask({
@@ -3479,6 +3511,20 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       eventRunState = postSystemDetail.run.state;
       if (systemTaskResult.handled) {
         eventAction = systemTaskResult.action;
+      }
+      if (
+        systemTaskResult.handled &&
+        systemTaskResult.action === 'spec_pr_published' &&
+        systemTaskResult.pullRequest
+      ) {
+        await deliveryPlanOrchestrator.handleRunLifecycleEvent({
+          orgId: body.orgId,
+          runId: body.runId,
+          kind: 'pr_attested',
+          headSha: systemTaskResult.pullRequest.headSha,
+          reviewUrl: systemTaskResult.pullRequest.url,
+          actor: resolveActor(request),
+        });
       }
     }
 
@@ -4802,6 +4848,14 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
               );
               await orchestrator.onRunMergedReleaseNextWave(project.orgId, matchingRun.id);
             }
+            await deliveryPlanOrchestrator.handleRunLifecycleEvent({
+              orgId: project.orgId,
+              runId: matchingRun?.id ?? specIntake.id,
+              kind: 'pr_merged',
+              headSha: event.headSha,
+              actor: 'forge-webhook',
+              issueIntakeId: specIntake.id,
+            });
             return {
               eventType: event.type,
               mergedRunId: matchingRun?.id ?? null,
@@ -4820,6 +4874,13 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
           );
           const archivePath = buildOpenSpecArchivePath(matchingRun.specChangeKey);
           const releasedRuns = await orchestrator.onRunMergedReleaseNextWave(project.orgId, matchingRun.id);
+          await deliveryPlanOrchestrator.handleRunLifecycleEvent({
+            orgId: project.orgId,
+            runId: matchingRun.id,
+            kind: 'pr_merged',
+            headSha: event.headSha,
+            actor: 'forge-webhook',
+          });
           publisher.appendAudit({
             orgId: project.orgId,
             runId: matchingRun.id,

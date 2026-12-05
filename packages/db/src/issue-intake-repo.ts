@@ -1,7 +1,11 @@
 import type { Pool, PoolClient } from 'pg';
 import { withOrgTransaction } from './index.js';
 
-export type IssueIntakeSourceKind = 'forge_issue' | 'jira' | 'linear';
+export type IssueIntakeSourceKind =
+  | 'forge_issue'
+  | 'jira'
+  | 'linear'
+  | 'product_requirement';
 export type IssueIntakeProfile = 'bugfix' | 'feature';
 export type IssueIntakePhase =
   | 'triage_queued'
@@ -30,6 +34,7 @@ export interface IssueIntakeRow {
   latestIssueSnapshotSha: string | null;
   clarificationsLeft: number;
   autoImplRequested: boolean;
+  deliveryPlanItemId?: string | null;
   metadata: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
@@ -51,6 +56,7 @@ export interface UpsertIssueIntakeInput {
   latestIssueSnapshotSha?: string | null;
   clarificationsLeft?: number;
   autoImplRequested?: boolean;
+  deliveryPlanItemId?: string | null;
   metadata?: Record<string, unknown>;
 }
 
@@ -96,6 +102,9 @@ function mapIssueIntakeRow(orgId: string, row: Record<string, unknown>): IssueIn
       : null,
     clarificationsLeft: Number(row.clarifications_left),
     autoImplRequested: Boolean(row.auto_impl_requested),
+    deliveryPlanItemId: row.delivery_plan_item_id
+      ? String(row.delivery_plan_item_id)
+      : null,
     metadata: (row.metadata as Record<string, unknown>) ?? {},
     createdAt: new Date(String(row.created_at)).toISOString(),
     updatedAt: new Date(String(row.updated_at)).toISOString(),
@@ -131,14 +140,20 @@ export class PgIssueIntakeRepository {
            latest_issue_snapshot_sha,
            clarifications_left,
            auto_impl_requested,
+           delivery_plan_item_id,
            metadata
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          ON CONFLICT (org_id, project_id, source_kind, external_issue_id)
          DO UPDATE SET
            issue_number = EXCLUDED.issue_number,
            issue_url = EXCLUDED.issue_url,
            title = EXCLUDED.title,
+           delivery_plan_item_id = CASE
+             WHEN EXCLUDED.delivery_plan_item_id IS NOT NULL
+               THEN EXCLUDED.delivery_plan_item_id
+             ELSE issue_intakes.delivery_plan_item_id
+           END,
            metadata = EXCLUDED.metadata,
            updated_at = now()
          RETURNING *`,
@@ -158,6 +173,7 @@ export class PgIssueIntakeRepository {
           input.latestIssueSnapshotSha ?? null,
           input.clarificationsLeft ?? 2,
           input.autoImplRequested ?? false,
+          input.deliveryPlanItemId ?? null,
           JSON.stringify(input.metadata ?? {}),
         ],
       );
