@@ -6,6 +6,42 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildControlPlaneApp } from './app.js';
 import { DagSchedulerEngine } from '@aidevos-open/orchestration';
 import { GitHubForgeAdapter } from '@aidevos-open/forge';
+import { createAccountRepository, generateSessionToken, hashSessionToken, serializeSessionCookie } from './auth/accounts.js';
+
+
+it('returns account details for an authenticated local session', async () => {
+  const accountRepository = createAccountRepository();
+  const member = await accountRepository.createMember({
+    orgId: '00000000-0000-0000-0000-000000000001',
+    email: 'auth-me@example.test',
+    displayName: 'Auth Me',
+    role: 'maintainer',
+    passwordHash: null,
+  });
+  const sessionToken = generateSessionToken();
+  await accountRepository.createSession({
+    userId: member.user.id,
+    activeOrgId: member.membership.orgId,
+    tokenHash: hashSessionToken(sessionToken),
+    expiresAt: new Date(Date.now() + 300_000).toISOString(),
+  });
+  const app = buildControlPlaneApp({ authMode: 'oidc', accountRepository });
+  try {
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/me',
+      headers: { cookie: serializeSessionCookie(sessionToken) },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      authMethod: 'session',
+      user: { email: 'auth-me@example.test' },
+      membership: { role: 'maintainer' },
+    });
+  } finally {
+    await app.close();
+  }
+});
 
 describe('live worker logs', () => {
   it('authenticates ingestion, bounds history, and isolates organizations', async () => {

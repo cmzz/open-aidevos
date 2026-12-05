@@ -1441,7 +1441,11 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
         (['PATCH', 'DELETE'].includes(request.method) &&
           /^\/api\/v1\/requirements\/[^/]+\/comments\/[^/]+$/.test(requestPath)) ||
         (['POST', 'PATCH'].includes(request.method) &&
-          /^\/api\/v1\/requirements\/[^/]+\/defects(?:\/[^/]+)?$/.test(requestPath));
+          /^\/api\/v1\/requirements\/[^/]+\/defects(?:\/[^/]+)?$/.test(requestPath)) ||
+        (request.method === 'POST' &&
+          /^\/api\/v1\/requirements\/[^/]+\/defects\/[^/]+\/(?:comments|attachments)$/.test(
+            requestPath,
+          ));
       const isAdminRoute = url.startsWith('/api/v1/admin/');
       const isCapacityAdminRoute =
         (request.method === 'PUT' && requestPath === '/api/v1/capacity/policy') ||
@@ -1459,7 +1463,11 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
       if (isApprovalRoute && !hasRequiredRole(identity, 'approver')) {
         return reply.code(403).send({ error: 'approver_role_required', message: 'Approver RBAC role required.' });
       }
-      if (isReviewerMutationRoute && !hasRequiredRole(identity, 'approver')) {
+      if (
+        isReviewerMutationRoute &&
+        !hasRequiredRole(identity, 'operator') &&
+        !hasRequiredRole(identity, 'approver')
+      ) {
         return reply.code(403).send({ error: 'approver_role_required', message: 'Approver RBAC role required.' });
       }
       if (
@@ -1887,10 +1895,6 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
   });
 
   app.get('/api/v1/auth/me', async (request) => {
-    if (authMode === 'oidc') {
-      const id = verifiedIdentities.get(request);
-      return { authMode, identity: id ?? null };
-    }
     const authenticated = requestAuth.get(request);
     if (authenticated) {
       return {
@@ -3970,7 +3974,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
           kind: 'pr_attested',
           headSha: systemTaskResult.pullRequest.headSha,
           reviewUrl: systemTaskResult.pullRequest.url,
-          actor: resolveActor(request),
+          actor: 'control-plane-publisher',
         });
       }
     }

@@ -225,7 +225,9 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
     expect(sql9).not.toMatch(/\b(access_token|refresh_token|id_token|client_secret)\s+text/);
     expect(sql9).toMatch(/GRANT SELECT, INSERT, DELETE ON oidc_pkce_states TO aidevos_app/);
     expect(sql10).toMatch(/browser_binding_hash text/);
-    expect(sql10).toMatch(/spec_run_id uuid REFERENCES runs\(id\) ON DELETE SET NULL/);
+    expect(sql10).toMatch(
+      /FOREIGN KEY \(org_id, spec_run_id\)\s+REFERENCES runs\(org_id, id\)\s+ON DELETE SET NULL/,
+    );
     expect(sql10).toMatch(/published_head_sha text/);
     expect(sql10).toMatch(/published_review_url text/);
     expect(sql10).toMatch(/ALTER TABLE delivery_plans\s+ALTER COLUMN initiated_by_user_id DROP NOT NULL/);
