@@ -92,6 +92,7 @@ import {
   AccountConflictError,
   AccountDisabledError,
   AccountNotFoundError,
+  OidcEmailUnverifiedError,
   LastOwnerError,
   PERSONAL_ACCESS_TOKEN_PREFIX,
   createAccountRepository,
@@ -260,13 +261,14 @@ function reportedTokenUsage(tokenUsage: {
 function readOidcProfileClaims(
   idToken: string,
   subject: string,
-): { email: string; displayName: string } {
+): { email: string; displayName: string; emailVerified: boolean } {
   const payloadSegment = idToken.split('.')[1] ?? '';
   const padded = payloadSegment.replace(/-/g, '+').replace(/_/g, '/');
   const payload = JSON.parse(
     Buffer.from(padded + '='.repeat((4 - (padded.length % 4)) % 4), 'base64').toString('utf8'),
   ) as {
     email?: unknown;
+    email_verified?: unknown;
     name?: unknown;
     preferred_username?: unknown;
   };
@@ -278,7 +280,7 @@ function readOidcProfileClaims(
       : typeof payload.preferred_username === 'string' && payload.preferred_username.trim()
         ? payload.preferred_username.trim()
         : email;
-  return { email, displayName: name };
+  return { email, displayName: name, emailVerified: payload.email_verified === true };
 }
 
 function sanitizeOidcPostLoginRedirect(value?: string): string {
@@ -1082,7 +1084,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
   const processedWebhookDeliveries = new Set<string>();
 
   const metrics = new ControlPlaneMetrics();
-  const tokenBudgetTracker = new TokenBudgetTracker();
+  const tokenBudgetTracker = new TokenBudgetTracker({ pgPool });
   const runLogStore = new PersistentRunLogStore(
     objectStore,
     objectStore.kind === 'filesystem'
@@ -1092,6 +1094,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
       : {},
   );
   const dailyTokenBudgets = new Map<string, number>();
+  const oidcSessionIdentities = new Map<string, VerifiedIdentity>();
   const traceContexts = new WeakMap<object, TraceContext>();
   const requestStartedAt = new WeakMap<object, bigint>();
 
@@ -1126,12 +1129,13 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
   }
 
   async function resolveDailyTokenBudget(orgId: string): Promise<number | undefined> {
-    const configured = dailyTokenBudgets.get(orgId);
-    if (configured !== undefined) return configured;
-    if (!pgPool) return undefined;
+    if (!pgPool) return dailyTokenBudgets.get(orgId);
     return withOrgTransaction(pgPool, orgId, async (client) => {
       const result = await client.query<{ dailyTokenBudget: string | null }>(
-        `SELECT org_settings.settings->'engineeringCapacityPolicy'->>'dailyTokenBudget' AS "dailyTokenBudget"
+        `SELECT COALESCE(
+           org_settings.settings->'engineeringCapacityPolicy'->>'dailyTokenBudget',
+           org_settings.settings->>'dailyTokenBudget'
+         ) AS "dailyTokenBudget"
          FROM org_settings
          WHERE org_id = $1`,
         [orgId],
@@ -1363,11 +1367,17 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
           });
         }
         await accountRepository.touchSession(sessionLookup.session.id);
+        const oidcSessionIdentity = oidcSessionIdentities.get(hashSessionToken(sessionToken));
+        const linkedOidcSubject = authMode === 'oidc' && options.oidcConfig
+          ? await accountRepository.findOidcSubject(sessionLookup.user.id, options.oidcConfig.issuer)
+          : null;
         authenticated = {
           identity: {
-            subject: sessionLookup.user.email,
+            subject: linkedOidcSubject ?? sessionLookup.user.email,
             orgId: sessionLookup.session.activeOrgId!,
-            roles: [mapAccountRoleToEnterpriseRole(membership.role)],
+            roles: oidcSessionIdentity?.orgId === sessionLookup.session.activeOrgId
+              ? oidcSessionIdentity.roles
+              : [mapAccountRoleToEnterpriseRole(membership.role)],
             groups: [membership.role],
           },
           method: 'session',
@@ -1590,6 +1600,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     resolveOrgId,
     resolveRole: resolveRequirementRole,
     resolveUserId: (request) => requestAuth.get(request)?.userId ?? null,
+    resolveActor,
   });
 
   const settingsState = registerSettingsRoutes(app, {
@@ -1844,6 +1855,14 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     baseSha: string;
     actor: string;
   }): Promise<{ created: boolean; runId: string }> {
+    const dailyTokenBudget = await resolveDailyTokenBudget(input.intake.orgId);
+    if (!await tokenBudgetTracker.checkBudgetDurable(input.intake.orgId, dailyTokenBudget)) {
+      metrics.incrementTokenBudgetRejections();
+      throw Object.assign(new Error('Daily token budget exceeded'), {
+        statusCode: 429,
+        code: 'daily_token_budget_exceeded',
+      });
+    }
     const templateSlug = input.intake.profile === 'bugfix'
       ? 'issue-triage-to-spec-bug'
       : 'issue-triage-to-spec-feature';
@@ -1978,7 +1997,9 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
       authenticated: await detectOptionalAuthentication(request),
       oidc: {
         verifierConfigured: Boolean(options.oidcConfig),
-        browserConfigured: Boolean(options.oidcBrowserConfig),
+        browserConfigured: Boolean(options.oidcBrowserConfig?.clientId &&
+          options.oidcBrowserConfig.redirectUri && options.oidcBrowserConfig.tokenEndpoint &&
+          (options.oidcBrowserConfig.authorizationEndpoint || options.oidcBrowserConfig.authorizationUrl)),
       },
     };
   });
@@ -2153,7 +2174,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
   app.get('/api/v1/auth/oidc/login', async (request, reply) => {
     const config = options.oidcBrowserConfig;
     const authorizationEndpoint = config?.authorizationEndpoint ?? config?.authorizationUrl;
-    if (!config || !authorizationEndpoint) {
+    if (!config?.tokenEndpoint || !authorizationEndpoint) {
       return reply.code(501).send({
         error: 'oidc_browser_flow_not_configured',
         message: 'OIDC authorization endpoint is not configured.',
@@ -2161,7 +2182,9 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     }
     try {
       const pkce = createPkcePair();
-      const stateRecord = await oidcStateStorage.create(pkce.codeVerifier);
+      const bindingNonce = crypto.randomBytes(32).toString('hex');
+      const bindingHash = crypto.createHash('sha256').update(bindingNonce).digest('hex');
+      const stateRecord = await oidcStateStorage.create(pkce.codeVerifier, bindingHash);
       const authorizationUrl = new URL(authorizationEndpoint);
       authorizationUrl.searchParams.set('response_type', 'code');
       authorizationUrl.searchParams.set('client_id', config.clientId);
@@ -2173,7 +2196,11 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
       for (const [name, value] of Object.entries(config.additionalParams ?? {})) {
         authorizationUrl.searchParams.set(name, value);
       }
-      return reply.code(302).header('location', authorizationUrl.toString()).send();
+      const secure = request.protocol === 'https' ? '; Secure' : '';
+      const bindingCookie = 'aidevos_' + 'oidc_binding=' + bindingNonce +
+        '; HttpOnly; SameSite=Lax; Path=/api/v1/auth/oidc/callback' + secure;
+      return reply.code(302).header('set-cookie', bindingCookie)
+        .header('location', authorizationUrl.toString()).send();
     } catch (error) {
       return reply.code(501).send({
         error: 'oidc_browser_flow_not_configured',
@@ -2186,7 +2213,16 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     const query = request.query as Record<string, unknown>;
     const state = typeof query.state === 'string' ? query.state : '';
     const code = typeof query.code === 'string' ? query.code : '';
-    const stateRecord = await oidcStateStorage.consume(state);
+    const bindingNonce = request.headers.cookie?.split(';').map((part) => part.trim())
+      .find((part) => part.startsWith('aidevos_' + 'oidc_binding='))
+      ?.slice(('aidevos_' + 'oidc_binding=').length);
+    const bindingHash = bindingNonce && /^[0-9a-f]{64}$/.test(bindingNonce)
+      ? crypto.createHash('sha256').update(bindingNonce).digest('hex')
+      : null;
+    const clearBindingCookie = 'aidevos_' + 'oidc_binding=; HttpOnly; SameSite=Lax; ' +
+      'Path=/api/v1/auth/oidc/callback; Max-Age=0';
+    reply.header('set-cookie', clearBindingCookie);
+    const stateRecord = bindingHash ? await oidcStateStorage.consume(state, bindingHash) : null;
     if (!stateRecord || !code) {
       return reply.code(400).send({
         error: 'invalid_oidc_callback',
@@ -2235,14 +2271,18 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     let provisioned: ProvisionOidcUserResult;
     try {
       provisioned = await accountRepository.provisionOidcUser({
-        provider: 'oidc',
+        provider: oidcConfig.issuer,
         subject: identity.subject,
+        emailVerified: profile.emailVerified,
         email: profile.email,
         displayName: profile.displayName,
         orgId: identity.orgId,
         role: mapEnterpriseRoleToAccountRole(selectHighestEnterpriseRole(identity.roles)),
       });
     } catch (error) {
+      if (error instanceof OidcEmailUnverifiedError) {
+        return reply.code(403).send({ error: 'oidc_email_unverified' });
+      }
       if (error instanceof AccountDisabledError) {
         return reply.code(403).send({
           error: 'oidc_user_disabled',
@@ -2263,12 +2303,13 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
       tokenHash: hashSessionToken(sessionToken),
       expiresAt,
     });
+    oidcSessionIdentities.set(hashSessionToken(sessionToken), identity);
     reply.header(
       'set-cookie',
-      serializeSessionCookie(sessionToken, {
+      [clearBindingCookie, serializeSessionCookie(sessionToken, {
         expiresAt,
         secure: process.env.NODE_ENV === 'production',
-      }),
+      })],
     );
     return reply
       .code(302)
@@ -2456,7 +2497,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
   app.get('/api/v1/capacity', async (request) => {
     const orgId = resolveOrgId(request);
     const dailyTokenBudget = await resolveDailyTokenBudget(orgId);
-    const dailyTokensUsed = tokenBudgetTracker.getDailyUsage(orgId);
+    const dailyTokensUsed = await tokenBudgetTracker.getDailyUsageDurable(orgId);
     const dailyTokenTelemetry =
       dailyTokenBudget !== undefined || dailyTokensUsed > 0
         ? { dailyTokensUsed }
@@ -2907,11 +2948,11 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     });
     if (!template) return reply.code(404).send({ error: 'template_not_found' });
     const dailyTokenBudget = await resolveDailyTokenBudget(orgId);
-    if (!tokenBudgetTracker.checkBudget(orgId, dailyTokenBudget)) {
+    if (!await tokenBudgetTracker.checkBudgetDurable(orgId, dailyTokenBudget)) {
       metrics.incrementTokenBudgetRejections();
       return reply.code(429).send({
         error: 'daily_token_budget_exceeded',
-        dailyTokensUsed: tokenBudgetTracker.getDailyUsage(orgId),
+        dailyTokensUsed: await tokenBudgetTracker.getDailyUsageDurable(orgId),
         dailyTokenBudget,
       });
     }
@@ -3012,11 +3053,11 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     const dispatchableSpecs = selectedSpecs.filter((spec) => spec.state === 'frozen');
     if (dispatchableSpecs.length > 0) {
       const dailyTokenBudget = await resolveDailyTokenBudget(orgId);
-      if (!tokenBudgetTracker.checkBudget(orgId, dailyTokenBudget)) {
+      if (!await tokenBudgetTracker.checkBudgetDurable(orgId, dailyTokenBudget)) {
         metrics.incrementTokenBudgetRejections();
         return reply.code(429).send({
           error: 'daily_token_budget_exceeded',
-          dailyTokensUsed: tokenBudgetTracker.getDailyUsage(orgId),
+          dailyTokensUsed: await tokenBudgetTracker.getDailyUsageDurable(orgId),
           dailyTokenBudget,
         });
       }
@@ -3855,7 +3896,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     if (!res.ok) return reply.code(409).send(res);
     const tokensConsumed = reportedTokenUsage(body.tokenUsage);
     if (tokensConsumed !== null) {
-      tokenBudgetTracker.recordUsage(body.orgId, tokensConsumed);
+      await tokenBudgetTracker.recordUsageDurable(body.orgId, tokensConsumed);
       metrics.recordTokenUsage(body.orgId, tokensConsumed);
     }
 
@@ -3977,6 +4018,14 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
           actor: 'control-plane-publisher',
         });
       }
+    }
+    if (eventRunState === 'failed') {
+      await deliveryPlanOrchestrator.handleRunLifecycleEvent({
+        orgId: body.orgId,
+        runId: body.runId,
+        kind: 'failed',
+        actor: 'control-plane-worker',
+      });
     }
 
     emitOrgEvent(body.orgId, 'run_updated', {
@@ -5300,7 +5349,13 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
             await deliveryPlanOrchestrator.handleRunLifecycleEvent({
               orgId: project.orgId,
               runId: matchingRun?.id ?? specIntake.id,
-              kind: 'pr_merged',
+              kind: 'spec_pr_merged',
+              specId: handoffResponse.handoff && typeof handoffResponse.handoff === 'object'
+                ? (handoffResponse.handoff as { specId?: string }).specId
+                : undefined,
+              implRunId: handoffResponse.handoff && typeof handoffResponse.handoff === 'object'
+                ? (handoffResponse.handoff as { runId?: string }).runId
+                : undefined,
               headSha: event.headSha,
               actor: 'forge-webhook',
               issueIntakeId: specIntake.id,

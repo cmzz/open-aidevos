@@ -7,6 +7,7 @@ import { buildControlPlaneApp } from '../app.js';
 import {
   AccountDisabledError,
   InMemoryAccountRepository,
+  OidcEmailUnverifiedError,
   OidcStateStore,
   PERSONAL_ACCESS_TOKEN_PATTERN,
   SESSION_COOKIE_NAME,
@@ -135,7 +136,7 @@ describe('account authentication primitives', () => {
     );
 
     query.mockImplementation(async (text: string) => {
-      if (text.includes('RETURNING state, code_verifier, created_at, expires_at')) {
+      if (text.includes('RETURNING state, code_verifier, browser_binding_hash, created_at, expires_at')) {
         return {
           rows: [
             {
@@ -151,13 +152,35 @@ describe('account authentication primitives', () => {
     });
     await expect(postgresStorage.consume(postgresState.state)).resolves.toEqual(postgresState);
     expect(query).toHaveBeenCalledWith(
-      expect.stringMatching(/DELETE FROM oidc_pkce_states\s+WHERE state = \$1 AND expires_at > now\(\)\s+RETURNING/),
-      [postgresState.state],
+      expect.stringContaining('AND (browser_binding_hash IS NULL OR browser_binding_hash = $2)'),
+      [postgresState.state, null],
     );
   });
 });
 
 describe('OIDC account provisioning', () => {
+  it('requires verified email before attaching a new identity to an existing account', async () => {
+    const repository = new InMemoryAccountRepository();
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const local = await repository.createMember({
+      orgId,
+      email: 'existing@example.test',
+      displayName: 'Existing',
+      role: 'viewer',
+    });
+    const input = {
+      provider: 'https://issuer.example.test',
+      subject: 'new-subject',
+      email: 'existing@example.test',
+      displayName: 'Existing',
+      orgId,
+      role: 'maintainer' as const,
+    };
+    await expect(repository.provisionOidcUser(input)).rejects.toBeInstanceOf(OidcEmailUnverifiedError);
+    expect(await repository.findOidcSubject(local.user.id, input.provider)).toBeNull();
+    const linked = await repository.provisionOidcUser({ ...input, role: 'maintainer', emailVerified: true });
+    expect(linked.user.id).toBe(local.user.id);
+  });
   it('links identities by subject or email and upserts verified organization membership', async () => {
     const repository = new InMemoryAccountRepository();
     const orgId = '11111111-1111-4111-8111-111111111111';
@@ -193,6 +216,7 @@ describe('OIDC account provisioning', () => {
     const linked = await repository.provisionOidcUser({
       provider: 'enterprise',
       subject: 'subject-2',
+      emailVerified: true,
       email: 'linked@example.test',
       displayName: 'Linked User',
       orgId,
@@ -421,6 +445,7 @@ describe('OIDC and production auth guards', () => {
       objectStoreRoot: path.join(temporaryRoot(), 'objects'),
       oidcBrowserConfig: {
         authorizationEndpoint: 'https://identity.example.test/authorize',
+        tokenEndpoint: 'https://identity.example.test/token',
         clientId: 'control-plane',
         redirectUri: 'http://127.0.0.1/api/v1/auth/oidc/callback',
       },
@@ -447,6 +472,7 @@ describe('OIDC and production auth guards', () => {
       const callback = await app.inject({
         method: 'GET',
         url: `/api/v1/auth/oidc/callback?state=${encodeURIComponent(state)}&code=authorization-code`,
+        headers: { cookie: String(login.headers['set-cookie']).split(';')[0]! },
       });
       expect(callback.statusCode).toBe(501);
       expect(callback.json().error).toBe('oidc_token_exchange_not_configured');

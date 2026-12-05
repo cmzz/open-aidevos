@@ -108,6 +108,7 @@ export interface UpdateMemberInput {
 export interface ProvisionOidcUserInput {
   provider: string;
   subject: string;
+  emailVerified?: boolean;
   email: string;
   displayName: string;
   orgId: string;
@@ -139,6 +140,7 @@ export interface AccountRepository {
   listUserMemberships(userId: string): Promise<AccountMembership[]>;
   createMember(input: CreateMemberInput): Promise<{ user: UserAccount; membership: AccountMembership }>;
   provisionOidcUser(input: ProvisionOidcUserInput): Promise<ProvisionOidcUserResult>;
+  findOidcSubject(userId: string, provider: string): Promise<string | null>;
   updateMember(input: UpdateMemberInput): Promise<AccountMembership>;
   deleteMember(orgId: string, userId: string): Promise<void>;
 }
@@ -167,6 +169,13 @@ export class AccountDisabledError extends Error {
   constructor(message = 'Account is disabled') {
     super(message);
     this.name = 'AccountDisabledError';
+  }
+}
+
+export class OidcEmailUnverifiedError extends Error {
+  readonly code = 'oidc_email_unverified';
+  constructor() {
+    super('Verified email is required to link an existing account');
   }
 }
 
@@ -368,11 +377,12 @@ export interface OidcStateRecord {
   codeVerifier: string;
   createdAt: string;
   expiresAt: string;
+  browserBindingHash?: string | null;
 }
 
 export interface OidcStateStorage {
-  create(codeVerifier: string): Promise<OidcStateRecord>;
-  consume(state: string): Promise<OidcStateRecord | null>;
+  create(codeVerifier: string, browserBindingHash?: string | null): Promise<OidcStateRecord>;
+  consume(state: string, browserBindingHash?: string | null): Promise<OidcStateRecord | null>;
 }
 
 export class OidcStateStore {
@@ -392,7 +402,7 @@ export class OidcStateStore {
     return this.states.size;
   }
 
-  create(codeVerifier: string): OidcStateRecord {
+  create(codeVerifier: string, browserBindingHash?: string | null): OidcStateRecord {
     this.prune();
     if (this.states.size >= this.maxEntries) {
       const oldestState = this.states.keys().next().value;
@@ -404,6 +414,7 @@ export class OidcStateStore {
     const record: OidcStateRecord = {
       state: crypto.randomBytes(32).toString('base64url'),
       codeVerifier,
+      browserBindingHash: browserBindingHash ?? null,
       createdAt: new Date(createdAtMs).toISOString(),
       expiresAt: new Date(createdAtMs + this.ttlMs).toISOString(),
     };
@@ -411,10 +422,10 @@ export class OidcStateStore {
     return record;
   }
 
-  consume(state: string): OidcStateRecord | null {
+  consume(state: string, browserBindingHash?: string | null): OidcStateRecord | null {
     this.prune();
     const record = this.states.get(state);
-    if (!record) {
+    if (!record || (record.browserBindingHash && record.browserBindingHash !== browserBindingHash)) {
       return null;
     }
     this.states.delete(state);
@@ -434,6 +445,7 @@ export class OidcStateStore {
 interface OidcStateRow {
   state: string;
   code_verifier: string;
+  browser_binding_hash?: string | null;
   created_at: Date | string;
   expires_at: Date | string;
 }
@@ -448,19 +460,19 @@ export class PostgresOidcStateStore implements OidcStateStorage {
     }
   }
 
-  async create(codeVerifier: string): Promise<OidcStateRecord> {
+  async create(codeVerifier: string, browserBindingHash?: string | null): Promise<OidcStateRecord> {
     createCodeChallenge(codeVerifier);
     await this.pruneExpired();
     const result = await this.pool.query<OidcStateRow>(
-      `INSERT INTO oidc_pkce_states (state, code_verifier, created_at, expires_at)
-       VALUES ($1, $2, now(), now() + ($3 * interval '1 second'))
-       RETURNING state, code_verifier, created_at, expires_at`,
-      [crypto.randomBytes(32).toString('base64url'), codeVerifier, this.ttlMs / 1_000],
+      `INSERT INTO oidc_pkce_states (state, code_verifier, browser_binding_hash, created_at, expires_at)
+       VALUES ($1, $2, $3, now(), now() + ($4 * interval '1 second'))
+       RETURNING state, code_verifier, browser_binding_hash, created_at, expires_at`,
+      [crypto.randomBytes(32).toString('base64url'), codeVerifier, browserBindingHash ?? null, this.ttlMs / 1_000],
     );
     return mapOidcStateRow(result.rows[0]!);
   }
 
-  async consume(state: string): Promise<OidcStateRecord | null> {
+  async consume(state: string, browserBindingHash?: string | null): Promise<OidcStateRecord | null> {
     if (!state) {
       return null;
     }
@@ -468,8 +480,9 @@ export class PostgresOidcStateStore implements OidcStateStorage {
     const result = await this.pool.query<OidcStateRow>(
       `DELETE FROM oidc_pkce_states
        WHERE state = $1 AND expires_at > now()
-       RETURNING state, code_verifier, created_at, expires_at`,
-      [state],
+         AND (browser_binding_hash IS NULL OR browser_binding_hash = $2)
+       RETURNING state, code_verifier, browser_binding_hash, created_at, expires_at`,
+      [state, browserBindingHash ?? null],
     );
     return result.rows[0] ? mapOidcStateRow(result.rows[0]) : null;
   }
@@ -482,12 +495,12 @@ export class PostgresOidcStateStore implements OidcStateStorage {
 class InMemoryOidcStateStorage implements OidcStateStorage {
   private readonly store = new OidcStateStore();
 
-  async create(codeVerifier: string): Promise<OidcStateRecord> {
-    return this.store.create(codeVerifier);
+  async create(codeVerifier: string, browserBindingHash?: string | null): Promise<OidcStateRecord> {
+    return this.store.create(codeVerifier, browserBindingHash);
   }
 
-  async consume(state: string): Promise<OidcStateRecord | null> {
-    return this.store.consume(state);
+  async consume(state: string, browserBindingHash?: string | null): Promise<OidcStateRecord | null> {
+    return this.store.consume(state, browserBindingHash);
   }
 }
 
@@ -793,6 +806,7 @@ export class InMemoryAccountRepository implements AccountRepository {
     if (!user) {
       userId = this.usersByEmail.get(normalized.email);
       user = userId ? this.users.get(userId) : undefined;
+      if (user && input.emailVerified !== true) throw new OidcEmailUnverifiedError();
     }
 
     if (!user) {
@@ -836,6 +850,14 @@ export class InMemoryAccountRepository implements AccountRepository {
       user: { ...user },
       membership: { ...membership },
     };
+  }
+
+  async findOidcSubject(userId: string, provider: string): Promise<string | null> {
+    for (const [key, linkedUserId] of this.identities) {
+      const [linkedProvider, subject] = JSON.parse(key) as [string, string];
+      if (linkedUserId === userId && linkedProvider === provider) return subject;
+    }
+    return null;
   }
 
   async updateMember(input: UpdateMemberInput): Promise<AccountMembership> {
@@ -1307,6 +1329,7 @@ export class PostgresAccountRepository implements AccountRepository {
             [normalized.email],
           );
           user = userResult.rows[0] ? mapUserRow(userResult.rows[0]) : undefined;
+          if (user && input.emailVerified !== true) throw new OidcEmailUnverifiedError();
           userId = user?.id;
         }
 
@@ -1345,6 +1368,14 @@ export class PostgresAccountRepository implements AccountRepository {
     } catch (error) {
       return accountError(error);
     }
+  }
+
+  async findOidcSubject(userId: string, provider: string): Promise<string | null> {
+    const result = await this.pool.query<{ subject: string }>(
+      'SELECT subject FROM user_identities WHERE user_id = $1 AND provider = $2 ORDER BY created_at LIMIT 1',
+      [userId, provider],
+    );
+    return result.rows[0]?.subject ?? null;
   }
 
   async updateMember(input: UpdateMemberInput): Promise<AccountMembership> {
@@ -1507,6 +1538,7 @@ function mapOidcStateRow(row: OidcStateRow): OidcStateRecord {
   return {
     state: row.state,
     codeVerifier: row.code_verifier,
+    browserBindingHash: row.browser_binding_hash ?? null,
     createdAt: toIso(row.created_at),
     expiresAt: toIso(row.expires_at),
   };
