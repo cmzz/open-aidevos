@@ -36,6 +36,14 @@ This release uses a 21-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY
 - `0005_review_comments.sql` adds generation-bound, line-anchored `review_comments` and upgrades app-role grants after account migrations without weakening row-level security.
 - Exact evidence remains immutable: `artifacts_evidence` separates `head_sha` and `diff_sha`, while `audit_events` remains append-only.
 
+### Current 31-Table PostgreSQL 16 Schema
+
+The current schema is **31-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`**, defined across `packages/db/migrations/0001_initial.sql` through `0008_delivery_plans.sql`:
+- `0006_product_topology.sql` adds Product Topology (`products`, `product_projects`, `product_repo_edges`) for multi-repo product ownership and contract edges.
+- `0007_requirement_delivery.sql` adds Immutable Requirement Delivery (`requirements`, `requirement_snapshots`, `requirement_confirmations`, `requirement_defects`, `requirement_comments`) with append-only snapshots and confirmations.
+- `0008_delivery_plans.sql` adds Cross-Repo Delivery Plans (`delivery_plans`, `delivery_plan_items`) for ordered, pinned multi-repo execution and immutable lineage.
+- Every organization-owned table, including the product, requirement, and delivery-plan tables, retains `FORCE ROW LEVEL SECURITY`; no schema path weakens organization isolation.
+
 ## 3. Multi-Spec -> Multi-PR Concurrency Model
 
 - **Parallel Candidate Execution**: Each run targets an isolated candidate branch `refs/heads/ai-delivery/<org>/<run>/g<generation>`. Multiple specs targeting `main` execute and verify in parallel.

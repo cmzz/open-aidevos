@@ -13,7 +13,7 @@
 - **Problem Solved**: Eliminates engineers sitting in front of terminals babysitting Claude Code, Codex, or ChatGPT one session at a time, while preventing unverified "AI slop PRs", reward-hacking test edits, secret leakage, and review overload.
 
 ### Explicit Non-Goals (Permanent Boundaries)
-- **Zero Commercialization / Zero Billing**: No SaaS checkout, pricing tiers, payment gateways, OPC funnels, or commercial delivery billing tables. Capacity control is purely engineering **Resource & Quota Guardrails** (`quota_policies`).
+- **Zero Commercialization**: No hosted checkout, consumer monetization surfaces, transaction services, funnels, or monetized delivery tables. Capacity control is purely engineering **Resource & Quota Guardrails** (`quota_policies`).
 - **Not a Monolithic DevOps Suite**: Does not replace GitLab CI / GitHub Actions / Jenkins, Jira / Linear, or IDEs like Cursor. It is the governed delivery engine between `OpenSpec` and your Git Forge.
 - **No Freeform Drag-and-Drop DAG Canvas**: Workflows are versioned declarative YAML/JSON SOP templates backed by a non-Turing-complete state machine.
 
@@ -31,6 +31,10 @@
    - Upstream intake: `issue_intakes`, with strict org-level `FORCE ROW LEVEL SECURITY`, unique external issue identity, and active `reserved_change_key` isolation.
    - Typed `runs.run_kind` separates implementation runs from spec-authoring runs, while `specs` retains exact issue and authoring-PR lineage.
    - Append-only triggers remain on `artifacts_evidence` and `audit_events`, and task sandboxes receive zero DB credentials.
+   - **Current 31-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`** spans 8 migrations from `0001_initial.sql` through `0008_delivery_plans.sql`.
+   - `0006_product_topology.sql` adds Product Topology: `products`, `product_projects`, and `product_repo_edges`.
+   - `0007_requirement_delivery.sql` adds Immutable Requirement Delivery: `requirements`, `requirement_snapshots`, `requirement_confirmations`, `requirement_defects`, and `requirement_comments`.
+   - `0008_delivery_plans.sql` adds Cross-Repo Delivery Plans: `delivery_plans` and `delivery_plan_items`.
 2. **Non-Turing-Complete SOP State Machine**:
    - 4 node kinds: `agent`, `script`, `human_gate`, `system`.
    - 2 edge kinds: `success` (acyclic, verified via Kahn's algorithm) and `failure_loop` (explicitly bounded `max_loops` + run-level `rework_left`).
@@ -57,7 +61,7 @@
 - `apps/worker` — Trusted worker pool, lease heartbeat loop, sandbox lifecycle runner
 - `apps/web` — 4-Screen Fleet Console (`Spec Intake`, `Batch Dispatch`, `Fleet Tower`, `PR Evidence Cockpit`)
 - `packages/contracts` — TypeScript + Zod domain schemas & 5 pluggable enterprise adapter interfaces
-- `packages/db` — 13-table greenfield Postgres migration & migration runner
+- `packages/db` — 31-table PostgreSQL 16 migration set & migration runner
 - `packages/openspec` — OpenSpec loader, pre-flight linter/sizing, blast-radius overlap detector, SOP DAG compiler
 - `packages/orchestration` — State machine, lease fencing, failure classification, fair quota admission, idempotency keys
 - `packages/forge` — `GitHub`, `GitHub Enterprise (GHE)`, `GitLab`, and `Gitea` adapters + contract tests

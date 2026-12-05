@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -208,6 +208,75 @@ describe('documentation guards', () => {
     for (const path of ['README.md', 'CHANGELOG.md', 'docs/architecture.md']) {
       const documentation = read(path);
       expectAllToContain(documentation, releaseHighlights);
+
+      for (const forbidden of forbiddenCommercializationTerms) {
+        expect(documentation).not.toContain(forbidden);
+      }
+    }
+  });
+
+  it('guards v0.3 live-infra and 31-table documentation parity', () => {
+    const liveInfra = read('scripts/verify-live-infra.mjs');
+    expectAllToContain(liveInfra, [
+      'fs.readdirSync(MIGRATIONS_DIR)',
+      "file.endsWith('.sql')",
+      '.sort()',
+      "file.replace(/\\.sql$/, '')",
+      'expectedMigrations',
+      'applied1.length === expectedMigrations.length',
+      'applied2.length === 0',
+      'INSERT INTO products',
+      'Product RLS leak',
+      'NOBYPASSRLS',
+    ]);
+    expect(liveInfra).not.toContain('applied1.length === 5');
+
+    const migrationFiles = readdirSync(resolve(root, 'packages/db/migrations'))
+      .filter((file) => file.endsWith('.sql'))
+      .sort()
+      .map((file) => file.replace(/\.sql$/, ''));
+    expectAllToContain(migrationFiles.join('\n'), [
+      '0001_initial',
+      '0002_runtime_hardening',
+      '0003_issue_intake',
+      '0004_accounts_and_settings',
+      '0005_review_comments',
+      '0006_product_topology',
+      '0007_requirement_delivery',
+      '0008_delivery_plans',
+    ]);
+
+    const requiredDocumentationStrings = [
+      '31-table PostgreSQL 16 schema',
+      'FORCE ROW LEVEL SECURITY',
+      '0006_product_topology.sql',
+      '0007_requirement_delivery.sql',
+      '0008_delivery_plans.sql',
+      'products',
+      'product_projects',
+      'product_repo_edges',
+      'requirements',
+      'requirement_snapshots',
+      'requirement_confirmations',
+      'requirement_defects',
+      'requirement_comments',
+      'delivery_plans',
+      'delivery_plan_items',
+    ];
+    const forbiddenCommercializationTerms = [
+      'Stripe',
+      'WeChat Pay',
+      'Alipay',
+      'pricing page',
+      'billing',
+      'payment gateway',
+      'commercial delivery',
+      'OPC',
+    ];
+
+    for (const path of ['PROJECT.md', 'docs/architecture.md', 'README.md']) {
+      const documentation = read(path);
+      expectAllToContain(documentation, requiredDocumentationStrings);
 
       for (const forbidden of forbiddenCommercializationTerms) {
         expect(documentation).not.toContain(forbidden);
