@@ -8,12 +8,16 @@ import {
   ExternalLink,
   FileText,
   Inbox,
+  ListChecks,
   MessageSquareText,
   Rocket,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   XCircle,
 } from 'lucide-react';
+import { ShaPill } from '../../components/domain/ShaPill';
 import { UnifiedDiffViewer } from '../../components/domain/UnifiedDiffViewer';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -23,38 +27,15 @@ import { Modal } from '../../components/ui/Modal';
 import { useToast } from '../../components/ui/Toast';
 import { formatRunKindBadge } from '../../issue-pipeline';
 import { useI18n } from '../../lib/i18n';
-import type { IssueIntake, RunSummary } from '../../lib/types';
+import type {
+  InboxTriageItem,
+  InboxTriageResponse,
+  IssueIntake,
+  RunSummary,
+} from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
 
 type InboxTab = 'triage' | 'clarifications' | 'draftSpecs' | 'codeReviews';
-
-interface TriageItem {
-  id: string;
-  kind: 'defect' | 'requirement_confirmation';
-  priority: 'P0' | 'P1' | 'P2' | 'P3';
-  title: string;
-  subtitle: string;
-  productId: string;
-  productName: string;
-  requirementSlug: string;
-  requirementTitle: string;
-  defectId?: string;
-  snapshotId?: string;
-  versionLabel?: string | null;
-  recommendedProjectId: string | null;
-  recommendedRole: string | null;
-  duplicateHint: string | null;
-  createdAt: string;
-}
-
-interface TriageResponse {
-  items: TriageItem[];
-  summary: {
-    openDefects: number;
-    pendingConfirmations: number;
-    total: number;
-  };
-}
 
 export interface ActionInboxPartitions {
   clarifications: IssueIntake[];
@@ -97,13 +78,9 @@ export function ReviewQueuePage(): React.ReactElement {
   const [requestSummary, setRequestSummary] = useState('');
   const [submittingKey, setSubmittingKey] = useState<string | null>(null);
 
-  const triageQuery = useQuery<TriageResponse>({
+  const triageQuery = useQuery<InboxTriageResponse>({
     queryKey: ['inbox-triage'],
-    queryFn: async () => {
-      const res = await fetch('/api/v1/inbox/triage', { credentials: 'include' });
-      if (!res.ok) return { items: [], summary: { openDefects: 0, pendingConfirmations: 0, total: 0 } };
-      return (await res.json()) as TriageResponse;
-    },
+    queryFn: () => api.listInboxTriage(),
   });
   const triageItems = triageQuery.data?.items ?? [];
 
@@ -131,6 +108,22 @@ export function ReviewQueuePage(): React.ReactElement {
     enabled: Boolean(selectedRun),
   });
   const evidenceView = evidenceQuery.data;
+  const verificationRecords =
+    evidenceView?.evidence.filter((record) => record.kind === 'verification') ?? [];
+  const passedVerificationCount = verificationRecords.filter(
+    (record) => record.payload?.exitCode === 0 || record.payload?.approved === true,
+  ).length;
+  const attestationRecord = evidenceView?.evidence.find(
+    (record) => record.kind === 'attestation',
+  );
+  const attestationBound = Boolean(
+    evidenceView &&
+      attestationRecord?.envelope?.signature &&
+      evidenceView.run.headSha &&
+      evidenceView.run.diffSha &&
+      attestationRecord.headSha === evidenceView.run.headSha &&
+      attestationRecord.diffSha === evidenceView.run.diffSha,
+  );
 
   useEffect(() => {
     const candidates =
@@ -149,30 +142,18 @@ export function ReviewQueuePage(): React.ReactElement {
     ]);
   }
 
-  async function acceptTriageItem(item: TriageItem): Promise<void> {
+  async function acceptTriageItem(item: InboxTriageItem): Promise<void> {
     setSubmittingKey(`triage-accept:${item.id}`);
     try {
       if (item.kind === 'defect' && item.defectId) {
-        const res = await fetch(
-          `/api/v1/requirements/${encodeURIComponent(item.requirementSlug)}/defects/${item.defectId}/dispatch-bugfix`,
-          {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(
-              item.recommendedProjectId ? { projectId: item.recommendedProjectId } : {},
-            ),
-          },
+        const data = await api.dispatchDefectBugfix(
+          item.requirementSlug,
+          item.defectId,
+          item.recommendedProjectId ?? undefined,
         );
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || '派发修复计划失败');
-        pushToast('ok', `已派发 Bugfix 交付计划（目标角色 ${data.targetMember?.repoRole ?? 'repo'}）`);
+        pushToast('ok', `已派发 Bugfix 交付计划（目标角色 ${data.targetMember.repoRole}）`);
       } else if (item.kind === 'requirement_confirmation' && item.snapshotId) {
-        const res = await fetch(
-          `/api/v1/requirements/${encodeURIComponent(item.requirementSlug)}/snapshots/${item.snapshotId}/confirm`,
-          { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}' },
-        );
-        if (!res.ok) throw new Error('签字确认失败');
+        await api.confirmRequirementSnapshot(item.requirementSlug, item.snapshotId);
         pushToast('ok', `已签字确认 ${item.requirementTitle} (${item.versionLabel ?? ''})`);
       }
       await invalidateCollaboration();
@@ -183,20 +164,13 @@ export function ReviewQueuePage(): React.ReactElement {
     }
   }
 
-  async function dismissTriageItem(item: TriageItem): Promise<void> {
+  async function dismissTriageItem(item: InboxTriageItem): Promise<void> {
     if (item.kind !== 'defect' || !item.defectId) return;
     setSubmittingKey(`triage-dismiss:${item.id}`);
     try {
-      const res = await fetch(
-        `/api/v1/requirements/${encodeURIComponent(item.requirementSlug)}/defects/${item.defectId}`,
-        {
-          method: 'PATCH',
-          credentials: 'include',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ status: 'closed' }),
-        },
-      );
-      if (!res.ok) throw new Error('关闭缺陷失败');
+      await api.updateRequirementDefect(item.requirementSlug, item.defectId, {
+        status: 'closed',
+      });
       pushToast('info', `已关闭分诊缺陷「${item.title}」`);
       await invalidateCollaboration();
     } catch (error) {
@@ -742,6 +716,34 @@ export function ReviewQueuePage(): React.ReactElement {
                           {t('runs.approveAndPublish')}
                         </Button>
                       </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-recessed)] px-3 py-2 text-[11.5px]">
+                      <ListChecks className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                      <span className="font-medium text-[var(--text-secondary)]">
+                        {isZh ? '验证通过' : 'Verification passed'}
+                      </span>
+                      <Badge
+                        variant={
+                          verificationRecords.length > 0 &&
+                          passedVerificationCount === verificationRecords.length
+                            ? 'success'
+                            : 'warning'
+                        }
+                      >
+                        {passedVerificationCount}/{verificationRecords.length}
+                      </Badge>
+                      <span className="text-[var(--border-default)]">·</span>
+                      <Badge variant={attestationBound ? 'attested' : 'warning'}>
+                        {attestationBound ? (
+                          <ShieldCheck className="h-3 w-3" />
+                        ) : (
+                          <ShieldAlert className="h-3 w-3" />
+                        )}
+                        {isZh ? '证明' : 'Attestation'}
+                      </Badge>
+                      <span className="text-[var(--border-default)]">·</span>
+                      <ShaPill label="headSha" sha={evidenceView.run.headSha} length={10} />
+                      <ShaPill label="diffSha" sha={evidenceView.run.diffSha} length={12} />
                     </div>
                     <UnifiedDiffViewer
                       files={evidenceView.parsedDiff}

@@ -76,6 +76,7 @@ export function CommandPalette({
     setCommandOpen,
     projects,
     runs,
+    api,
     setActiveProjectId,
     openSettings,
   } = useWorkspace();
@@ -98,11 +99,11 @@ export function CommandPalette({
   useEffect(() => {
     if (!commandOpen) return;
     let cancelled = false;
-    fetch('/api/v1/requirements', { credentials: 'include' })
-      .then((res) => (res.ok ? res.json() : { requirements: [] }))
-      .then((data: { requirements?: QuickRequirementItem[] }) => {
-        if (!cancelled && Array.isArray(data.requirements)) {
-          setRequirements(data.requirements.slice(0, 12));
+    api
+      .listRequirements()
+      .then((items) => {
+        if (!cancelled) {
+          setRequirements(items.slice(0, 12));
         }
       })
       .catch(() => {
@@ -111,7 +112,7 @@ export function CommandPalette({
     return () => {
       cancelled = true;
     };
-  }, [commandOpen]);
+  }, [api, commandOpen]);
 
   const go = (to: string): void => {
     setCommandOpen(false);

@@ -27,6 +27,14 @@ import type { CompiledIssueDraft, OverlapPreview, SpecRevision } from '../../lib
 import { useWorkspace } from '../../lib/workspace';
 import { buildBatchDispatchPayload, supportsReviewerModelOverride } from './dispatch-payload';
 
+const DEFAULT_BACKEND_OPTIONS = [
+  { id: 'codex', label: 'codex' },
+  { id: 'claude-code', label: 'claude-code' },
+  { id: 'opencode', label: 'opencode' },
+  { id: 'internal-cli', label: 'internal-cli' },
+  { id: 'demo', label: 'demo' },
+];
+
 export function SpecsPage(): React.ReactElement {
   const {
     api,
@@ -51,9 +59,13 @@ export function SpecsPage(): React.ReactElement {
 
   // Batch Dispatch Controls
   const [selectedTemplate, setSelectedTemplate] = useState('standard-feature');
+  const [selectedPresetId, setSelectedPresetId] = useState('');
   const [backendOverride, setBackendOverride] = useState(defaultBackend);
   const [modelOverride, setModelOverride] = useState(defaultModel);
   const [reviewerModelOverride, setReviewerModelOverride] = useState('');
+  const [gatewayRoute, setGatewayRoute] = useState('');
+  const [wireApi, setWireApi] = useState('');
+  const [reviewerGatewayRoute, setReviewerGatewayRoute] = useState('');
   const [waveDrawerOpen, setWaveDrawerOpen] = useState(false);
   const [overlapPreview, setOverlapPreview] = useState<OverlapPreview | null>(null);
   const [dispatching, setDispatching] = useState(false);
@@ -80,6 +92,14 @@ export function SpecsPage(): React.ReactElement {
     queryFn: () => api.listIssueIntakes(activeProjectId!),
     enabled: Boolean(activeProjectId),
   });
+  const orgSettingsQuery = useQuery({
+    queryKey: ['org-settings'],
+    queryFn: () => api.getOrgSettings(),
+  });
+  const runtimeCapabilitiesQuery = useQuery({
+    queryKey: ['runtime-capabilities'],
+    queryFn: () => api.getRuntimeCapabilities(),
+  });
   const intakeByChangeKey = useMemo(() => {
     const map = new Map<string, { externalId: string; title: string; url: string | null }>();
     for (const intake of intakesQuery.data ?? []) {
@@ -105,6 +125,12 @@ export function SpecsPage(): React.ReactElement {
   });
 
   const specs = specsQuery.data ?? [];
+  const routingPresets = orgSettingsQuery.data?.routingPresets ?? [];
+  const backendOptions =
+    runtimeCapabilitiesQuery.data?.backends.map((backend) => ({
+      id: backend.id,
+      label: backend.label,
+    })) ?? DEFAULT_BACKEND_OPTIONS;
   const activeSpecs = useMemo(() => specs.filter((s) => s.state !== 'archived'), [specs]);
   const archivedSpecs = useMemo(() => specs.filter((s) => s.state === 'archived'), [specs]);
   const frozenSpecs = useMemo(() => specs.filter((s) => s.state === 'frozen'), [specs]);
@@ -191,6 +217,9 @@ export function SpecsPage(): React.ReactElement {
           backendOverride,
           modelOverride,
           reviewerModelOverride,
+          gatewayRoute,
+          wireApi,
+          reviewerGatewayRoute,
         }),
       );
       setSelectedIds([]);
@@ -208,6 +237,26 @@ export function SpecsPage(): React.ReactElement {
 
   async function handleDispatch(): Promise<void> {
     await dispatchSpecIds(selectedIds);
+  }
+
+  function applyRoutingPreset(presetId: string): void {
+    setSelectedPresetId(presetId);
+    const preset = routingPresets.find((candidate) => candidate.id === presetId);
+    if (!preset) {
+      setBackendOverride(defaultBackend);
+      setModelOverride(defaultModel);
+      setReviewerModelOverride('');
+      setGatewayRoute('');
+      setWireApi('');
+      setReviewerGatewayRoute('');
+      return;
+    }
+    setBackendOverride(preset.backend);
+    setModelOverride(preset.model);
+    setReviewerModelOverride(preset.reviewerModel ?? '');
+    setGatewayRoute(preset.gatewayRoute ?? '');
+    setWireApi(preset.wireApi ?? '');
+    setReviewerGatewayRoute('');
   }
 
   async function handleCompileDraft(event: React.FormEvent): Promise<void> {
@@ -497,6 +546,19 @@ export function SpecsPage(): React.ReactElement {
 
           <div className="flex items-center gap-2 flex-wrap">
             <Select
+              value={selectedPresetId}
+              onChange={(event) => applyRoutingPreset(event.target.value)}
+              className="w-[165px] h-7 text-[12px]"
+              aria-label={isZh ? '路由预设' : 'Routing Preset'}
+            >
+              <option value="">{isZh ? '自定义路由' : 'Custom Routing'}</option>
+              {routingPresets.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.name}
+                </option>
+              ))}
+            </Select>
+            <Select
               value={selectedTemplate}
               onChange={(e) => setSelectedTemplate(e.target.value)}
               className="w-[180px] h-7 text-[12px]"
@@ -515,11 +577,11 @@ export function SpecsPage(): React.ReactElement {
               aria-label={t('specs.backendOverride')}
             >
               <option value="">{t('specs.backendDefault')}</option>
-              <option value="codex">codex</option>
-              <option value="claude-code">claude-code</option>
-              <option value="opencode">opencode</option>
-              <option value="internal-cli">internal-cli</option>
-              <option value="demo">demo</option>
+              {backendOptions.map((backend) => (
+                <option key={backend.id} value={backend.id}>
+                  {backend.label}
+                </option>
+              ))}
             </Select>
             <Input
               value={modelOverride}
@@ -560,6 +622,12 @@ export function SpecsPage(): React.ReactElement {
               size="sm"
               variant="primary"
               loading={dispatching}
+              disabled={inspectSpec.state !== 'frozen'}
+              title={
+                inspectSpec.state === 'frozen'
+                  ? t('specs.dispatchThisSpec')
+                  : 'Only frozen specs can be dispatched / 仅可派发冻结规范'
+              }
               onClick={() => void dispatchSpecIds([inspectSpec.id])}
             >
               <Play className="h-3.5 w-3.5" />

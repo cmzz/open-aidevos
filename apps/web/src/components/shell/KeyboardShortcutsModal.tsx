@@ -20,13 +20,13 @@ const NAV_SHORTCUTS: ShortcutRow[] = [
 
 const GLOBAL_SHORTCUTS: ShortcutRow[] = [
   { keys: ['⌘', 'K'], labelZh: '打开全局命令面板', labelEn: 'Open Command Palette' },
-  { keys: ['['], labelZh: '收起 / 展开侧边栏', labelEn: 'Toggle Sidebar' },
   { keys: ['?'], labelZh: '打开 / 关闭快捷键速查表', labelEn: 'Toggle Keyboard Shortcuts' },
 ];
 
-const WORKBENCH_SHORTCUTS: ShortcutRow[] = [
+const INBOX_TRIAGE_SHORTCUTS: ShortcutRow[] = [
   { keys: ['J', '/', 'K'], labelZh: '需求列表向下 / 向上切换', labelEn: 'Next / Previous Requirement' },
-  { keys: ['1', '–', '4'], labelZh: '切换文档 / 原型 / 缺陷 / 历史标签页', labelEn: 'Switch Docs / Demo / Defects / History' },
+  { keys: ['A'], labelZh: '接受 / 派发当前分诊项', labelEn: 'Accept / Dispatch Current Triage Item' },
+  { keys: ['X'], labelZh: '关闭当前分诊缺陷', labelEn: 'Close Current Triage Defect' },
 ];
 
 function Kbd({ children }: { children: React.ReactNode }): React.ReactElement {
@@ -100,9 +100,9 @@ export function KeyboardShortcutsModal({
           </div>
 
           <div className="max-h-[70vh] space-y-4 overflow-y-auto p-4">
-            {renderGroup(isZh ? '全局跳转（按 G 后接字母）' : 'Navigation (G then key)', NAV_SHORTCUTS)}
             {renderGroup(isZh ? '全局操作' : 'Global', GLOBAL_SHORTCUTS)}
-            {renderGroup(isZh ? '产品与需求工作台' : 'Products Workbench', WORKBENCH_SHORTCUTS)}
+            {renderGroup(isZh ? '全局跳转（按 G 后接字母）' : 'Navigation (G then key)', NAV_SHORTCUTS)}
+            {renderGroup(isZh ? '收件箱分诊' : 'Inbox Triage', INBOX_TRIAGE_SHORTCUTS)}
           </div>
         </Dialog.Content>
       </Dialog.Portal>

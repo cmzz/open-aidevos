@@ -220,6 +220,34 @@ export interface IssueIntake {
   metadata?: Record<string, unknown>;
 }
 
+export interface InboxTriageItem {
+  id: string;
+  kind: 'defect' | 'requirement_confirmation';
+  priority: 'P0' | 'P1' | 'P2' | 'P3';
+  title: string;
+  subtitle: string;
+  productId: string;
+  productName: string;
+  requirementSlug: string;
+  requirementTitle: string;
+  defectId?: string;
+  snapshotId?: string;
+  versionLabel?: string | null;
+  recommendedProjectId: string | null;
+  recommendedRole: string | null;
+  duplicateHint: string | null;
+  createdAt: string;
+}
+
+export interface InboxTriageResponse {
+  items: InboxTriageItem[];
+  summary: {
+    openDefects: number;
+    pendingConfirmations: number;
+    total: number;
+  };
+}
+
 export interface ReviewComment {
   id: string;
   runId: string;

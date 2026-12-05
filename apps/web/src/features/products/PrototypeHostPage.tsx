@@ -7,6 +7,7 @@ import {
   Smartphone,
   Tablet,
 } from 'lucide-react';
+import { useWorkspace } from '../../lib/workspace';
 
 interface DemoAsset {
   path: string;
@@ -31,6 +32,7 @@ const MAX_PROTO_KEYS = 100;
 const MAX_PROTO_BYTES = 1024 * 1024;
 
 export function PrototypeHostPage(): React.ReactElement {
+  const { api } = useWorkspace();
   const [searchParams, setSearchParams] = useSearchParams();
   const slug = searchParams.get('slug') ?? '';
   const requestedSnapshotId = searchParams.get('snapshotId') ?? '';
@@ -57,19 +59,10 @@ export function PrototypeHostPage(): React.ReactElement {
     setError(null);
     (async () => {
       try {
-        const qs = requestedSnapshotId
-          ? `?snapshotId=${encodeURIComponent(requestedSnapshotId)}`
-          : '';
-        const detailRes = await fetch(`/api/v1/requirements/${encodeURIComponent(slug)}${qs}`, {
-          credentials: 'include',
-        });
-        const detail = await detailRes.json().catch(() => ({}));
-        if (!detailRes.ok) {
-          throw new Error(detail.error || `加载需求失败 (${detailRes.status})`);
-        }
-        const reqData = detail.requirement as RequirementBrief;
-        const activeSnap = (detail.activeSnapshot ?? null) as SnapshotSummary | null;
-        const demoList = Array.isArray(detail.demos) ? (detail.demos as DemoAsset[]) : [];
+        const detail = await api.getRequirement(slug, requestedSnapshotId || undefined);
+        const reqData = detail.requirement;
+        const activeSnap = detail.activeSnapshot;
+        const demoList = detail.demos;
         if (!activeSnap) {
           throw new Error('该需求暂无可预览的快照。');
         }
@@ -94,7 +87,7 @@ export function PrototypeHostPage(): React.ReactElement {
     return () => {
       cancelled = true;
     };
-  }, [slug, requestedSnapshotId]);
+  }, [api, slug, requestedSnapshotId]);
 
   // Sandboxed iframe storage shim host listener (bound to iframe contentWindow & opaque null origin)
   useEffect(() => {

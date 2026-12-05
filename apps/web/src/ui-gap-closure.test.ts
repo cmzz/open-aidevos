@@ -172,6 +172,58 @@ describe('issue and platform API gap closures', () => {
       reviewerModel: 'auto/gpt-5.6-sol',
     });
   });
+
+  it('forwards gateway and wire API routing fields on batch dispatch', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ runs: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApiClient((extra) => ({ ...extra }));
+
+    await api.dispatchBatch({
+      projectId: 'project-1',
+      specIds: ['spec-1'],
+      templateSlug: 'cross-model-hardening',
+      backendOverride: 'codex',
+      modelOverride: '1zheai/mimo-v2.6-pro',
+      reviewerModel: 'auto/gpt-5.6-sol',
+      gatewayRoute: '/routes/implement-primary',
+      wireApi: 'responses',
+      reviewerGatewayRoute: '/routes/reviewer-independent',
+    });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/batches');
+    const init = fetchMock.mock.calls[0]?.[1] ?? {};
+    expect(JSON.parse(String(init.body))).toEqual({
+      projectId: 'project-1',
+      specIds: ['spec-1'],
+      templateSlug: 'cross-model-hardening',
+      agentBackend: 'codex',
+      agentModel: '1zheai/mimo-v2.6-pro',
+      reviewerModel: 'auto/gpt-5.6-sol',
+      gatewayRoute: '/routes/implement-primary',
+      wireApi: 'responses',
+      reviewerGatewayRoute: '/routes/reviewer-independent',
+    });
+  });
+
+  it('requests inbox triage through the authenticated API client', async () => {
+    const response = {
+      items: [],
+      summary: { openDefects: 0, pendingConfirmations: 0, total: 0 },
+    };
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(response));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApiClient((extra) => ({
+      ...extra,
+      Authorization: 'Bearer test-token',
+    }));
+
+    await expect(api.listInboxTriage()).resolves.toEqual(response);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/inbox/triage');
+    const init = fetchMock.mock.calls[0]?.[1] ?? {};
+    expect(init.method).toBe('GET');
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer test-token' });
+  });
 });
 
 describe('SSE event envelope parsing', () => {
@@ -219,6 +271,32 @@ describe('batch dispatch payload construction', () => {
       backendOverride: 'codex',
       modelOverride: '1zheai/mimo-v2.6-pro',
       reviewerModel: 'auto/gpt-5.6-sol',
+    });
+  });
+
+  it('forwards gateway and wire API overrides in the dispatch payload', () => {
+    expect(
+      buildBatchDispatchPayload({
+        projectId: 'project-1',
+        specIds: ['spec-1'],
+        templateSlug: 'cross-model-hardening',
+        backendOverride: 'codex',
+        modelOverride: 'model-a',
+        reviewerModelOverride: 'review-model',
+        gatewayRoute: ' /routes/implement-primary ',
+        wireApi: ' responses ',
+        reviewerGatewayRoute: ' /routes/reviewer-independent ',
+      }),
+    ).toStrictEqual({
+      projectId: 'project-1',
+      specIds: ['spec-1'],
+      templateSlug: 'cross-model-hardening',
+      backendOverride: 'codex',
+      modelOverride: 'model-a',
+      reviewerModel: 'review-model',
+      gatewayRoute: '/routes/implement-primary',
+      wireApi: 'responses',
+      reviewerGatewayRoute: '/routes/reviewer-independent',
     });
   });
 
