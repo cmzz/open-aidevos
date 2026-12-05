@@ -25,16 +25,114 @@ import type {
 } from '@aidevos-open/contracts';
 import { pushCandidateBundleExact } from './git-push.js';
 
-export interface ForgeHttpClient {
-  request(input: {
-    url: string;
-    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-    headers: Record<string, string>;
-    body?: string;
-  }): Promise<{ status: number; json: unknown }>;
+export interface ForgeHttpRequest {
+  url: string;
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  headers: Record<string, string>;
+  body?: string;
 }
 
-const defaultFetchClient: ForgeHttpClient = {
+export interface ForgeHttpResponse {
+  status: number;
+  json: unknown;
+  headers?: Headers | Record<string, string | undefined>;
+}
+
+export interface ForgeHttpClient {
+  request(input: ForgeHttpRequest): Promise<ForgeHttpResponse>;
+}
+
+export interface TransientRetryOptions {
+  maxAttempts?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  sleep?: (delayMs: number) => Promise<void>;
+}
+
+const transientStatuses = new Set([429, 502, 503, 504]);
+const idempotentMethods = new Set<ForgeHttpRequest['method']>(['GET', 'PUT', 'DELETE']);
+const maximumRetryAttempts = 3;
+const maximumRetryDelayMs = 5_000;
+
+function sleep(delayMs: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
+function readResponseHeader(
+  headers: ForgeHttpResponse['headers'],
+  name: string,
+): string | undefined {
+  if (!headers) return undefined;
+  if (typeof (headers as Headers).get === 'function') {
+    return (headers as Headers).get(name) ?? undefined;
+  }
+  const entries = Object.entries(headers as Record<string, string | undefined>);
+  const match = entries.find(([key]) => key.toLowerCase() === name.toLowerCase());
+  return match?.[1];
+}
+
+function retryDelayMs(
+  response: ForgeHttpResponse,
+  retryNumber: number,
+  options: Required<Pick<TransientRetryOptions, 'baseDelayMs' | 'maxDelayMs'>>,
+): number {
+  const retryAfter = readResponseHeader(response.headers, 'retry-after')?.trim();
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    const delayFromSeconds = Number.isFinite(seconds)
+      ? Math.max(0, seconds * 1_000)
+      : Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(delayFromSeconds)) {
+      return Math.min(Math.max(0, delayFromSeconds), options.maxDelayMs);
+    }
+  }
+  const exponentialDelay = options.baseDelayMs * 2 ** (retryNumber - 1);
+  return Math.min(exponentialDelay, options.maxDelayMs);
+}
+
+export async function withTransientRetry(
+  method: ForgeHttpRequest['method'],
+  request: () => Promise<ForgeHttpResponse>,
+  options: TransientRetryOptions = {},
+): Promise<ForgeHttpResponse> {
+  const configuredAttempts = Math.floor(options.maxAttempts ?? maximumRetryAttempts);
+  const maxAttempts = Math.max(1, Math.min(maximumRetryAttempts, configuredAttempts));
+  const baseDelayMs = Math.max(0, options.baseDelayMs ?? 100);
+  const maxDelayMs = Math.min(maximumRetryDelayMs, Math.max(0, options.maxDelayMs ?? maximumRetryDelayMs));
+  const wait = options.sleep ?? sleep;
+
+  for (let attempt = 1; ; attempt += 1) {
+    const response = await request();
+    const canRetry =
+      attempt < maxAttempts &&
+      idempotentMethods.has(method) &&
+      transientStatuses.has(response.status);
+    if (!canRetry) return response;
+    await wait(
+      retryDelayMs(response, attempt, {
+        baseDelayMs,
+        maxDelayMs,
+      }),
+    );
+  }
+}
+
+export function createRetryingFetchClient(
+  fetchClient: ForgeHttpClient,
+  options: TransientRetryOptions = {},
+): ForgeHttpClient {
+  return {
+    async request(input) {
+      return withTransientRetry(
+        input.method,
+        () => fetchClient.request(input),
+        options,
+      );
+    },
+  };
+}
+
+const rawFetchClient: ForgeHttpClient = {
   async request(input) {
     const res = await fetch(input.url, {
       method: input.method,
@@ -48,9 +146,11 @@ const defaultFetchClient: ForgeHttpClient = {
     } catch {
       json = { raw: text };
     }
-    return { status: res.status, json };
+    return { status: res.status, json, headers: res.headers };
   },
 };
+
+const defaultFetchClient = createRetryingFetchClient(rawFetchClient);
 
 export function resolveGitHubApiBase(repo: RepoRef): string {
   const instance = repo.instance.replace(/\/+$/, '');
@@ -933,15 +1033,16 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
 
   async writeCheck(input: ExactShaCheck): Promise<void> {
     const token = await this.tokenResolver(input.repo);
+    const headers = {
+      authorization: `Bearer ${token}`,
+      accept: 'application/vnd.github+json',
+      'content-type': 'application/json',
+      'x-github-api-version': '2022-11-28',
+    };
     const res = await this.http.request({
       url: `${resolveGitHubApiBase(input.repo)}/repos/${input.repo.id}/check-runs`,
       method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: 'application/vnd.github+json',
-        'content-type': 'application/json',
-        'x-github-api-version': '2022-11-28',
-      },
+      headers,
       body: JSON.stringify({
         name: input.name,
         head_sha: input.headSha,
@@ -951,8 +1052,37 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
         output: { title: input.name, summary: input.summary },
       }),
     });
-    if (res.status >= 400) {
+    if (res.status < 400) return;
+    if (res.status !== 403) {
       throw new Error(`GitHub writeCheck failed (${res.status})`);
+    }
+
+    const conclusion = input.conclusion as string | undefined;
+    const state =
+      input.status !== 'completed'
+        ? 'pending'
+        : conclusion === 'success'
+          ? 'success'
+          : conclusion === 'failure' ||
+              conclusion === 'cancelled' ||
+              conclusion === 'timed_out'
+            ? 'failure'
+            : 'error';
+    const fallbackRes = await this.http.request({
+      url: `${resolveGitHubApiBase(input.repo)}/repos/${input.repo.id}/statuses/${encodeURIComponent(input.headSha)}`,
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        state,
+        context: input.name,
+        description: input.summary.slice(0, 140),
+        target_url: input.detailsUrl,
+      }),
+    });
+    if (fallbackRes.status >= 400) {
+      throw new Error(
+        `GitHub writeCheck fallback failed (check-runs=${res.status}, commit-status=${fallbackRes.status})`,
+      );
     }
   }
 
@@ -1441,25 +1571,58 @@ export class GitLabForgeAdapter implements GitForgeAdapter {
   async readActorAccess(repo: RepoRef, actor: ForgeActor | string): Promise<ForgeActorAccess> {
     const token = await this.tokenResolver(repo);
     const actorInput = typeof actor === 'string' ? { login: actor, actorType: 'unknown' as const } : actor;
-    const memberId = actorInput.id ?? actorInput.login;
     const project = encodeURIComponent(repo.id);
+    const headers = { 'private-token': token };
+    let resolvedActor = actorInput;
+    let memberId = actorInput.id;
+
+    if (memberId === undefined || !/^\d+$/.test(String(memberId))) {
+      const usersRes = await this.http.request({
+        url: `${resolveGitLabApiBase(repo)}/users?username=${encodeURIComponent(actorInput.login)}`,
+        method: 'GET',
+        headers,
+      });
+      requireSuccessfulResponse(usersRes, `GitLab readActorAccess lookup ${repo.id}:${actorInput.login}`);
+      const users = Array.isArray(usersRes.json)
+        ? (usersRes.json as GitLabUser[])
+        : [];
+      const normalizedLogin = actorInput.login.toLowerCase();
+      const matchedUser = users.find(
+        (user) => user.username?.toLowerCase() === normalizedLogin,
+      );
+      if (!matchedUser?.id || !/^\d+$/.test(String(matchedUser.id))) {
+        return {
+          ...actorInput,
+          permission: 'none',
+        };
+      }
+      resolvedActor = normalizeGitLabActor(matchedUser) ?? actorInput;
+      memberId = matchedUser.id;
+    }
+
     const res = await this.http.request({
       url: `${resolveGitLabApiBase(repo)}/projects/${project}/members/all/${encodeURIComponent(String(memberId))}`,
       method: 'GET',
-      headers: { 'private-token': token },
+      headers,
     });
+    if (res.status === 404) {
+      return {
+        ...resolvedActor,
+        permission: 'none',
+      };
+    }
     requireSuccessfulResponse(res, `GitLab readActorAccess ${repo.id}:${actorInput.login}`);
     const data = res.json as { username?: string; id?: number | string; access_level?: number; bot?: boolean };
-    const resolvedActor =
+    const responseActor =
       normalizeGitLabActor({
         username: data.username,
         id: data.id,
         bot: data.bot,
       }) ??
-      actorInput;
+      resolvedActor;
     return {
-      ...resolvedActor,
-      permission: normalizeGitLabPermission(data.access_level, resolvedActor),
+      ...responseActor,
+      permission: normalizeGitLabPermission(data.access_level, responseActor),
     };
   }
 

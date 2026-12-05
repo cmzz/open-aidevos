@@ -9,9 +9,13 @@ export interface SecretResolver {
  * Resolves repo-scoped Forge credentials from secret references without leaking global tokens:
  * - `env://VAR_NAME` -> reads process.env[VAR_NAME]
  * - `file:///abs/path` -> reads trimmed secret file
+ * - `vault://mount/path[#field]` -> reads HashiCorp Vault KV v2 data
  */
 export class DefaultSecretResolver implements SecretResolver {
-  constructor(private readonly env: NodeJS.ProcessEnv = process.env) {}
+  constructor(
+    private readonly env: NodeJS.ProcessEnv = process.env,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
 
   async resolve(secretRef: string): Promise<string> {
     if (secretRef.startsWith('env://')) {
@@ -28,7 +32,89 @@ export class DefaultSecretResolver implements SecretResolver {
       }
       return fs.readFileSync(filePath, 'utf8').trim();
     }
-    throw new Error(`Unsupported secretRef scheme (expected env:// or file://): ${secretRef}`);
+    if (secretRef.startsWith('vault://')) {
+      return this.resolveVault(secretRef);
+    }
+    if (secretRef.startsWith('kms://')) {
+      throw new Error(
+        `Cannot resolve ${secretRef}: no KMS provider is configured (fail-closed)`,
+      );
+    }
+    throw new Error(
+      `Unsupported secretRef scheme (expected env://, file://, vault://, or kms://): ${secretRef}`,
+    );
+  }
+
+  private async resolveVault(secretRef: string): Promise<string> {
+    const match = /^vault:\/\/([^/?#]+)\/([^?#]+)(?:#([^?#]+))?$/.exec(secretRef);
+    const mount = match?.[1] ?? '';
+    const secretPath = match?.[2] ?? '';
+    const field = match?.[3];
+    const validPathSegments =
+      secretPath.split('/').every((segment) => segment && segment !== '.' && segment !== '..');
+    if (
+      !match ||
+      !mount ||
+      !secretPath ||
+      /\s/.test(mount) ||
+      /\s/.test(secretPath) ||
+      (field !== undefined && (!field || /\s/.test(field))) ||
+      !validPathSegments
+    ) {
+      throw new Error(
+        `Invalid vault secretRef (expected vault://<mount>/<path>[#<field>]): ${secretRef}`,
+      );
+    }
+
+    const vaultAddress = this.env.VAULT_ADDR?.trim().replace(/\/+$/, '');
+    const vaultToken = this.env.VAULT_TOKEN?.trim();
+    if (!vaultAddress || !vaultToken) {
+      throw new Error(
+        `Cannot resolve ${secretRef}: VAULT_ADDR and VAULT_TOKEN are required (fail-closed)`,
+      );
+    }
+
+    let parsedAddress: URL;
+    try {
+      parsedAddress = new URL(vaultAddress);
+    } catch {
+      throw new Error(`Invalid VAULT_ADDR for ${secretRef} (fail-closed)`);
+    }
+    if (parsedAddress.protocol !== 'https:' && parsedAddress.protocol !== 'http:') {
+      throw new Error(`Invalid VAULT_ADDR for ${secretRef} (fail-closed)`);
+    }
+
+    const headers: Record<string, string> = {
+      'x-vault-token': vaultToken,
+      accept: 'application/json',
+    };
+    const namespace = this.env.VAULT_NAMESPACE?.trim();
+    if (namespace) headers['x-vault-namespace'] = namespace;
+
+    const response = await this.fetchImpl(
+      `${vaultAddress}/v1/${mount}/data/${secretPath}`,
+      {
+        method: 'GET',
+        headers,
+      },
+    );
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`Vault secret resolution failed (${response.status}) for ${secretRef}`);
+    }
+
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new Error(`Vault returned invalid JSON for ${secretRef} (fail-closed)`);
+    }
+    const values =
+      (payload as { data?: { data?: Record<string, unknown> } } | null)?.data?.data;
+    const resolvedValue = field === undefined ? values?.token ?? values?.value : values?.[field];
+    if (typeof resolvedValue !== 'string' || !resolvedValue.trim()) {
+      throw new Error(`Vault secret is empty or invalid for ${secretRef} (fail-closed)`);
+    }
+    return resolvedValue;
   }
 }
 
