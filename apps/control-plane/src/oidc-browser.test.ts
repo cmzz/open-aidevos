@@ -92,6 +92,7 @@ async function startOidcLogin(
 ): Promise<{
   state: string;
   codeChallenge: string;
+  bindingCookie: string;
 }> {
   const login = await app.inject({
     method: 'GET',
@@ -103,6 +104,7 @@ async function startOidcLogin(
   return {
     state: authorizationUrl.searchParams.get('state')!,
     codeChallenge: authorizationUrl.searchParams.get('code_challenge')!,
+    bindingCookie: String(login.headers['set-cookie']).split(';')[0]!,
   };
 }
 
@@ -118,6 +120,67 @@ afterEach(() => {
 });
 
 describe('OIDC browser authorization code + PKCE flow', () => {
+  it('reports browser configuration only with a token endpoint', async () => {
+    const app = buildControlPlaneApp({
+      authMode: 'oidc',
+      objectStoreRoot: path.join(temporaryRoot(), 'objects'),
+      oidcBrowserConfig: {
+        authorizationEndpoint: OIDC_ISSUER + '/authorize',
+        clientId: 'control-plane',
+        redirectUri: 'http://127.0.0.1/api/v1/auth/oidc/callback',
+      },
+    });
+    try {
+      const status = await app.inject({ method: 'GET', url: '/api/v1/auth/status' });
+      expect(status.json().oidc.browserConfigured).toBe(false);
+    } finally {
+      await app.close();
+    }
+  });
+  it('requires the initiating browser cookie and preserves dual-role claims', async () => {
+    const idToken = signJwt({
+      sub: 'dual-role-subject',
+      org_id: crypto.randomUUID(),
+      roles: ['operator', 'approver'],
+      email: 'dual-role@example.test',
+      email_verified: true,
+    });
+    const app = createOidcApp({
+      fetchImpl: async () => new Response(JSON.stringify({ id_token: idToken }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    });
+    try {
+      const login = await startOidcLogin(app);
+      const wrongBrowser = await app.inject({
+        method: 'GET',
+        url: callbackUrl(login.state),
+        headers: { cookie: login.bindingCookie.slice(0, -64) + '0'.repeat(64) },
+      });
+      expect(wrongBrowser.statusCode).toBe(400);
+      const callback = await app.inject({
+        method: 'GET',
+        url: callbackUrl(login.state),
+        headers: { cookie: login.bindingCookie },
+      });
+      expect(callback.statusCode).toBe(302);
+      const cookies = ([] as string[]).concat(callback.headers['set-cookie'] as string | string[]);
+      const sessionCookie = cookies.find((value) => value.startsWith(SESSION_COOKIE_NAME + '='));
+      const token = getSessionTokenFromCookieHeader(sessionCookie);
+      const me = await app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/me',
+        headers: { cookie: SESSION_COOKIE_NAME + '=' + token },
+      });
+      expect(me.json().identity).toMatchObject({
+        subject: 'dual-role-subject',
+        roles: ['operator', 'approver'],
+      });
+    } finally {
+      await app.close();
+    }
+  });
   it('exchanges S256 PKCE, verifies id_token, provisions an account, and issues an HttpOnly session', async () => {
     const orgId = crypto.randomUUID();
     const idToken = signJwt({
@@ -125,6 +188,7 @@ describe('OIDC browser authorization code + PKCE flow', () => {
       org_id: orgId,
       roles: ['viewer', 'operator'],
       email: 'oidc-user@example.test',
+      email_verified: true,
       name: 'OIDC User',
     });
     let tokenRequest: URLSearchParams | undefined;
@@ -149,6 +213,7 @@ describe('OIDC browser authorization code + PKCE flow', () => {
       const callback = await app.inject({
         method: 'GET',
         url: callbackUrl(login.state),
+        headers: { cookie: login.bindingCookie },
       });
 
       expect(callback.statusCode).toBe(302);
@@ -161,11 +226,13 @@ describe('OIDC browser authorization code + PKCE flow', () => {
         login.codeChallenge,
       );
 
-      const sessionToken = getSessionTokenFromCookieHeader(callback.headers['set-cookie']);
+      const sessionCookie = ([] as string[]).concat(callback.headers['set-cookie'] as string | string[])
+        .find((value) => value.startsWith(SESSION_COOKIE_NAME + '='));
+      const sessionToken = getSessionTokenFromCookieHeader(sessionCookie);
       expect(sessionToken).toBeTruthy();
       const setCookie = callback.headers['set-cookie'];
-      expect(setCookie).toContain('HttpOnly');
-      expect(setCookie).toContain('SameSite=Lax');
+      expect(String(setCookie)).toContain('HttpOnly');
+      expect(String(setCookie)).toContain('SameSite=Lax');
 
       const me = await app.inject({
         method: 'GET',
@@ -176,11 +243,12 @@ describe('OIDC browser authorization code + PKCE flow', () => {
       });
       expect(me.statusCode).toBe(200);
       expect(me.json().identity.orgId).toBe(orgId);
-      expect(me.json().identity.roles).toEqual(['operator']);
+      expect(me.json().identity.roles).toEqual(['viewer', 'operator']);
 
       const replay = await app.inject({
         method: 'GET',
         url: callbackUrl(login.state),
+        headers: { cookie: login.bindingCookie },
       });
       expect(replay.statusCode).toBe(400);
       expect(replay.json().error).toBe('invalid_oidc_callback');
@@ -219,6 +287,7 @@ describe('OIDC browser authorization code + PKCE flow', () => {
         const callback = await app.inject({
           method: 'GET',
           url: callbackUrl(login.state),
+        headers: { cookie: login.bindingCookie },
         });
         expect(callback.statusCode).toBe(401);
         expect(callback.json().error).toBe('oidc_token_exchange_failed');
@@ -241,6 +310,7 @@ describe('OIDC browser authorization code + PKCE flow', () => {
       const callback = await app.inject({
         method: 'GET',
         url: callbackUrl(login.state),
+        headers: { cookie: login.bindingCookie },
       });
       expect(callback.statusCode).toBe(401);
       expect(callback.json().error).toBe('oidc_token_exchange_failed');
@@ -272,6 +342,7 @@ describe('OIDC browser authorization code + PKCE flow', () => {
       const callback = await app.inject({
         method: 'GET',
         url: callbackUrl(login.state),
+        headers: { cookie: login.bindingCookie },
       });
       expect(callback.statusCode).toBe(403);
       expect(callback.json().error).toBe('oidc_user_disabled');
@@ -301,6 +372,7 @@ describe('OIDC browser authorization code + PKCE flow', () => {
       const callback = await app.inject({
         method: 'GET',
         url: callbackUrl(login.state),
+        headers: { cookie: login.bindingCookie },
       });
       expect(callback.statusCode).toBe(302);
       expect(callback.headers.location).toBe('/');

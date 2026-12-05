@@ -33,7 +33,8 @@ export function loadOidcBrowserConfigFromEnv(
   const clientId = env.OIDC_CLIENT_ID;
   const redirectUri = env.OIDC_REDIRECT_URI;
   const authorizationEndpoint = env.OIDC_AUTHORIZATION_ENDPOINT;
-  if (!clientId || !redirectUri || !authorizationEndpoint) {
+  const tokenEndpoint = env.OIDC_TOKEN_ENDPOINT;
+  if (!clientId || !redirectUri || !authorizationEndpoint || !tokenEndpoint) {
     return undefined;
   }
   const scopes = (env.OIDC_SCOPES ?? '')
@@ -44,7 +45,7 @@ export function loadOidcBrowserConfigFromEnv(
     clientId,
     redirectUri,
     authorizationEndpoint,
-    tokenEndpoint: env.OIDC_TOKEN_ENDPOINT,
+    tokenEndpoint,
     clientSecret: env.OIDC_CLIENT_SECRET,
     scopes: scopes.length > 0 ? scopes : undefined,
     postLoginRedirectUrl: env.OIDC_POST_LOGIN_REDIRECT_URL,
