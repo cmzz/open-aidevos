@@ -1,13 +1,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import type { Pool } from 'pg';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildControlPlaneApp } from '../app.js';
 import {
+  AccountDisabledError,
   InMemoryAccountRepository,
   OidcStateStore,
   PERSONAL_ACCESS_TOKEN_PATTERN,
   SESSION_COOKIE_NAME,
+  createOidcStateStorage,
   generatePersonalAccessToken,
   getSessionTokenFromCookieHeader,
   hashPassword,
@@ -100,6 +103,129 @@ describe('account authentication primitives', () => {
     store.create('c'.repeat(43));
     expect(store.size).toBe(2);
     expect(store.consume(first.state)).toBeNull();
+  });
+
+  it('provides asynchronous memory and PostgreSQL PKCE state storage', async () => {
+    const memoryStorage = createOidcStateStorage();
+    const memoryState = await memoryStorage.create('a'.repeat(43));
+    await expect(memoryStorage.consume(memoryState.state)).resolves.toEqual(memoryState);
+    await expect(memoryStorage.consume(memoryState.state)).resolves.toBeNull();
+
+    const query = vi.fn(async (text: string, values: unknown[]) => {
+      if (text.startsWith('INSERT INTO oidc_pkce_states')) {
+        return {
+          rows: [
+            {
+              state: values[0],
+              code_verifier: values[1],
+              created_at: new Date('2026-01-01T00:00:00.000Z'),
+              expires_at: new Date('2026-01-01T00:10:00.000Z'),
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+    const pool = { query } as unknown as Pool;
+    const postgresStorage = createOidcStateStorage(pool);
+    const postgresState = await postgresStorage.create('b'.repeat(43));
+    expect(postgresState.state).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('DELETE FROM oidc_pkce_states WHERE expires_at <= now()'),
+    );
+
+    query.mockImplementation(async (text: string) => {
+      if (text.includes('RETURNING state, code_verifier, created_at, expires_at')) {
+        return {
+          rows: [
+            {
+              state: postgresState.state,
+              code_verifier: postgresState.codeVerifier,
+              created_at: new Date(postgresState.createdAt),
+              expires_at: new Date(postgresState.expiresAt),
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+    await expect(postgresStorage.consume(postgresState.state)).resolves.toEqual(postgresState);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringMatching(/DELETE FROM oidc_pkce_states\s+WHERE state = \$1 AND expires_at > now\(\)\s+RETURNING/),
+      [postgresState.state],
+    );
+  });
+});
+
+describe('OIDC account provisioning', () => {
+  it('links identities by subject or email and upserts verified organization membership', async () => {
+    const repository = new InMemoryAccountRepository();
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const first = await repository.provisionOidcUser({
+      provider: 'oidc',
+      subject: 'subject-1',
+      email: 'federated@example.test',
+      displayName: 'Federated User',
+      orgId,
+      role: 'maintainer',
+    });
+    expect(first.user.passwordHash).toBeNull();
+    expect(first.membership).toMatchObject({ orgId, role: 'maintainer' });
+
+    const updated = await repository.provisionOidcUser({
+      provider: 'oidc',
+      subject: 'subject-1',
+      email: 'federated@example.test',
+      displayName: 'Federated User',
+      orgId,
+      role: 'reviewer',
+    });
+    expect(updated.user.id).toBe(first.user.id);
+    expect(updated.membership.role).toBe('reviewer');
+
+    const local = await repository.createMember({
+      orgId,
+      email: 'linked@example.test',
+      displayName: 'Linked User',
+      passwordHash: null,
+      role: 'viewer',
+    });
+    const linked = await repository.provisionOidcUser({
+      provider: 'enterprise',
+      subject: 'subject-2',
+      email: 'linked@example.test',
+      displayName: 'Linked User',
+      orgId,
+      role: 'maintainer',
+    });
+    expect(linked.user.id).toBe(local.user.id);
+    expect(linked.membership.role).toBe('maintainer');
+  });
+
+  it('rejects disabled linked users fail-closed', async () => {
+    const repository = new InMemoryAccountRepository();
+    const orgId = '22222222-2222-4222-8222-222222222222';
+    const provisioned = await repository.provisionOidcUser({
+      provider: 'oidc',
+      subject: 'disabled-subject',
+      email: 'disabled@example.test',
+      displayName: 'Disabled User',
+      orgId,
+      role: 'viewer',
+    });
+    const users = Reflect.get(repository, 'users') as Map<string, { status: 'active' | 'disabled' }>;
+    users.get(provisioned.user.id)!.status = 'disabled';
+
+    await expect(
+      repository.provisionOidcUser({
+        provider: 'oidc',
+        subject: 'disabled-subject',
+        email: 'disabled@example.test',
+        displayName: 'Disabled User',
+        orgId,
+        role: 'owner',
+      }),
+    ).rejects.toBeInstanceOf(AccountDisabledError);
   });
 });
 
@@ -323,7 +449,7 @@ describe('OIDC and production auth guards', () => {
         url: `/api/v1/auth/oidc/callback?state=${encodeURIComponent(state)}&code=authorization-code`,
       });
       expect(callback.statusCode).toBe(501);
-      expect(callback.json().error).toBe('oidc_token_exchange_not_implemented');
+      expect(callback.json().error).toBe('oidc_token_exchange_not_configured');
 
       const replay = await app.inject({
         method: 'GET',

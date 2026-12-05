@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { getMigrationsDir, listMigrationFiles } from './index.js';
 
 describe('@aidevos-open/db greenfield schema invariants', () => {
-  it('maintains exactly 31 domain tables, zero billing tables, FORCE RLS, and requirement/plan invariants', () => {
+  it('maintains exactly 32 domain tables, zero billing tables, FORCE RLS, and requirement/plan invariants', () => {
     const files = listMigrationFiles();
     expect(files).toEqual([
       '0001_initial.sql',
@@ -15,6 +15,7 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       '0006_product_topology.sql',
       '0007_requirement_delivery.sql',
       '0008_delivery_plans.sql',
+      '0009_oidc_pkce_states.sql',
     ]);
 
     const sql1 = fs.readFileSync(path.join(getMigrationsDir(), '0001_initial.sql'), 'utf8');
@@ -40,7 +41,11 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       path.join(getMigrationsDir(), '0008_delivery_plans.sql'),
       'utf8',
     );
-    const combinedSql = `${sql1}\n${sql2}\n${sql3}\n${sql4}\n${sql5}\n${sql6}\n${sql7}\n${sql8}`;
+    const sql9 = fs.readFileSync(
+      path.join(getMigrationsDir(), '0009_oidc_pkce_states.sql'),
+      'utf8',
+    );
+    const combinedSql = `${sql1}\n${sql2}\n${sql3}\n${sql4}\n${sql5}\n${sql6}\n${sql7}\n${sql8}\n${sql9}`;
 
     const createdTables = [...combinedSql.matchAll(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?([a-z_]+)\s*\(/g)].map(
       (m) => m[1],
@@ -79,6 +84,7 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
       'requirement_comments',
       'delivery_plans',
       'delivery_plan_items',
+      'oidc_pkce_states',
     ]);
 
     expect(combinedSql).not.toMatch(/billing_|payment_intents|delivery_packages|delivery_reservations/i);
@@ -204,5 +210,13 @@ describe('@aidevos-open/db greenfield schema invariants', () => {
     expect(sql7).toMatch(
       /GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aidevos_app/,
     );
+    expect(sql9).toMatch(/CREATE TABLE oidc_pkce_states \(/);
+    expect(sql9).toMatch(/state text PRIMARY KEY/);
+    expect(sql9).toMatch(/code_verifier text NOT NULL/);
+    expect(sql9).toMatch(/created_at timestamptz NOT NULL DEFAULT now\(\)/);
+    expect(sql9).toMatch(/expires_at timestamptz NOT NULL/);
+    expect(sql9).toMatch(/CREATE INDEX oidc_pkce_states_expires_at_idx ON oidc_pkce_states \(expires_at\)/);
+    expect(sql9).not.toMatch(/\b(access_token|refresh_token|id_token|client_secret)\s+text/);
+    expect(sql9).toMatch(/GRANT SELECT, INSERT, DELETE ON oidc_pkce_states TO aidevos_app/);
   });
 });
