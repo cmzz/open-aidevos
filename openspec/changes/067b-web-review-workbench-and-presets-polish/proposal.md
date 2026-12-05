@@ -64,6 +64,15 @@ Although `066b` unified `ProductsPage`, `DefectsWorkbench`, and `PlansPage` onto
 - `pnpm typecheck`
 - `pnpm --filter @aidevos-open/web test`
 
+## Acceptance Criteria
+- [ ] `AppShell.tsx` renders Sign Out for both `oidc` and `local` auth modes, displays accurate bilingual labels (`OIDC` / `Local Auth` / `Dev Auth`), and shows the repository switcher on `/inbox` and `/reviews`.
+- [ ] `CommandPalette.tsx`, `ReviewQueuePage.tsx`, and `PrototypeHostPage.tsx` contain zero raw `fetch()` calls and perform all API calls via `createApiClient` (`useWorkspace().api`).
+- [ ] `KeyboardShortcutsModal.tsx` removes unimplemented `[` and Products shortcuts and documents actual Inbox Triage shortcuts (`J`/`K`, `A`, `X`).
+- [ ] `ReviewQueuePage.tsx` Code Reviews pane renders verification/attestation status summary and `headSha`/`diffSha` badges alongside the diff viewer.
+- [ ] `RunWorkbenchPage.tsx` exposes working `Cancel`, `Retry`, `Reconcile Publish`, and formal `Reject` buttons gated to their valid run states and exact-SHA bindings.
+- [ ] `SpecsPage.tsx` allows choosing a saved org `routingPreset` (populating backend, model, reviewerModel, `gatewayRoute`, and `wireApi`), forwards those fields via `buildBatchDispatchPayload` and `api.dispatchBatch`, and disables the Drawer's "Dispatch This Spec" button unless `inspectSpec.state === 'frozen'`.
+- [ ] `apps/web/src/ui-gap-closure.test.ts` tests `buildBatchDispatchPayload`, `api.dispatchBatch`, and `api.listInboxTriage`, and `pnpm build && pnpm typecheck && pnpm --filter @aidevos-open/web test` pass cleanly.
+
 ## Security & Architecture Invariants
 - Zero raw `fetch()` calls remain in `CommandPalette.tsx`, `ReviewQueuePage.tsx`, or `PrototypeHostPage.tsx`; every request flows through `createApiClient` with consistent credentials, Bearer/PAT headers, and 401 handling.
 - Fail-closed approval/rejection invariants in `RunWorkbenchPage.tsx` (`expectedGeneration`, `expectedHeadSha`, `expectedDiffSha`, self-initiator guard under OIDC) remain strictly intact.
