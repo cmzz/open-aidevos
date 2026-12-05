@@ -829,7 +829,8 @@ export class PgOrchestrationRepository {
         );
         await client.query(
           `UPDATE runs
-           SET generation = $3,
+           SET source_ref = regexp_replace(source_ref, '/g[0-9]+$', '/g' || $3::text),
+               generation = $3,
                rework_left = rework_left - 1,
                head_sha = NULL,
                diff_sha = NULL,

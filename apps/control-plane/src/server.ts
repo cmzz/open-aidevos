@@ -54,7 +54,9 @@ const app = buildControlPlaneApp({
 // Periodic lease reaper to recover tasks from crashed workers without manual intervention
 const reapIntervalMs = Number(process.env.LEASE_REAP_INTERVAL_MS ?? 30_000);
 const reapTimer = setInterval(() => {
-  void app.inject({ method: 'POST', url: '/api/v1/admin/reap-leases' }).catch(() => undefined);
+  void app.reapExpiredLeasesInternal().catch((error) => {
+    app.log.error({ err: error }, 'Failed to reap expired leases');
+  });
 }, reapIntervalMs);
 reapTimer.unref();
 

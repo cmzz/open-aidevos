@@ -22,6 +22,27 @@ describe('012 ObjectStore (FileSystem + S3/MinIO SigV4)', () => {
     }
   });
 
+  it('rejects out-of-root URIs and symlink escapes fail-closed', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-obj-escape-'));
+    try {
+      const storeRoot = path.join(tmp, 'store');
+      const outsidePath = path.join(tmp, 'outside.json');
+      const symlinkPath = path.join(storeRoot, 'escape.json');
+      fs.writeFileSync(outsidePath, '{"approvedBy":"mallory"}');
+      const store = new FileSystemObjectStore(storeRoot);
+      fs.symlinkSync(outsidePath, symlinkPath);
+
+      await expect(store.getBytes(`file://${outsidePath}`)).rejects.toThrow(
+        `ObjectStore path escape blocked: file://${outsidePath}`,
+      );
+      await expect(store.getBytes(`file://${symlinkPath}`)).rejects.toThrow(
+        `ObjectStore path escape blocked: file://${symlinkPath}`,
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('signs SigV4 requests and verifies SHA-256 on S3CompatibleObjectStore', async () => {
     const blobs = new Map<string, Buffer>();
     const s3 = new S3CompatibleObjectStore({
