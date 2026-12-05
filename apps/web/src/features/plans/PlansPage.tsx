@@ -1,74 +1,45 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Layers, Network, Plus, Rocket } from 'lucide-react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, CheckCircle2, Layers, Network, Plus, Rocket } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Modal } from '../../components/ui/Modal';
 import { useToast } from '../../components/ui/Toast';
 import { useI18n } from '../../lib/i18n';
+import type {
+  DeliveryPlanItem,
+  DeliveryPlanWithItems,
+  Product,
+  ProductTopology,
+  RequirementSummary,
+} from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
 import { IssuesPage } from '../issues/IssuesPage';
-
-interface DeliveryPlanRecord {
-  id: string;
-  productId: string;
-  requirementId: string;
-  snapshotId: string;
-  snapshotSha: string;
-  status: string;
-  unlockMode: string;
-  createdAt: string;
-}
-
-interface DeliveryPlanItemRecord {
-  id: string;
-  projectId: string;
-  repoRole: string;
-  waveIndex: number;
-  status: string;
-}
-
-interface ProductBrief {
-  id: string;
-  name: string;
-  slug: string;
-}
-
-interface ProductTopologyBrief {
-  members: Array<{ projectId: string; repoRole: string }>;
-  waves: string[][];
-}
-
-interface RequirementBrief {
-  id: string;
-  slug: string;
-  notes: string;
-  latestSnapshotId: string | null;
-  latestVersionLabel: string | null;
-}
 
 const FIELD_CLS =
   'rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]';
 
 export function PlansPage(): React.ReactElement {
   const { isZh } = useI18n();
-  const { projects } = useWorkspace();
+  const { api, projects } = useWorkspace();
   const { pushToast } = useToast();
   const navigate = useNavigate();
+  const { planId } = useParams<{ planId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = searchParams.get('tab') === 'issues' ? 'issues' : 'plans';
 
-  const [plans, setPlans] = useState<
-    Array<{ plan: DeliveryPlanRecord; items: DeliveryPlanItemRecord[] }>
-  >([]);
+  const [plans, setPlans] = useState<DeliveryPlanWithItems[]>([]);
+  const [selectedPlan, setSelectedPlan] = useState<DeliveryPlanWithItems | null>(null);
+  const [requirementSlugs, setRequirementSlugs] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [advancing, setAdvancing] = useState(false);
 
   // Cross-Repo Wave Orchestration Modal state
   const [orchestrateOpen, setOrchestrateOpen] = useState(false);
-  const [products, setProducts] = useState<ProductBrief[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
   const [selectedProductId, setSelectedProductId] = useState('');
-  const [topology, setTopology] = useState<ProductTopologyBrief | null>(null);
-  const [requirements, setRequirements] = useState<RequirementBrief[]>([]);
+  const [topology, setTopology] = useState<ProductTopology | null>(null);
+  const [requirements, setRequirements] = useState<RequirementSummary[]>([]);
   const [selectedReqId, setSelectedReqId] = useState('');
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
   const [unlockMode, setUnlockMode] = useState<'on_pr_merged' | 'on_pr_attested'>('on_pr_merged');
@@ -77,11 +48,14 @@ export function PlansPage(): React.ReactElement {
   async function loadPlans() {
     setLoading(true);
     try {
-      const res = await fetch('/api/v1/delivery-plans', { credentials: 'include' });
-      const data = (await res.json()) as {
-        plans?: Array<{ plan: DeliveryPlanRecord; items: DeliveryPlanItemRecord[] }>;
-      };
-      setPlans(data.plans ?? []);
+      const [items, reqs] = await Promise.all([
+        api.listDeliveryPlans(),
+        api.listRequirements({ includeArchived: true }),
+      ]);
+      setPlans(items);
+      setRequirementSlugs(
+        Object.fromEntries(reqs.map((requirement) => [requirement.id, requirement.slug])),
+      );
     } catch {
       setPlans([]);
     } finally {
@@ -90,41 +64,55 @@ export function PlansPage(): React.ReactElement {
   }
 
   useEffect(() => {
-    if (activeTab === 'plans') {
+    if (activeTab === 'plans' && !planId) {
       void loadPlans();
     }
-  }, [activeTab]);
+  }, [activeTab, planId]);
+
+  useEffect(() => {
+    if (!planId) {
+      setSelectedPlan(null);
+      return;
+    }
+    setLoading(true);
+    Promise.all([
+      api.getDeliveryPlan(planId),
+      api.listRequirements({ includeArchived: true }),
+    ])
+      .then(([plan, reqs]) => {
+        setSelectedPlan(plan);
+        setRequirementSlugs(
+          Object.fromEntries(reqs.map((requirement) => [requirement.id, requirement.slug])),
+        );
+      })
+      .catch(() => setSelectedPlan(null))
+      .finally(() => setLoading(false));
+  }, [api, planId]);
 
   // Load products when opening the Wave Orchestration modal
   useEffect(() => {
     if (!orchestrateOpen) return;
-    fetch('/api/v1/products', { credentials: 'include' })
-      .then((r) => r.json())
-      .then((data: { products?: ProductBrief[] }) => {
-        const list = data.products ?? [];
+    api.listProducts({ includeArchived: true })
+      .then((list) => {
         setProducts(list);
         if (!selectedProductId && list.length > 0) {
           setSelectedProductId(list[0]!.id);
         }
       })
       .catch(() => setProducts([]));
-  }, [orchestrateOpen]);
+  }, [api, orchestrateOpen]);
 
   // Load topology + requirements for selected product
   useEffect(() => {
     if (!orchestrateOpen || !selectedProductId) return;
     Promise.all([
-      fetch(`/api/v1/products/${selectedProductId}`, { credentials: 'include' }).then((r) =>
-        r.json(),
-      ),
-      fetch(`/api/v1/requirements?productId=${encodeURIComponent(selectedProductId)}`, {
-        credentials: 'include',
-      }).then((r) => r.json()),
+      api.getProduct(selectedProductId),
+      api.listRequirements({ productId: selectedProductId, includeArchived: true }),
     ])
-      .then(([topo, reqData]: [ProductTopologyBrief, { requirements?: RequirementBrief[] }]) => {
+      .then(([topo, reqData]) => {
         setTopology(topo);
         setSelectedProjectIds((topo.members ?? []).map((m) => m.projectId));
-        const reqs = (reqData.requirements ?? []).filter((r) => Boolean(r.latestSnapshotId));
+        const reqs = reqData.filter((r) => Boolean(r.latestSnapshotId));
         setRequirements(reqs);
         setSelectedReqId(reqs[0]?.id ?? '');
       })
@@ -132,7 +120,7 @@ export function PlansPage(): React.ReactElement {
         setTopology(null);
         setRequirements([]);
       });
-  }, [orchestrateOpen, selectedProductId]);
+  }, [api, orchestrateOpen, selectedProductId]);
 
   function toggleProjectSelection(projectId: string) {
     setSelectedProjectIds((prev) =>
@@ -149,28 +137,177 @@ export function PlansPage(): React.ReactElement {
     }
     setSubmitting(true);
     try {
-      const res = await fetch('/api/v1/delivery-plans', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          productId: selectedProductId,
-          requirementId: req.id,
-          snapshotId: req.latestSnapshotId,
-          projectIds: selectedProjectIds,
-          unlockMode,
-        }),
+      const created = await api.createDeliveryPlan({
+        productId: selectedProductId,
+        requirementId: req.id,
+        snapshotId: req.latestSnapshotId,
+        projectIds: selectedProjectIds,
+        unlockMode,
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || '创建跨仓交付计划失败');
       setOrchestrateOpen(false);
       pushToast('ok', `已编排并启动跨仓交付计划（目标 ${selectedProjectIds.length} 仓）`);
       await loadPlans();
+      navigate(`/plans/${created.plan.id}`);
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : '编排失败');
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleAdvancePlan(plan: DeliveryPlanWithItems) {
+    setAdvancing(true);
+    try {
+      const advanced = await api.advanceDeliveryPlan(plan.plan.id);
+      setSelectedPlan({ plan: advanced.plan, items: advanced.items });
+      pushToast('ok', '已推进或对齐当前交付波次');
+      await loadPlans();
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : '推进交付计划失败');
+    } finally {
+      setAdvancing(false);
+    }
+  }
+
+  function sourceRequirementPath(plan: DeliveryPlanWithItems['plan']): string {
+    const slug = requirementSlugs[plan.requirementId] ?? '';
+    return `/products?productId=${encodeURIComponent(plan.productId)}&slug=${encodeURIComponent(slug)}`;
+  }
+
+  function renderPlanDetail(planWithItems: DeliveryPlanWithItems): React.ReactElement {
+    const { plan, items } = planWithItems;
+    const waves = new Map<number, DeliveryPlanItem[]>();
+    for (const item of items) {
+      const bucket = waves.get(item.waveIndex) ?? [];
+      bucket.push(item);
+      waves.set(item.waveIndex, bucket);
+    }
+    const sortedWaveNumbers = [...waves.keys()].sort((a, b) => a - b);
+
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-2">
+            <Button variant="ghost" size="xs" onClick={() => navigate('/plans')}>
+              <ArrowLeft className="h-3.5 w-3.5" />
+              返回计划列表
+            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="font-mono-tabular text-[18px] font-semibold text-[var(--text-primary)]">
+                PLAN {plan.id.slice(0, 8)}
+              </h1>
+              <span className="rounded-[var(--radius-xs)] border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-info-fg)]">
+                {plan.state}
+              </span>
+              <span className="rounded-[var(--radius-xs)] bg-[var(--surface-recessed)] px-2 py-0.5 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                {plan.unlockMode}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
+              <span className="rounded-[var(--radius-xs)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-2 py-0.5 font-mono-tabular">
+                SNAPSHOT_SHA {plan.snapshotSha.slice(0, 16)}…
+              </span>
+              <Link
+                to={sourceRequirementPath(plan)}
+                className="font-medium text-[var(--accent-primary-text)] hover:underline"
+              >
+                View source requirement
+              </Link>
+            </div>
+          </div>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={advancing}
+            onClick={() => void handleAdvancePlan(planWithItems)}
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            {advancing ? '处理中…' : 'Advance / Reconcile Wave'}
+          </Button>
+        </div>
+
+        <div className="space-y-3">
+          {sortedWaveNumbers.map((waveNumber) => (
+            <section
+              key={waveNumber}
+              className="surface-card overflow-hidden"
+            >
+              <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-recessed)]/60 px-4 py-2.5">
+                <div className="flex items-center gap-1.5 font-mono-tabular text-[12px] font-semibold text-[var(--text-secondary)]">
+                  <Layers className="h-3.5 w-3.5" />
+                  Wave {waveNumber}
+                </div>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  {(waves.get(waveNumber) ?? []).length} repos
+                </span>
+              </div>
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {(waves.get(waveNumber) ?? []).map((item) => {
+                  const project = projectMap.get(item.projectId);
+                  return (
+                    <div key={item.id} className="space-y-2 px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate font-mono-tabular text-[13px] font-medium text-[var(--text-primary)]">
+                            {project?.forgeRepoId ?? item.projectId}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                            repo role: {item.repoRole}
+                          </div>
+                        </div>
+                        <span className="rounded-[var(--radius-xs)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-2 py-0.5 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                          {item.state}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="font-mono-tabular text-[var(--text-muted)]">
+                          ISSUE {item.issueIntakeId?.slice(0, 8) ?? '—'}
+                        </span>
+                        {item.implRunId ? (
+                          <Link
+                            to={`/runs/${encodeURIComponent(item.implRunId)}`}
+                            className="rounded-[var(--radius-xs)] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 py-0.5 font-mono-tabular text-[var(--accent-primary-text)] hover:underline"
+                          >
+                            RUN {item.implRunId.slice(0, 8)}
+                          </Link>
+                        ) : (
+                          <span className="font-mono-tabular text-[var(--text-muted)]">RUN —</span>
+                        )}
+                      </div>
+                      {item.pinnedUpstreamRefs.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10.5px] text-[var(--text-muted)]">pinned upstream</span>
+                          {item.pinnedUpstreamRefs.map((ref, refIndex) => {
+                            const sha =
+                              typeof ref.headSha === 'string'
+                                ? ref.headSha
+                                : typeof ref.upstreamHeadSha === 'string'
+                                  ? ref.upstreamHeadSha
+                                  : typeof ref.sha === 'string'
+                                    ? ref.sha
+                                    : null;
+                            return (
+                              <span
+                                key={`${item.id}-pin-${refIndex}`}
+                                title={JSON.stringify(ref)}
+                                className="rounded-[var(--radius-xs)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--text-secondary)]"
+                              >
+                                {String(ref.upstreamProjectId ?? ref.projectId ?? 'upstream')} @{' '}
+                                {sha ? sha.slice(0, 12) : 'unresolved'}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+      </div>
+    );
   }
 
   const projectMap = new Map(projects.map((p) => [p.id, p]));
@@ -228,6 +365,8 @@ export function PlansPage(): React.ReactElement {
 
       {activeTab === 'issues' ? (
         <IssuesPage embedded />
+      ) : planId && selectedPlan ? (
+        renderPlanDetail(selectedPlan)
       ) : loading ? (
         <div className="surface-card py-12 text-center text-[13px] text-[var(--text-muted)]">
           {isZh ? '加载跨仓交付计划中…' : 'Loading delivery plans…'}
@@ -247,7 +386,7 @@ export function PlansPage(): React.ReactElement {
       ) : (
         <div className="space-y-3">
           {plans.map(({ plan, items }) => {
-            const waves = new Map<number, DeliveryPlanItemRecord[]>();
+            const waves = new Map<number, DeliveryPlanItem[]>();
             for (const item of items) {
               const bucket = waves.get(item.waveIndex) ?? [];
               bucket.push(item);
@@ -263,7 +402,7 @@ export function PlansPage(): React.ReactElement {
                         PLAN {plan.id.slice(0, 8)}
                       </span>
                       <span className="rounded-[var(--radius-xs)] border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-info-fg)]">
-                        {plan.status}
+                        {plan.state}
                       </span>
                       <span className="font-mono-tabular text-[11.5px] text-[var(--text-muted)]">
                         {plan.unlockMode}
@@ -273,9 +412,21 @@ export function PlansPage(): React.ReactElement {
                       SNAPSHOT_SHA: {plan.snapshotSha.slice(0, 16)}… · {items.length} repos
                     </div>
                   </div>
-                  <Button variant="ghost" size="xs" onClick={() => navigate('/products')}>
-                    查看源需求 →
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Link
+                      to={sourceRequirementPath(plan)}
+                      className="text-[11px] font-medium text-[var(--accent-primary-text)] hover:underline"
+                    >
+                      查看源需求 →
+                    </Link>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => navigate(`/plans/${plan.id}`)}
+                    >
+                      查看波次详情
+                    </Button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -299,7 +450,7 @@ export function PlansPage(): React.ReactElement {
                                 {proj?.forgeRepoId ?? item.projectId.slice(0, 8)}
                               </span>
                               <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
-                                {item.repoRole} · {item.status}
+                                {item.repoRole} · {item.state}
                               </span>
                             </div>
                           );

@@ -39,6 +39,20 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Modal } from '../../components/ui/Modal';
 import { useToast } from '../../components/ui/Toast';
 import { useI18n } from '../../lib/i18n';
+import type {
+  Product,
+  ProductContractKind,
+  ProductRepoEdgeInput,
+  ProductRepoRole,
+  ProductTopology,
+  RequirementComment,
+  RequirementDetail,
+  RequirementPackageFileInput,
+  RequirementPackageInput,
+  RequirementRevisionInput,
+  RequirementSummary,
+  UpdateRequirementInput,
+} from '../../lib/types';
 import { useWorkspace } from '../../lib/workspace';
 import { AiContextBoardView } from './AiContextBoardView';
 import { AI_CONTEXT_TEMPLATE, parseAiContext } from './aiContextParser';
@@ -46,93 +60,7 @@ import { DefectsWorkbench, type DefectRecord } from './DefectsWorkbench';
 import { DocumentDiffView } from './DocumentDiffView';
 import { SkillGuidePanel } from './SkillGuidePanel';
 
-interface ProductItem {
-  id: string;
-  orgId: string;
-  slug: string;
-  name: string;
-  businessLine: string;
-  archived: boolean;
-  memberCount?: number;
-}
-
-interface ProductMember {
-  projectId: string;
-  repoRole: string;
-  contractPaths: string[];
-}
-
-interface ProductEdge {
-  upstreamProjectId: string;
-  downstreamProjectId: string;
-  contractKind: string;
-}
-
-interface ProductTopology {
-  product: ProductItem;
-  members: ProductMember[];
-  edges: ProductEdge[];
-  waves: string[][];
-}
-
-interface RequirementSummary {
-  id: string;
-  productId: string;
-  slug: string;
-  status: string;
-  latestVersionLabel: string | null;
-  latestSnapshotId: string | null;
-  confirmedSnapshotId: string | null;
-  module: string;
-  notes: string;
-}
-
-interface SnapshotSummary {
-  id: string;
-  versionLabel: string;
-  snapshotSha: string;
-  entryPrdPath: string;
-  entryDemoPath: string;
-  changeSummary: string;
-  changeReason: string;
-  warnings: Array<Record<string, unknown>>;
-  createdAt: string;
-}
-
-interface SectionComment {
-  id: string;
-  parentId: string | null;
-  sectionAnchor: string | null;
-  sectionTitle: string | null;
-  quote: string;
-  body: string;
-  resolved: boolean;
-  createdAt: string;
-}
-
-interface DemoAsset {
-  path: string;
-  name: string;
-  kind: 'b_end' | 'c_end' | 'html';
-  previewUrl: string | null;
-}
-
-interface RequirementDetail {
-  requirement: RequirementSummary;
-  activeSnapshot: SnapshotSummary | null;
-  snapshots: SnapshotSummary[];
-  confirmations: Array<{ id: string; actorUserId: string; createdAt: string }>;
-  comments: SectionComment[];
-  defects: DefectRecord[];
-  documents: {
-    prd: string;
-    solution: string;
-    aiContext: string;
-  };
-  demos: DemoAsset[];
-  latestPrdMarkdown: string;
-  latestSections: Array<{ anchor: string; title: string; level: number }>;
-}
+type SectionComment = RequirementComment;
 
 type DocKey = 'prd' | 'solution' | 'aiContext';
 type UnifiedSurfaceTab = 'prd' | 'solution' | 'aiContext' | 'demo' | 'defects' | 'history';
@@ -189,28 +117,57 @@ function extractNodeText(node: React.ReactNode): string {
   return '';
 }
 
-async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'include',
-    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
-    ...init,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
-  }
-  return data as T;
+export function parseContractPathsInput(value: string): string[] {
+  return Array.from(
+    new Set(
+      value
+        .split(',')
+        .map((path) => path.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
+export function buildProductRepoEdgePayload(
+  edges: Array<Pick<ProductRepoEdgeInput, 'upstreamProjectId' | 'downstreamProjectId'> & {
+    contractKind: string;
+  }>,
+): ProductRepoEdgeInput[] {
+  const contractKinds = new Set<string>([
+    'openapi',
+    'protobuf',
+    'ts-types',
+    'schema',
+    'sdk',
+    'api',
+    'infra',
+  ]);
+  return edges
+    .filter(
+      (edge) =>
+        edge.upstreamProjectId.trim() &&
+        edge.downstreamProjectId.trim() &&
+        edge.upstreamProjectId.trim() !== edge.downstreamProjectId.trim() &&
+        contractKinds.has(edge.contractKind),
+    )
+    .map((edge) => ({
+      upstreamProjectId: edge.upstreamProjectId.trim(),
+      downstreamProjectId: edge.downstreamProjectId.trim(),
+      contractKind: edge.contractKind as ProductContractKind,
+    }));
 }
 
 export function ProductsPage(): React.ReactElement {
   const { isZh } = useI18n();
-  const { projects } = useWorkspace();
+  const { api, projects } = useWorkspace();
   const { pushToast } = useToast();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [products, setProducts] = useState<ProductItem[]>([]);
-  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(
+    () => searchParams.get('productId'),
+  );
   const [topology, setTopology] = useState<ProductTopology | null>(null);
   const [requirements, setRequirements] = useState<RequirementSummary[]>([]);
   const [selectedSlug, setSelectedSlug] = useState<string | null>(
@@ -290,7 +247,16 @@ export function ProductsPage(): React.ReactElement {
 
   // Topology attach repo
   const [attachProjectId, setAttachProjectId] = useState('');
-  const [attachRole, setAttachRole] = useState('backend');
+  const [attachRole, setAttachRole] = useState<ProductRepoRole>('backend');
+  const [attachContractPaths, setAttachContractPaths] = useState('');
+  const [edgeDrafts, setEdgeDrafts] = useState<ProductRepoEdgeInput[]>([]);
+  const [showProductEditor, setShowProductEditor] = useState(false);
+  const [productDraft, setProductDraft] = useState({
+    slug: '',
+    name: '',
+    businessLine: '',
+    archived: false,
+  });
 
   // Comments & Replies
   const [selectedQuote, setSelectedQuote] = useState('');
@@ -347,10 +313,10 @@ export function ProductsPage(): React.ReactElement {
 
   async function refreshProducts() {
     try {
-      const data = await apiJson<{ products: ProductItem[] }>('/api/v1/products');
-      setProducts(data.products);
-      if (!selectedProductId && data.products.length > 0) {
-        setSelectedProductId(data.products[0]!.id);
+      const items = await api.listProducts({ includeArchived: true });
+      setProducts(items);
+      if (!selectedProductId && items.length > 0) {
+        setSelectedProductId(items[0]!.id);
       }
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : '加载产品列表失败');
@@ -360,13 +326,15 @@ export function ProductsPage(): React.ReactElement {
   async function refreshProductDetail(productId: string) {
     try {
       const [topo, reqs] = await Promise.all([
-        apiJson<ProductTopology>(`/api/v1/products/${productId}`),
-        apiJson<{ requirements: RequirementSummary[] }>(
-          `/api/v1/requirements?productId=${encodeURIComponent(productId)}&q=${encodeURIComponent(searchQuery)}`,
-        ),
+        api.getProduct(productId),
+        api.listRequirements({
+          productId,
+          q: searchQuery,
+          includeArchived: showArchived,
+        }),
       ]);
       setTopology(topo);
-      setRequirements(reqs.requirements);
+      setRequirements(reqs);
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : '加载产品详情失败');
     }
@@ -374,10 +342,7 @@ export function ProductsPage(): React.ReactElement {
 
   async function refreshRequirementDetail(slug: string, snapshotId?: string | null) {
     try {
-      const qs = snapshotId ? `?snapshotId=${encodeURIComponent(snapshotId)}` : '';
-      const detail = await apiJson<RequirementDetail>(
-        `/api/v1/requirements/${encodeURIComponent(slug)}${qs}`,
-      );
+      const detail = await api.getRequirement(slug, snapshotId);
       setReqDetail(detail);
       setNotesDraft(detail.requirement.notes ?? '');
       if (detail.demos.length > 0 && !detail.demos.some((d) => d.path === selectedDemoPath)) {
@@ -400,7 +365,17 @@ export function ProductsPage(): React.ReactElement {
     if (selectedProductId) {
       void refreshProductDetail(selectedProductId);
     }
-  }, [selectedProductId, searchQuery]);
+  }, [selectedProductId, searchQuery, showArchived]);
+
+  useEffect(() => {
+    setEdgeDrafts(
+      (topology?.edges ?? []).map((edge) => ({
+        upstreamProjectId: edge.upstreamProjectId,
+        downstreamProjectId: edge.downstreamProjectId,
+        contractKind: edge.contractKind,
+      })),
+    );
+  }, [topology]);
 
   useEffect(() => {
     if (selectedSlug) {
@@ -426,12 +401,8 @@ export function ProductsPage(): React.ReactElement {
   useEffect(() => {
     if (surfaceTab !== 'history' || !selectedSlug || !compareFromId || !compareToId) return;
     Promise.all([
-      apiJson<RequirementDetail>(
-        `/api/v1/requirements/${encodeURIComponent(selectedSlug)}?snapshotId=${encodeURIComponent(compareFromId)}`,
-      ),
-      apiJson<RequirementDetail>(
-        `/api/v1/requirements/${encodeURIComponent(selectedSlug)}?snapshotId=${encodeURIComponent(compareToId)}`,
-      ),
+      api.getRequirement(selectedSlug, compareFromId),
+      api.getRequirement(selectedSlug, compareToId),
     ])
       .then(([before, after]) =>
         setCompareDocs({ before: before.documents, after: after.documents }),
@@ -500,8 +471,9 @@ export function ProductsPage(): React.ReactElement {
     });
   }
 
-  function buildUploadPayload() {
-    const files: Array<{ path: string; kind: string; contentUtf8: string }> = [
+  function buildUploadPayload(): RequirementPackageInput {
+    if (!selectedProductId) throw new Error('请选择产品');
+    const files: RequirementPackageFileInput[] = [
       { path: 'docs/prd.md', kind: 'prd', contentUtf8: uploadPrd },
     ];
     if (uploadSolution.trim()) {
@@ -526,7 +498,7 @@ export function ProductsPage(): React.ReactElement {
       aiContextPath: uploadAiContext.trim() ? 'docs/ai-context.md' : undefined,
       source: 'web',
       files,
-    };
+    } satisfies RequirementPackageInput;
   }
 
   async function handleJsonFileImport(file: File | undefined) {
@@ -555,15 +527,7 @@ export function ProductsPage(): React.ReactElement {
 
   async function handleValidatePackage() {
     try {
-      const report = await apiJson<{
-        ok: boolean;
-        errors: Array<{ message: string }>;
-        fixes: Array<{ message: string }>;
-        warnings: Array<{ message: string }>;
-      }>('/api/v1/packages/validate', {
-        method: 'POST',
-        body: JSON.stringify(buildUploadPayload()),
-      });
+      const report = await api.validateRequirementPackage(buildUploadPayload());
       setValidateReport(report);
       pushToast(report.ok ? 'ok' : 'err', report.ok ? '需求包预检通过' : '预检发现阻断错误');
     } catch (err) {
@@ -576,10 +540,7 @@ export function ProductsPage(): React.ReactElement {
     if (!selectedProductId) return;
     try {
       const payload = buildUploadPayload();
-      await apiJson('/api/v1/packages/upload', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      await api.uploadRequirementPackage(payload);
       setShowUploadModal(false);
       setValidateReport(null);
       await refreshProductDetail(selectedProductId);
@@ -593,18 +554,11 @@ export function ProductsPage(): React.ReactElement {
   async function handleCreateProduct(e: React.FormEvent) {
     e.preventDefault();
     try {
-      const res = await apiJson<{ product?: ProductItem } & Partial<ProductItem>>(
-        '/api/v1/products',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            slug: newProdSlug.trim().toLowerCase(),
-            name: newProdName.trim(),
-            businessLine: newProdLine.trim(),
-          }),
-        },
-      );
-      const created = res.product ?? (res as ProductItem);
+      const created = await api.createProduct({
+        slug: newProdSlug.trim().toLowerCase(),
+        name: newProdName.trim(),
+        businessLine: newProdLine.trim(),
+      });
       setShowNewProduct(false);
       setNewProdSlug('');
       setNewProdName('');
@@ -622,24 +576,135 @@ export function ProductsPage(): React.ReactElement {
     e.preventDefault();
     if (!selectedProductId || !attachProjectId) return;
     try {
-      await apiJson(`/api/v1/products/${selectedProductId}/projects/${attachProjectId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ repoRole: attachRole, contractPaths: [] }),
+      await api.upsertProductProject(selectedProductId, attachProjectId, {
+        repoRole: attachRole,
+        contractPaths: parseContractPathsInput(attachContractPaths),
       });
       await refreshProductDetail(selectedProductId);
+      setAttachProjectId('');
+      setAttachRole('backend');
+      setAttachContractPaths('');
       pushToast('ok', isZh ? '已关联仓库至产品拓扑' : 'Attached repository to product topology');
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : '关联仓库失败');
     }
   }
 
-  async function handleUpdateRequirementMeta(patch: { status?: string; notes?: string }) {
+  function editAttachedRepo(projectId: string) {
+    const member = topology?.members.find((item) => item.projectId === projectId);
+    if (!member) return;
+    setAttachProjectId(member.projectId);
+    setAttachRole(member.repoRole);
+    setAttachContractPaths(member.contractPaths.join(', '));
+  }
+
+  function openProductEditor() {
+    if (!topology) return;
+    setProductDraft({
+      slug: topology.product.slug,
+      name: topology.product.name,
+      businessLine: topology.product.businessLine,
+      archived: topology.product.archived,
+    });
+    setShowProductEditor(true);
+  }
+
+  async function handleUpdateProduct(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedProductId) return;
+    try {
+      await api.updateProduct(selectedProductId, {
+        slug: productDraft.slug.trim().toLowerCase(),
+        name: productDraft.name.trim(),
+        businessLine: productDraft.businessLine.trim(),
+        archived: productDraft.archived,
+      });
+      setShowProductEditor(false);
+      await Promise.all([refreshProducts(), refreshProductDetail(selectedProductId)]);
+      pushToast('ok', '产品信息已更新');
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : '更新产品失败');
+    }
+  }
+
+  async function handleDetachRepo(projectId: string) {
+    if (!selectedProductId) return;
+    try {
+      await api.detachProductProject(selectedProductId, projectId);
+      await refreshProductDetail(selectedProductId);
+      pushToast('ok', '仓库已从产品拓扑移除');
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : '移除仓库失败');
+    }
+  }
+
+  function handleEdgeChange(
+    index: number,
+    patch: Partial<ProductRepoEdgeInput>,
+  ) {
+    setEdgeDrafts((current) =>
+      current.map((edge, edgeIndex) =>
+        edgeIndex === index ? { ...edge, ...patch } : edge,
+      ),
+    );
+  }
+
+  function handleAddEdge() {
+    setEdgeDrafts((current) => [
+      ...current,
+      {
+        upstreamProjectId: topology?.members[0]?.projectId ?? '',
+        downstreamProjectId: topology?.members[1]?.projectId ?? '',
+        contractKind: 'api',
+      },
+    ]);
+  }
+
+  async function handleSaveEdges() {
+    if (!selectedProductId) return;
+    try {
+      await api.replaceProductEdges(
+        selectedProductId,
+        buildProductRepoEdgePayload(edgeDrafts),
+      );
+      await refreshProductDetail(selectedProductId);
+      pushToast('ok', '依赖边已保存，执行波次已重新计算');
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : '保存依赖边失败');
+    }
+  }
+
+  async function handleRefreshPrototype() {
+    if (!reqDetail || !reqDetail.activeSnapshot || !activeDemo) return;
+    try {
+      const minted = await api.mintDemoPreviewToken(
+        reqDetail.requirement.slug,
+        reqDetail.activeSnapshot.id,
+      );
+      const previewBase = minted.previewUrl
+        ? new URL(minted.previewUrl, window.location.origin).origin
+        : window.location.origin;
+      const previewUrl =
+        activeDemo.path === reqDetail.activeSnapshot.entryDemoPath && minted.previewUrl
+          ? minted.previewUrl
+          : `${previewBase}/preview/${encodeURIComponent(minted.token)}/files/${activeDemo.path}`;
+      setReqDetail({
+        ...reqDetail,
+        demos: reqDetail.demos.map((demo) =>
+          demo.path === activeDemo.path ? { ...demo, previewUrl } : demo,
+        ),
+      });
+      setDemoReloadKey((key) => key + 1);
+      pushToast('ok', '原型预览令牌已刷新');
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : '刷新原型失败');
+    }
+  }
+
+  async function handleUpdateRequirementMeta(patch: UpdateRequirementInput) {
     if (!reqDetail) return;
     try {
-      await apiJson(`/api/v1/requirements/${encodeURIComponent(reqDetail.requirement.slug)}`, {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      });
+      await api.updateRequirement(reqDetail.requirement.slug, patch);
       setNotesOpen(false);
       await refreshRequirementDetail(reqDetail.requirement.slug, selectedSnapshotId);
       if (selectedProductId) await refreshProductDetail(selectedProductId);
@@ -653,13 +718,13 @@ export function ProductsPage(): React.ReactElement {
     if (!reqDetail || !reqDetail.activeSnapshot) return;
     setGeneratingAi(true);
     try {
-      const res = await apiJson<{ draftMarkdown: string }>(
-        `/api/v1/requirements/${encodeURIComponent(reqDetail.requirement.slug)}/snapshots/${reqDetail.activeSnapshot.id}/generate-ai-context`,
-        { method: 'POST', body: '{}' },
+      const draft = await api.generateRequirementAiContext(
+        reqDetail.requirement.slug,
+        reqDetail.activeSnapshot.id,
       );
       setSurfaceTab('aiContext');
       setEditDocKey('aiContext');
-      setEditDraft(res.draftMarkdown);
+      setEditDraft(draft);
       setEditVersion(reqDetail.activeSnapshot.versionLabel);
       setEditSummary('生成结构化 AI 上下文草稿');
       setEditReason('基于 PRD 与方案自动提炼');
@@ -675,9 +740,9 @@ export function ProductsPage(): React.ReactElement {
   async function handleConfirmLatest() {
     if (!reqDetail || !reqDetail.activeSnapshot) return;
     try {
-      await apiJson(
-        `/api/v1/requirements/${encodeURIComponent(reqDetail.requirement.slug)}/snapshots/${reqDetail.activeSnapshot.id}/confirm`,
-        { method: 'POST', body: '{}' },
+      await api.confirmRequirementSnapshot(
+        reqDetail.requirement.slug,
+        reqDetail.activeSnapshot.id,
       );
       await refreshRequirementDetail(reqDetail.requirement.slug, selectedSnapshotId);
       if (selectedProductId) await refreshProductDetail(selectedProductId);
@@ -690,11 +755,12 @@ export function ProductsPage(): React.ReactElement {
   async function handleCopyForAgent() {
     if (!reqDetail || !reqDetail.activeSnapshot) return;
     try {
-      const minted = await apiJson<{ contextUrl: string }>(
-        `/api/v1/requirements/${encodeURIComponent(reqDetail.requirement.slug)}/snapshots/${reqDetail.activeSnapshot.id}/context-token`,
-        { method: 'POST', body: JSON.stringify({ ttlSeconds: 900 }) },
+      const minted = await api.mintRequirementContextToken(
+        reqDetail.requirement.slug,
+        reqDetail.activeSnapshot.id,
+        900,
       );
-      const fullUrl = `${window.location.origin}${minted.contextUrl}`;
+      const fullUrl = `${window.location.origin}${minted.contextUrl ?? ''}`;
       await navigator.clipboard.writeText(fullUrl);
       setCopiedAgent(true);
       pushToast('ok', '已复制 Agent 15 分钟只读上下文链接（含 PRD + AI Context + 【采纳】评审摘要）');
@@ -718,19 +784,14 @@ export function ProductsPage(): React.ReactElement {
     e.preventDefault();
     if (!reqDetail || !reqDetail.activeSnapshot) return;
     try {
-      await apiJson(
-        `/api/v1/requirements/${encodeURIComponent(reqDetail.requirement.slug)}/revisions`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            baseSnapshotId: reqDetail.activeSnapshot.id,
-            versionLabel: editVersion.trim() || reqDetail.activeSnapshot.versionLabel,
-            changeSummary: editSummary.trim() || `在线更新 ${editDocKey}`,
-            changeReason: editReason.trim() || '网页修订',
-            edits: { [editDocKey]: editDraft },
-          }),
-        },
-      );
+      const revision: RequirementRevisionInput = {
+        baseSnapshotId: reqDetail.activeSnapshot.id,
+        versionLabel: editVersion.trim() || reqDetail.activeSnapshot.versionLabel,
+        changeSummary: editSummary.trim() || `在线更新 ${editDocKey}`,
+        changeReason: editReason.trim() || '网页修订',
+        edits: { [editDocKey]: editDraft },
+      };
+      await api.publishRequirementRevision(reqDetail.requirement.slug, revision);
       setEditing(false);
       setSelectedSnapshotId(null);
       await refreshRequirementDetail(reqDetail.requirement.slug, null);
@@ -745,19 +806,13 @@ export function ProductsPage(): React.ReactElement {
     e.preventDefault();
     if (!reqDetail || !reqDetail.activeSnapshot || !commentBody.trim()) return;
     try {
-      await apiJson(
-        `/api/v1/requirements/${encodeURIComponent(reqDetail.requirement.slug)}/comments`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            targetKind: 'snapshot_section',
-            snapshotId: reqDetail.activeSnapshot.id,
-            sectionTitle: commentSection || reqDetail.latestSections[0]?.title || 'Overview',
-            quote: selectedQuote.slice(0, 500),
-            body: commentBody.trim(),
-          }),
-        },
-      );
+      await api.createRequirementComment(reqDetail.requirement.slug, {
+        targetKind: 'snapshot_section',
+        snapshotId: reqDetail.activeSnapshot.id,
+        sectionTitle: commentSection || reqDetail.latestSections[0]?.title || 'Overview',
+        quote: selectedQuote.slice(0, 500),
+        body: commentBody.trim(),
+      });
       setCommentBody('');
       setSelectedQuote('');
       pushToast('ok', '章节评审已发表');
@@ -770,18 +825,12 @@ export function ProductsPage(): React.ReactElement {
   async function handleReplyComment(parentId: string) {
     if (!reqDetail || !reqDetail.activeSnapshot || !replyBody.trim()) return;
     try {
-      await apiJson(
-        `/api/v1/requirements/${encodeURIComponent(reqDetail.requirement.slug)}/comments`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            targetKind: 'snapshot_section',
-            snapshotId: reqDetail.activeSnapshot.id,
-            parentId,
-            body: replyBody.trim(),
-          }),
-        },
-      );
+      await api.createRequirementComment(reqDetail.requirement.slug, {
+        targetKind: 'snapshot_section',
+        snapshotId: reqDetail.activeSnapshot.id,
+        parentId,
+        body: replyBody.trim(),
+      });
       setReplyTargetId(null);
       setReplyBody('');
       pushToast('ok', '已回复评审');
@@ -794,13 +843,9 @@ export function ProductsPage(): React.ReactElement {
   async function handleSaveCommentEdit(commentId: string) {
     if (!reqDetail || !editingCommentBody.trim()) return;
     try {
-      await apiJson(
-        `/api/v1/requirements/${encodeURIComponent(reqDetail.requirement.slug)}/comments/${commentId}`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ body: editingCommentBody.trim() }),
-        },
-      );
+      await api.updateRequirementComment(reqDetail.requirement.slug, commentId, {
+        body: editingCommentBody.trim(),
+      });
       setEditingCommentId(null);
       setEditingCommentBody('');
       pushToast('ok', '评审内容已更新');
@@ -813,10 +858,7 @@ export function ProductsPage(): React.ReactElement {
   async function handleDeleteComment(commentId: string) {
     if (!reqDetail) return;
     try {
-      await apiJson(
-        `/api/v1/requirements/${encodeURIComponent(reqDetail.requirement.slug)}/comments/${commentId}`,
-        { method: 'DELETE' },
-      );
+      await api.deleteRequirementComment(reqDetail.requirement.slug, commentId);
       pushToast('ok', '评审已删除');
       await refreshRequirementDetail(reqDetail.requirement.slug, selectedSnapshotId);
     } catch (err) {
@@ -827,13 +869,9 @@ export function ProductsPage(): React.ReactElement {
   async function handleToggleResolve(comment: SectionComment) {
     if (!reqDetail) return;
     try {
-      await apiJson(
-        `/api/v1/requirements/${encodeURIComponent(reqDetail.requirement.slug)}/comments/${comment.id}`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ resolved: !comment.resolved }),
-        },
-      );
+      await api.updateRequirementComment(reqDetail.requirement.slug, comment.id, {
+        resolved: !comment.resolved,
+      });
       await refreshRequirementDetail(reqDetail.requirement.slug, selectedSnapshotId);
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : '更新状态失败');
@@ -843,14 +881,11 @@ export function ProductsPage(): React.ReactElement {
   async function handleCreateDeliveryPlan() {
     if (!selectedProductId || !reqDetail || !reqDetail.activeSnapshot) return;
     try {
-      await apiJson('/api/v1/delivery-plans', {
-        method: 'POST',
-        body: JSON.stringify({
-          productId: selectedProductId,
-          requirementId: reqDetail.requirement.id,
-          snapshotId: reqDetail.activeSnapshot.id,
-          unlockMode: 'on_pr_merged',
-        }),
+      await api.createDeliveryPlan({
+        productId: selectedProductId,
+        requirementId: reqDetail.requirement.id,
+        snapshotId: reqDetail.activeSnapshot.id,
+        unlockMode: 'on_pr_merged',
       });
       pushToast('ok', isZh ? '已生成跨仓 Delivery Plan' : 'Cross-repo Delivery Plan created');
       navigate('/plans');
@@ -1020,6 +1055,12 @@ export function ProductsPage(): React.ReactElement {
         </div>
 
         <div className="flex items-center gap-2">
+          {selectedProductId && topology && (
+            <Button variant="secondary" size="sm" onClick={openProductEditor}>
+              <Pencil className="h-3.5 w-3.5" />
+              {topology.product.archived ? '编辑已归档产品' : '编辑产品'}
+            </Button>
+          )}
           <Button variant="secondary" size="sm" onClick={() => setShowNewProduct(true)}>
             <Plus className="h-3.5 w-3.5" />
             {isZh ? '新建产品' : 'New Product'}
@@ -1074,20 +1115,124 @@ export function ProductsPage(): React.ReactElement {
               </select>
               <select
                 value={attachRole}
-                onChange={(e) => setAttachRole(e.target.value)}
+                onChange={(e) => setAttachRole(e.target.value as ProductRepoRole)}
                 className={`h-8 ${FIELD_CLS}`}
               >
                 <option value="api-contract">api-contract</option>
                 <option value="backend">backend</option>
                 <option value="frontend">frontend</option>
+                <option value="mobile">mobile</option>
                 <option value="shared-lib">shared-lib</option>
                 <option value="infra">infra</option>
                 <option value="monorepo">monorepo</option>
               </select>
+              <input
+                value={attachContractPaths}
+                onChange={(e) => setAttachContractPaths(e.target.value)}
+                placeholder="contractPaths（逗号分隔 glob，如 packages/api/**, docs/*.yaml）"
+                className={`h-8 w-[300px] ${FIELD_CLS}`}
+              />
               <Button type="submit" variant="primary" size="md">
-                关联仓库
+                {attachProjectId && topology.members.some((m) => m.projectId === attachProjectId)
+                  ? '更新仓库'
+                  : '关联仓库'}
               </Button>
             </form>
+          </div>
+
+          <div className="surface-card space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                  <GitBranch className="h-4 w-4 text-[var(--text-muted)]" />
+                  Dependency Edges
+                </div>
+                <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                  upstreamProjectId → downstreamProjectId，保存后重新计算 Kahn 波次
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button variant="secondary" size="sm" onClick={handleAddEdge}>
+                  <Plus className="h-3.5 w-3.5" />
+                  添加依赖
+                </Button>
+                <Button variant="primary" size="sm" onClick={handleSaveEdges}>
+                  保存依赖边
+                </Button>
+              </div>
+            </div>
+            <div className="space-y-2">
+              {edgeDrafts.map((edge, index) => (
+                <div
+                  key={`${edge.upstreamProjectId}-${edge.downstreamProjectId}-${index}`}
+                  className="grid grid-cols-[1fr_auto_1fr_150px_auto] items-center gap-2"
+                >
+                  <select
+                    value={edge.upstreamProjectId}
+                    onChange={(e) =>
+                      handleEdgeChange(index, { upstreamProjectId: e.target.value })
+                    }
+                    className={`h-8 min-w-0 ${FIELD_CLS}`}
+                  >
+                    <option value="">上游仓库...</option>
+                    {topology.members.map((member) => (
+                      <option key={member.projectId} value={member.projectId}>
+                        {projectMap.get(member.projectId)?.forgeRepoId ?? member.projectId}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[var(--text-muted)]">→</span>
+                  <select
+                    value={edge.downstreamProjectId}
+                    onChange={(e) =>
+                      handleEdgeChange(index, { downstreamProjectId: e.target.value })
+                    }
+                    className={`h-8 min-w-0 ${FIELD_CLS}`}
+                  >
+                    <option value="">下游仓库...</option>
+                    {topology.members.map((member) => (
+                      <option key={member.projectId} value={member.projectId}>
+                        {projectMap.get(member.projectId)?.forgeRepoId ?? member.projectId}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={edge.contractKind}
+                    onChange={(e) =>
+                      handleEdgeChange(index, {
+                        contractKind: e.target.value as ProductContractKind,
+                      })
+                    }
+                    className={`h-8 ${FIELD_CLS}`}
+                  >
+                    {(['openapi', 'protobuf', 'ts-types', 'schema', 'sdk', 'api', 'infra'] as const).map(
+                      (kind) => (
+                        <option key={kind} value={kind}>
+                          {kind}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    title="删除依赖边"
+                    onClick={() =>
+                      setEdgeDrafts((current) =>
+                        current.filter((_, edgeIndex) => edgeIndex !== index),
+                      )
+                    }
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              ))}
+              {edgeDrafts.length === 0 && (
+                <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-default)] px-3 py-4 text-center text-[12px] text-[var(--text-muted)]">
+                  当前没有依赖边，所有仓库默认位于 Wave 1
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -1102,13 +1247,38 @@ export function ProductsPage(): React.ReactElement {
                     const member = topology.members.find((m) => m.projectId === pid);
                     const proj = projectMap.get(pid);
                     return (
-                      <div key={pid} className="flex items-center justify-between py-2.5">
-                        <span className="truncate font-mono-tabular text-[12.5px] text-[var(--text-primary)]">
-                          {proj?.forgeRepoId ?? pid.slice(0, 8)}
-                        </span>
-                        <span className="rounded-[var(--radius-xs)] bg-[var(--surface-recessed)] px-1.5 py-0.5 font-mono-tabular text-[10.5px] text-[var(--text-secondary)]">
-                          {member?.repoRole ?? 'repo'}
-                        </span>
+                      <div key={pid} className="flex items-center justify-between gap-2 py-2.5">
+                        <div className="min-w-0">
+                          <div className="truncate font-mono-tabular text-[12.5px] text-[var(--text-primary)]">
+                            {proj?.forgeRepoId ?? pid.slice(0, 8)}
+                          </div>
+                          {member && member.contractPaths.length > 0 && (
+                            <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                              {member.contractPaths.join(', ')}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <span className="rounded-[var(--radius-xs)] bg-[var(--surface-recessed)] px-1.5 py-0.5 font-mono-tabular text-[10.5px] text-[var(--text-secondary)]">
+                            {member?.repoRole ?? 'repo'}
+                          </span>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            title="编辑仓库契约路径"
+                            onClick={() => editAttachedRepo(pid)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            title="移除仓库"
+                            onClick={() => void handleDetachRepo(pid)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
                       </div>
                     );
                   })}
@@ -1566,7 +1736,7 @@ export function ProductsPage(): React.ReactElement {
                             variant="ghost"
                             size="icon"
                             title="刷新原型"
-                            onClick={() => setDemoReloadKey((k) => k + 1)}
+                            onClick={() => void handleRefreshPrototype()}
                           >
                             <RefreshCw className="h-3.5 w-3.5" />
                           </Button>
@@ -2005,7 +2175,11 @@ export function ProductsPage(): React.ReactElement {
                 </div>
                 <select
                   value={reqDetail.requirement.status}
-                  onChange={(e) => void handleUpdateRequirementMeta({ status: e.target.value })}
+                  onChange={(e) =>
+                    void handleUpdateRequirementMeta({
+                      status: e.target.value as NonNullable<UpdateRequirementInput['status']>,
+                    })
+                  }
                   className={`h-8 w-full ${FIELD_CLS}`}
                 >
                   {REQ_STATUS_OPTIONS.map((opt) => (
@@ -2179,6 +2353,82 @@ export function ProductsPage(): React.ReactElement {
               className={`h-8 w-full ${FIELD_CLS}`}
             />
           </div>
+        </form>
+      </Modal>
+
+      {/* Product edit and archive */}
+      <Modal
+        open={showProductEditor}
+        onOpenChange={setShowProductEditor}
+        title="编辑产品"
+        description="更新产品身份与业务归属，或归档不再交付的产品。"
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setShowProductEditor(false)}>
+              取消
+            </Button>
+            <Button type="submit" form="edit-product-form" variant="primary" size="sm">
+              保存产品
+            </Button>
+          </>
+        }
+      >
+        <form id="edit-product-form" onSubmit={handleUpdateProduct} className="space-y-3">
+          <div className="space-y-1">
+            <label className="text-[12px] font-medium text-[var(--text-secondary)]">
+              产品标识（Slug）
+            </label>
+            <input
+              required
+              value={productDraft.slug}
+              onChange={(e) =>
+                setProductDraft((current) => ({ ...current, slug: e.target.value }))
+              }
+              className={`h-8 w-full ${FIELD_CLS}`}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[12px] font-medium text-[var(--text-secondary)]">
+              产品名称
+            </label>
+            <input
+              required
+              value={productDraft.name}
+              onChange={(e) =>
+                setProductDraft((current) => ({ ...current, name: e.target.value }))
+              }
+              className={`h-8 w-full ${FIELD_CLS}`}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[12px] font-medium text-[var(--text-secondary)]">
+              业务线
+            </label>
+            <input
+              value={productDraft.businessLine}
+              onChange={(e) =>
+                setProductDraft((current) => ({
+                  ...current,
+                  businessLine: e.target.value,
+                }))
+              }
+              className={`h-8 w-full ${FIELD_CLS}`}
+            />
+          </div>
+          <label className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-3 py-2 text-[12px] text-[var(--text-primary)]">
+            <input
+              type="checkbox"
+              checked={productDraft.archived}
+              onChange={(e) =>
+                setProductDraft((current) => ({
+                  ...current,
+                  archived: e.target.checked,
+                }))
+              }
+            />
+            归档产品（保留历史需求与交付计划）
+          </label>
         </form>
       </Modal>
 

@@ -8,21 +8,45 @@ import type {
   CapacitySnapshot,
   ClarifyIntakeInput,
   CompiledIssueDraft,
+  CreateDeliveryPlanInput,
   CreateApiTokenInput,
+  CreateRequirementCommentInput,
+  CreateRequirementDefectInput,
   CreateTopicIntakeInput,
   CreateTrackerConnectionInput,
   CreatedApiTokenResponse,
+  CreateProductInput,
+  DefectAttachmentInput,
+  DefectBugfixDispatchResult,
+  DeliveryPlanAdvanceResult,
+  DeliveryPlanWithItems,
   EvidenceResponse,
   IssueIntake,
+  ListRequirementsOptions,
   LoginLocalInput,
   OrgSettingsDocument,
   OverlapPreview,
   OrgMemberEntry,
   OrgMembership,
+  Product,
+  ProductProject,
+  ProductRepoEdge,
+  ProductRepoEdgeInput,
+  ProductTopology,
   Project,
   ProjectConnectionTestResult,
   ProjectRefsSnapshot,
   RequestChangesInput,
+  RequirementCapabilityToken,
+  RequirementComment,
+  RequirementConfirmation,
+  RequirementDefect,
+  RequirementDetail,
+  RequirementPackageInput,
+  RequirementPackagePublishResult,
+  RequirementRevisionInput,
+  RequirementSummary,
+  RequirementValidationResult,
   ReviewComment,
   ReviewCommentInput,
   ReviseSpecInput,
@@ -34,8 +58,13 @@ import type {
   TrackerConnection,
   TrackerConnectionTestResult,
   UpdateCapacityPolicyInput,
+  UpdateProductInput,
   UpdateProjectInput,
+  UpdateRequirementCommentInput,
+  UpdateRequirementDefectInput,
+  UpdateRequirementInput,
   UpdateTrackerConnectionInput,
+  UpsertProductProjectInput,
   WorkflowTemplate,
 } from './types';
 
@@ -139,6 +168,30 @@ async function requestJson<T>(
   }
 
   return parsed as T;
+}
+
+async function requestText(
+  url: string,
+  getHeaders: HeaderFactory,
+  init: RequestInit = {},
+  onUnauthorized?: () => void,
+): Promise<string> {
+  const res = await fetch(url, {
+    ...init,
+    credentials: 'same-origin',
+    headers: getHeaders(init.headers as Record<string, string> | undefined),
+  });
+
+  if (res.status === 401) {
+    onUnauthorized?.();
+    throw new ApiError(401, 'Authentication required', 'unauthorized');
+  }
+
+  const text = await res.text();
+  if (!res.ok) {
+    throw new ApiError(res.status, text || `Request failed (${res.status})`);
+  }
+  return text;
 }
 
 export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () => void) {
@@ -660,6 +713,364 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
             ...(approve ? { publishNow: publishNow ?? bindingPublishNow ?? true } : {}),
           }),
         },
+        onUnauthorized,
+      );
+    },
+    listProducts: async (
+      options: { includeArchived?: boolean; businessLine?: string; q?: string } = {},
+    ): Promise<Product[]> => {
+      const query = new URLSearchParams();
+      if (options.includeArchived !== undefined) {
+        query.set('includeArchived', String(options.includeArchived));
+      }
+      if (options.businessLine) query.set('businessLine', options.businessLine);
+      if (options.q) query.set('q', options.q);
+      const suffix = query.size > 0 ? `?${query.toString()}` : '';
+      const data = await requestJson<{ products?: Product[] }>(
+        `/api/v1/products${suffix}`,
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+      return data.products ?? [];
+    },
+    getProduct: async (productId: string): Promise<ProductTopology> => {
+      return requestJson<ProductTopology>(
+        `/api/v1/products/${encodeURIComponent(productId)}`,
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+    },
+    createProduct: async (input: CreateProductInput): Promise<Product> => {
+      return requestJson<Product>(
+        '/api/v1/products',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    updateProduct: async (
+      productId: string,
+      input: UpdateProductInput,
+    ): Promise<Product> => {
+      return requestJson<Product>(
+        `/api/v1/products/${encodeURIComponent(productId)}`,
+        getHeaders,
+        { method: 'PATCH', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    upsertProductProject: async (
+      productId: string,
+      projectId: string,
+      input: UpsertProductProjectInput,
+    ): Promise<ProductProject> => {
+      return requestJson<ProductProject>(
+        `/api/v1/products/${encodeURIComponent(productId)}/projects/${encodeURIComponent(projectId)}`,
+        getHeaders,
+        { method: 'PUT', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    detachProductProject: async (
+      productId: string,
+      projectId: string,
+    ): Promise<void> => {
+      await requestJson<null>(
+        `/api/v1/products/${encodeURIComponent(productId)}/projects/${encodeURIComponent(projectId)}`,
+        getHeaders,
+        { method: 'DELETE' },
+        onUnauthorized,
+      );
+    },
+    replaceProductEdges: async (
+      productId: string,
+      edges: ProductRepoEdgeInput[],
+    ): Promise<ProductRepoEdge[]> => {
+      return requestJson<ProductRepoEdge[]>(
+        `/api/v1/products/${encodeURIComponent(productId)}/edges`,
+        getHeaders,
+        { method: 'PUT', body: JSON.stringify({ edges }) },
+        onUnauthorized,
+      );
+    },
+    listRequirements: async (
+      options: ListRequirementsOptions = {},
+    ): Promise<RequirementSummary[]> => {
+      const query = new URLSearchParams();
+      if (options.includeArchived !== undefined) {
+        query.set('includeArchived', String(options.includeArchived));
+      }
+      if (options.productId) query.set('productId', options.productId);
+      if (options.status) query.set('status', options.status);
+      if (options.reviewStatus) query.set('reviewStatus', options.reviewStatus);
+      if (options.q) query.set('q', options.q);
+      const suffix = query.size > 0 ? `?${query.toString()}` : '';
+      const data = await requestJson<{ requirements?: RequirementSummary[] }>(
+        `/api/v1/requirements${suffix}`,
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+      return data.requirements ?? [];
+    },
+    getRequirement: async (
+      slug: string,
+      snapshotId?: string | null,
+    ): Promise<RequirementDetail> => {
+      const suffix = snapshotId
+        ? `?snapshotId=${encodeURIComponent(snapshotId)}`
+        : '';
+      return requestJson<RequirementDetail>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}${suffix}`,
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+    },
+    updateRequirement: async (
+      slug: string,
+      input: UpdateRequirementInput,
+    ): Promise<RequirementSummary> => {
+      const data = await requestJson<{ requirement: RequirementSummary }>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}`,
+        getHeaders,
+        { method: 'PATCH', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return data.requirement;
+    },
+    uploadRequirementPackage: async (
+      input: RequirementPackageInput,
+    ): Promise<RequirementPackagePublishResult> => {
+      return requestJson<RequirementPackagePublishResult>(
+        '/api/v1/packages/upload',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    validateRequirementPackage: async (
+      input: RequirementPackageInput,
+    ): Promise<RequirementValidationResult> => {
+      return requestJson<RequirementValidationResult>(
+        '/api/v1/packages/validate',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    publishRequirementRevision: async (
+      slug: string,
+      input: RequirementRevisionInput,
+    ): Promise<RequirementPackagePublishResult> => {
+      return requestJson<RequirementPackagePublishResult>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/revisions`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    confirmRequirementSnapshot: async (
+      slug: string,
+      snapshotId: string,
+    ): Promise<RequirementConfirmation> => {
+      const data = await requestJson<{ confirmation: RequirementConfirmation }>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/snapshots/${encodeURIComponent(snapshotId)}/confirm`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify({}) },
+        onUnauthorized,
+      );
+      return data.confirmation;
+    },
+    mintRequirementContextToken: async (
+      slug: string,
+      snapshotId: string,
+      ttlSeconds?: number,
+    ): Promise<RequirementCapabilityToken> => {
+      return requestJson<RequirementCapabilityToken>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/snapshots/${encodeURIComponent(snapshotId)}/context-token`,
+        getHeaders,
+        {
+          method: 'POST',
+          body: JSON.stringify(ttlSeconds === undefined ? {} : { ttlSeconds }),
+        },
+        onUnauthorized,
+      );
+    },
+    mintDemoPreviewToken: async (
+      slug: string,
+      snapshotId: string,
+    ): Promise<RequirementCapabilityToken> => {
+      return requestJson<RequirementCapabilityToken>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/snapshots/${encodeURIComponent(snapshotId)}/preview-token`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify({}) },
+        onUnauthorized,
+      );
+    },
+    generateRequirementAiContext: async (
+      slug: string,
+      snapshotId: string,
+    ): Promise<string> => {
+      const data = await requestJson<{ draft: string }>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/snapshots/${encodeURIComponent(snapshotId)}/generate-ai-context`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify({}) },
+        onUnauthorized,
+      );
+      return data.draft;
+    },
+    createRequirementComment: async (
+      slug: string,
+      input: CreateRequirementCommentInput,
+    ): Promise<RequirementComment> => {
+      const data = await requestJson<{ comment: RequirementComment }>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/comments`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return data.comment;
+    },
+    updateRequirementComment: async (
+      slug: string,
+      commentId: string,
+      input: UpdateRequirementCommentInput,
+    ): Promise<RequirementComment> => {
+      const data = await requestJson<{ comment: RequirementComment }>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/comments/${encodeURIComponent(commentId)}`,
+        getHeaders,
+        { method: 'PATCH', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return data.comment;
+    },
+    deleteRequirementComment: async (
+      slug: string,
+      commentId: string,
+    ): Promise<void> => {
+      await requestJson<{ ok: boolean }>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/comments/${encodeURIComponent(commentId)}`,
+        getHeaders,
+        { method: 'DELETE' },
+        onUnauthorized,
+      );
+    },
+    createRequirementDefect: async (
+      slug: string,
+      input: CreateRequirementDefectInput,
+    ): Promise<RequirementDefect> => {
+      const data = await requestJson<{ defect: RequirementDefect }>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/defects`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return data.defect;
+    },
+    updateRequirementDefect: async (
+      slug: string,
+      defectId: string,
+      input: UpdateRequirementDefectInput,
+    ): Promise<RequirementDefect> => {
+      const data = await requestJson<{ defect: RequirementDefect }>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${encodeURIComponent(defectId)}`,
+        getHeaders,
+        { method: 'PATCH', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return data.defect;
+    },
+    uploadDefectAttachment: async (
+      slug: string,
+      defectId: string,
+      input: DefectAttachmentInput,
+    ): Promise<RequirementDefect> => {
+      const data = await requestJson<{ defect: RequirementDefect }>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${encodeURIComponent(defectId)}/attachments`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return data.defect;
+    },
+    createRequirementDefectComment: async (
+      slug: string,
+      defectId: string,
+      input: CreateRequirementCommentInput,
+    ): Promise<RequirementComment> => {
+      const data = await requestJson<{ comment: RequirementComment }>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${encodeURIComponent(defectId)}/comments`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+      return data.comment;
+    },
+    getRequirementDefectContext: async (
+      slug: string,
+      defectId: string,
+    ): Promise<string> => {
+      return requestText(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${encodeURIComponent(defectId)}/context`,
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+    },
+    dispatchDefectBugfix: async (
+      slug: string,
+      defectId: string,
+      projectId?: string,
+    ): Promise<DefectBugfixDispatchResult> => {
+      return requestJson<DefectBugfixDispatchResult>(
+        `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${encodeURIComponent(defectId)}/dispatch-bugfix`,
+        getHeaders,
+        {
+          method: 'POST',
+          body: JSON.stringify(projectId ? { projectId } : {}),
+        },
+        onUnauthorized,
+      );
+    },
+    listDeliveryPlans: async (): Promise<DeliveryPlanWithItems[]> => {
+      const data = await requestJson<{ plans?: DeliveryPlanWithItems[] }>(
+        '/api/v1/delivery-plans',
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+      return data.plans ?? [];
+    },
+    getDeliveryPlan: async (
+      planId: string,
+    ): Promise<DeliveryPlanWithItems> => {
+      return requestJson<DeliveryPlanWithItems>(
+        `/api/v1/delivery-plans/${encodeURIComponent(planId)}`,
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+    },
+    createDeliveryPlan: async (
+      input: CreateDeliveryPlanInput,
+    ): Promise<DeliveryPlanAdvanceResult> => {
+      return requestJson<DeliveryPlanAdvanceResult>(
+        '/api/v1/delivery-plans',
+        getHeaders,
+        { method: 'POST', body: JSON.stringify(input) },
+        onUnauthorized,
+      );
+    },
+    advanceDeliveryPlan: async (
+      planId: string,
+    ): Promise<DeliveryPlanAdvanceResult> => {
+      return requestJson<DeliveryPlanAdvanceResult>(
+        `/api/v1/delivery-plans/${encodeURIComponent(planId)}/advance`,
+        getHeaders,
+        { method: 'POST', body: JSON.stringify({}) },
         onUnauthorized,
       );
     },

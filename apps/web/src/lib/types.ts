@@ -486,3 +486,433 @@ export interface CapacitySnapshot {
     leaseUntil?: string;
   }>;
 }
+
+export type ProductRepoRole =
+  | 'api-contract'
+  | 'backend'
+  | 'frontend'
+  | 'mobile'
+  | 'infra'
+  | 'shared-lib'
+  | 'monorepo';
+
+export type ProductContractKind =
+  | 'openapi'
+  | 'protobuf'
+  | 'ts-types'
+  | 'schema'
+  | 'sdk'
+  | 'api'
+  | 'infra';
+
+export interface Product {
+  orgId: string;
+  id: string;
+  slug: string;
+  name: string;
+  businessLine: string;
+  versionPolicy: Record<string, unknown>;
+  settings: Record<string, unknown>;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+  memberCount?: number;
+}
+
+export interface ProductProject {
+  orgId: string;
+  productId: string;
+  projectId: string;
+  repoRole: ProductRepoRole;
+  contractPaths: string[];
+  defaultWorkflowSlug: string | null;
+  createdAt: string;
+}
+
+export interface ProductRepoEdge {
+  orgId: string;
+  productId: string;
+  upstreamProjectId: string;
+  downstreamProjectId: string;
+  contractKind: ProductContractKind;
+  createdAt: string;
+}
+
+export interface ProductRepoEdgeInput {
+  upstreamProjectId: string;
+  downstreamProjectId: string;
+  contractKind: ProductContractKind;
+}
+
+export interface ProductTopology {
+  product: Product;
+  members: ProductProject[];
+  edges: ProductRepoEdge[];
+  waves: string[][];
+}
+
+export interface CreateProductInput {
+  slug: string;
+  name: string;
+  businessLine?: string;
+  versionPolicy?: Record<string, unknown>;
+  settings?: Record<string, unknown>;
+}
+
+export interface UpdateProductInput {
+  slug?: string;
+  name?: string;
+  businessLine?: string;
+  versionPolicy?: Record<string, unknown>;
+  settings?: Record<string, unknown>;
+  archived?: boolean;
+}
+
+export interface UpsertProductProjectInput {
+  repoRole: ProductRepoRole;
+  contractPaths?: string[];
+  defaultWorkflowSlug?: string | null;
+}
+
+export type RequirementStatus =
+  | 'draft'
+  | 'in_review'
+  | 'confirmed'
+  | 'in_delivery'
+  | 'delivered'
+  | 'archived';
+
+export type RequirementPriority = 'P0' | 'P1' | 'P2' | 'P3';
+
+export type RequirementDefectStatus = 'open' | 'in_progress' | 'resolved' | 'closed';
+
+export type RequirementCommentTargetKind = 'snapshot_section' | 'defect';
+
+export interface RequirementSummary {
+  orgId: string;
+  productId: string;
+  id: string;
+  slug: string;
+  status: RequirementStatus;
+  latestVersionLabel: string | null;
+  latestSnapshotId: string | null;
+  confirmedSnapshotId: string | null;
+  archived: boolean;
+  notes: string;
+  module: string;
+  businessTags: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RequirementAttachment {
+  id: string;
+  objectUri?: string;
+  sha256: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+}
+
+export interface RequirementSnapshotFile {
+  path: string;
+  objectUri: string;
+  sha256: string;
+  contentType: string;
+  sizeBytes: number;
+}
+
+export interface RequirementSnapshot {
+  orgId: string;
+  requirementId: string;
+  id: string;
+  requestId: string;
+  versionLabel: string;
+  baseSnapshotId: string | null;
+  snapshotSha: string;
+  manifestUri: string;
+  aiContextUri: string;
+  entryPrdPath: string;
+  entryDemoPath: string;
+  filesManifest: RequirementSnapshotFile[];
+  changeSummary: string;
+  changeReason: string;
+  source: 'cli' | 'web' | 'api' | 'import';
+  warnings: Array<Record<string, unknown>>;
+  changedSections: Array<Record<string, unknown>>;
+  submittedByUserId: string;
+  createdAt: string;
+}
+
+export interface RequirementConfirmation {
+  orgId: string;
+  id: string;
+  snapshotId: string;
+  snapshotSha: string;
+  actorUserId: string;
+  createdAt: string;
+}
+
+export interface RequirementComment {
+  orgId: string;
+  id: string;
+  targetKind: RequirementCommentTargetKind;
+  snapshotId: string | null;
+  requirementId: string;
+  defectId: string | null;
+  parentId: string | null;
+  documentPath: string;
+  sectionAnchor: string;
+  sectionTitle: string;
+  quote: string;
+  body: string;
+  attachments: RequirementAttachment[];
+  resolved: boolean;
+  resolvedByUserId: string | null;
+  resolvedAt: string | null;
+  authorUserId: string;
+  editedAt: string | null;
+  createdAt: string;
+}
+
+export interface RequirementDefect {
+  orgId: string;
+  requirementId: string;
+  id: string;
+  snapshotId: string | null;
+  title: string;
+  description: string;
+  priority: RequirementPriority;
+  status: RequirementDefectStatus;
+  attachments: RequirementAttachment[];
+  linkedIssueIntakeId: string | null;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+  comments?: RequirementComment[];
+}
+
+export interface RequirementDemoAsset {
+  path: string;
+  name: string;
+  kind: 'b_end' | 'c_end' | 'html';
+  previewUrl: string | null;
+}
+
+export interface RequirementDetail {
+  requirement: RequirementSummary;
+  activeSnapshot: RequirementSnapshot | null;
+  snapshots: RequirementSnapshot[];
+  confirmations: RequirementConfirmation[];
+  comments: RequirementComment[];
+  defects: RequirementDefect[];
+  documents: {
+    prd: string;
+    solution: string;
+    aiContext: string;
+  };
+  demos: RequirementDemoAsset[];
+  latestPrdMarkdown: string;
+  latestSections: Array<{ anchor: string; title: string; level: number }>;
+}
+
+export interface ListRequirementsOptions {
+  includeArchived?: boolean;
+  productId?: string;
+  status?: RequirementStatus;
+  reviewStatus?: 'confirmed' | 'pending';
+  q?: string;
+}
+
+export interface UpdateRequirementInput {
+  status?: RequirementStatus;
+  notes?: string;
+  module?: string;
+  archived?: boolean;
+}
+
+export interface RequirementPackageFileInput {
+  path: string;
+  kind?: 'prd' | 'demo_html';
+  contentUtf8?: string;
+  contentBase64?: string;
+  contentType?: string;
+}
+
+export interface RequirementPackageInput {
+  productId: string;
+  slug: string;
+  title: string;
+  versionLabel: string;
+  requestId: string;
+  entryPrdPath: string;
+  entryDemoPath?: string;
+  aiContextPath?: string;
+  changeSummary?: string;
+  changeReason?: string;
+  source?: 'cli' | 'web' | 'api' | 'import';
+  files: RequirementPackageFileInput[];
+}
+
+export interface RequirementValidationIssue {
+  message: string;
+  [key: string]: unknown;
+}
+
+export interface RequirementValidationResult {
+  ok: boolean;
+  versionLabel?: string;
+  snapshotSha?: string;
+  totalBytes?: number;
+  errors: RequirementValidationIssue[];
+  fixes: RequirementValidationIssue[];
+  warnings: RequirementValidationIssue[];
+  changedSections?: Array<Record<string, unknown>>;
+}
+
+export interface RequirementRevisionInput {
+  baseSnapshotId?: string;
+  versionLabel?: string;
+  requestId?: string;
+  changeSummary?: string;
+  changeReason?: string;
+  edits: Partial<Record<'prd' | 'solution' | 'aiContext', string>>;
+}
+
+export interface RequirementCapabilityToken {
+  token: string;
+  expiresAt: string;
+  contextUrl?: string;
+  previewUrl?: string;
+}
+
+export interface CreateRequirementCommentInput {
+  targetKind?: RequirementCommentTargetKind;
+  snapshotId?: string | null;
+  defectId?: string | null;
+  parentId?: string | null;
+  documentPath?: string;
+  sectionAnchor?: string;
+  sectionTitle?: string;
+  quote?: string;
+  body: string;
+  attachments?: Array<{ filename: string; contentBase64: string }>;
+}
+
+export interface UpdateRequirementCommentInput {
+  body?: string;
+  resolved?: boolean;
+}
+
+export interface CreateRequirementDefectInput {
+  title: string;
+  description?: string;
+  priority?: RequirementPriority;
+  status?: RequirementDefectStatus;
+  snapshotId?: string | null;
+  linkedIssueIntakeId?: string | null;
+}
+
+export interface UpdateRequirementDefectInput {
+  title?: string;
+  description?: string;
+  priority?: RequirementPriority;
+  status?: RequirementDefectStatus;
+  linkedIssueIntakeId?: string | null;
+}
+
+export interface DefectAttachmentInput {
+  filename: string;
+  contentBase64: string;
+}
+
+export interface RequirementPackagePublishResult {
+  ok: boolean;
+  replayed?: boolean;
+  requirement: RequirementSummary;
+  snapshot: RequirementSnapshot;
+  fixes?: RequirementValidationIssue[];
+  warnings?: RequirementValidationIssue[];
+}
+
+export interface DefectBugfixDispatchResult {
+  ok: boolean;
+  plan: DeliveryPlan;
+  items: DeliveryPlanItem[];
+  dispatchedItemIds: string[];
+  errors: DeliveryPlanAdvanceResult['errors'];
+  defect: RequirementDefect;
+  targetMember: ProductProject;
+}
+
+export type DeliveryPlanUnlockMode = 'on_pr_merged' | 'on_pr_attested';
+
+export type DeliveryPlanState =
+  | 'draft'
+  | 'running'
+  | 'awaiting_merge'
+  | 'completed'
+  | 'partial_failed'
+  | 'upstream_stale'
+  | 'cancelled';
+
+export type DeliveryPlanItemState =
+  | 'pending_upstream'
+  | 'spec_authoring'
+  | 'spec_pr_open'
+  | 'spec_ready'
+  | 'impl_running'
+  | 'pr_open'
+  | 'merged'
+  | 'failed'
+  | 'upstream_stale'
+  | 'cancelled';
+
+export interface DeliveryPlan {
+  orgId: string;
+  id: string;
+  productId: string;
+  requirementId: string;
+  snapshotId: string;
+  snapshotSha: string;
+  unlockMode: DeliveryPlanUnlockMode;
+  state: DeliveryPlanState;
+  initiatedByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DeliveryPlanItem {
+  orgId: string;
+  id: string;
+  planId: string;
+  projectId: string;
+  repoRole: string;
+  waveIndex: number;
+  dependsOnItemIds: string[];
+  pinnedUpstreamRefs: Array<Record<string, unknown>>;
+  issueIntakeId: string | null;
+  specId: string | null;
+  implRunId: string | null;
+  state: DeliveryPlanItemState;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DeliveryPlanWithItems {
+  plan: DeliveryPlan;
+  items: DeliveryPlanItem[];
+}
+
+export interface CreateDeliveryPlanInput {
+  productId: string;
+  requirementId: string;
+  snapshotId: string;
+  projectIds?: string[];
+  unlockMode?: DeliveryPlanUnlockMode;
+}
+
+export interface DeliveryPlanAdvanceResult extends DeliveryPlanWithItems {
+  dispatchedItemIds: string[];
+  errors: Array<{ itemId: string; message: string }>;
+}
