@@ -20,13 +20,14 @@ Carbon Review of `v0.3.0` (`d711e14..ad569ec`) identified critical OIDC browser 
    - In `resolveDailyTokenBudget(orgId)`, when `pgPool` is present, read directly from `org_settings` (supporting both nested `settings->'engineeringCapacityPolicy'->>'dailyTokenBudget'` and legacy flat `settings->>'dailyTokenBudget'`) rather than returning stale `dailyTokenBudgets` map entries.
    - Enforce `checkBudgetDurable` inside `enqueueSpecAuthoringRun` (returning HTTP `429` when budget is exceeded) alongside batch dispatch.
    - Pass `resolveActor` into `registerDeliveryPlanRoutes`, pass `specId`/`implRunId` from `executeSpecMergeHandoff` into `deliveryPlanOrchestrator.handleRunLifecycleEvent` (`kind: 'spec_pr_merged'`), and notify `deliveryPlanOrchestrator.handleRunLifecycleEvent({ orgId: body.orgId, runId: body.runId, kind: 'failed', actor: 'control-plane-worker' })` when `/api/v1/worker/complete` transitions `eventRunState === 'failed'`.
-3. **Unit Tests (`apps/control-plane/src/oidc-browser.test.ts`)**:
-   - Update existing PKCE callback tests to send the `aidevos_oidc_binding` cookie returned by `/api/v1/auth/oidc/login`.
+3. **Unit Tests (`apps/control-plane/src/oidc-browser.test.ts`, `apps/control-plane/src/auth/accounts.test.ts`)**:
+   - Update existing PKCE callback tests in BOTH `apps/control-plane/src/oidc-browser.test.ts` and `apps/control-plane/src/auth/accounts.test.ts` to forward the `aidevos_oidc_binding` cookie returned by `/api/v1/auth/oidc/login`.
    - Add tests verifying: missing/mismatched binding cookie rejected (`400`/`403`), unverified email cannot link to existing account (`403`), issuer-scoped provider (`oidcConfig.issuer`), dual-role `['operator', 'approver']` retains `approver`, Bearer-vs-session SoD self-approval blocked (`403`), and `oidc.browserConfigured` is `false` when `tokenEndpoint` is omitted.
 
 ## Target Paths
 - `apps/control-plane/src/server.ts`
 - `apps/control-plane/src/auth/accounts.ts`
+- `apps/control-plane/src/auth/accounts.test.ts`
 - `apps/control-plane/src/app.ts`
 - `apps/control-plane/src/oidc-browser.test.ts`
 
