@@ -358,6 +358,37 @@ describe('aidevos-open production Helm chart', () => {
     expect(networkPolicy).toContain('port: 8080');
   });
 
+  it('preserves hydrate mirror selectors in rendered Helm output', async () => {
+    if (!(await findHelm())) return;
+
+    const { stdout } = await execFileAsync('helm', [
+      'template',
+      'aidevos-open',
+      chartDirectory,
+      '--namespace',
+      'aidevos-open',
+      '--values',
+      path.join(chartDirectory, 'values.yaml'),
+    ]);
+    const hydratePolicy = stdout
+      .split(/^---\s*$/m)
+      .find(
+        (document) =>
+          document.includes('kind: NetworkPolicy') &&
+          document.includes('aidevos.io/role: hydrate'),
+      );
+
+    expect(hydratePolicy).toBeDefined();
+    expect(hydratePolicy).toContain('kubernetes.io/metadata.name: "package-mirrors"');
+    expect(hydratePolicy).toContain('app.kubernetes.io/component: package-mirror');
+    expect(hydratePolicy).toContain('port: 53');
+    expect(hydratePolicy).toContain('port: 443');
+    expect(hydratePolicy).toContain('port: 4873');
+    expect(hydratePolicy).toContain('port: 8080');
+    expect(hydratePolicy).not.toContain('{{ .Values.networkPolicy.hydrateMirrorNamespace');
+    expect(hydratePolicy).not.toContain('{{ toYaml .Values.networkPolicy.hydrateMirrorPodSelector');
+  });
+
   it('provides local kind/k3s values with dev auth, hmac attestation, and no runtime class', async () => {
     const valuesKind = await readChartFile('values-kind.yaml');
 
