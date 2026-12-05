@@ -109,7 +109,19 @@ services:
       NODE_ENV: development
       HOST: 0.0.0.0
       PORT: "4100"
-      AUTH_MODE: dev
+      AUTH_MODE: ${AUTH_MODE:-dev}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_JWKS_URI: ${OIDC_JWKS_URI:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_AUTHORIZATION_ENDPOINT: ${OIDC_AUTHORIZATION_ENDPOINT:-}
+      OIDC_TOKEN_ENDPOINT: ${OIDC_TOKEN_ENDPOINT:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
+      OIDC_POST_LOGIN_REDIRECT_URL: ${OIDC_POST_LOGIN_REDIRECT_URL:-}
+      VAULT_ADDR: ${VAULT_ADDR:-}
+      VAULT_TOKEN: ${VAULT_TOKEN:-}
+      VAULT_NAMESPACE: ${VAULT_NAMESPACE:-}
       DATABASE_URL: postgres://aidevos_app:aidevos_app@postgres:5432/aidevos_open
       WORKER_AUTH_TOKEN: compose-demo-worker-token
       ATTESTATION_KEY_ID: compose-demo-v1
@@ -150,12 +162,12 @@ services:
       AGENT_TIMEOUT_SECONDS: ${AGENT_TIMEOUT_SECONDS:-1500}
       SANDBOX_IMAGE: ${SANDBOX_IMAGE:-node:22-alpine}
       ENABLE_CONTAINER_HYDRATE: ${ENABLE_CONTAINER_HYDRATE:-false}
-      CODEX_MODEL: ${CODEX_MODEL:-auto/gpt-6.1-sol}
+      CODEX_MODEL: ${CODEX_MODEL:-gpt-5-codex}
       CODEX_WIRE_API: ${CODEX_WIRE_API:-responses}
       CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-4-5}
-      OPENCODE_MODEL: ${OPENCODE_MODEL:-auto/gpt-6.1-sol}
+      OPENCODE_MODEL: ${OPENCODE_MODEL:-gpt-5-codex}
       DEFAULT_AGENT_MODEL: ${DEFAULT_AGENT_MODEL:-}
-      REVIEWER_AGENT_MODEL: ${REVIEWER_AGENT_MODEL:-auto/gpt-5.6-sol}
+      REVIEWER_AGENT_MODEL: ${REVIEWER_AGENT_MODEL:-claude-sonnet-4-5}
       CROSS_REVIEW_MODEL: ${CROSS_REVIEW_MODEL:-}
       INTERNAL_CLI_CMD: ${INTERNAL_CLI_CMD:-}
       SANDBOX_GATEWAY_NETWORK: aidevos_gateway_only
@@ -165,6 +177,17 @@ services:
       OBJECT_STORE_ROOT: /var/lib/aidevos/objects
     networks:
       - internal
+
+  sandbox-image:
+    profiles: ["sandbox-build"]
+    image: aidevos-sandbox-node:latest
+    build:
+      context: .
+      dockerfile: deploy/images/node.Dockerfile
+      args:
+        INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-false}
+        INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-false}
+        INSTALL_OPENCODE_CLI: ${INSTALL_OPENCODE_CLI:-false}
 
 networks:
   internal:

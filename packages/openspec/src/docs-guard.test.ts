@@ -21,6 +21,17 @@ const expectAllToContain = (content: string, expectedStrings: readonly string[])
   }
 };
 
+const readComposeService = (compose: string, serviceName: string): string => {
+  const escapedServiceName = serviceName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const servicePattern = new RegExp(
+    `^  ${escapedServiceName}:\\r?\\n([\\s\\S]*?)(?=^  [A-Za-z0-9_-]+:|^networks:|^volumes:)`,
+    'm',
+  );
+  const match = servicePattern.exec(compose);
+  expect(match).not.toBeNull();
+  return match?.[1] ?? '';
+};
+
 describe('documentation guards', () => {
   it('guards SECURITY.md invariants', () => {
     const security = read('SECURITY.md');
@@ -155,13 +166,15 @@ describe('documentation guards', () => {
     expect(packageJson.version).toBe('0.2.0');
     expect(scripts['verify:k8s-smoke']).toBe('node scripts/verify-k8s-kind-smoke.mjs');
 
-    for (const path of [
-      'deploy/k8s/helm/aidevos-open/values.yaml',
-      'deploy/k8s/helm/aidevos-open/values-kind.yaml',
-    ]) {
-      const values = read(path);
-      expect(values.match(/sandboxImage:\s*["']?node:22-alpine["']?/g)).toHaveLength(1);
-    }
+    const productionValues = read('deploy/k8s/helm/aidevos-open/values.yaml');
+    expect(
+      productionValues.match(
+        /sandboxImage:\s*["']?ghcr\.io\/cmzz\/open-aidevos-sandbox-node:0\.3\.0["']?/g,
+      ),
+    ).toHaveLength(1);
+
+    const kindValues = read('deploy/k8s/helm/aidevos-open/values-kind.yaml');
+    expect(kindValues.match(/sandboxImage:\s*["']?node:22-alpine["']?/g)).toHaveLength(1);
 
     const releaseHighlights = [
       'v0.2.0',
@@ -282,5 +295,124 @@ describe('documentation guards', () => {
         expect(documentation).not.toContain(forbidden);
       }
     }
+  });
+
+  it('guards turnkey sandbox images and production deployment defaults', () => {
+    const releaseImagesWorkflow = read('.github/workflows/release-images.yml');
+    expectAllToContain(releaseImagesWorkflow, [
+      'image: open-aidevos-control-plane',
+      'image: open-aidevos-worker',
+      'image: open-aidevos-sandbox-node',
+      'dockerfile: deploy/images/node.Dockerfile',
+      'INSTALL_CODEX_CLI=true',
+      'INSTALL_CLAUDE_CLI=true',
+    ]);
+
+    const ciWorkflow = read('.github/workflows/ci.yml');
+    expect(ciWorkflow).toContain('node scripts/verify-github-adapter-live.mjs --self-check');
+
+    const compose = read('docker-compose.yml');
+    expect(compose).not.toContain('auto/gpt-');
+    expectAllToContain(compose, [
+      'AUTH_MODE: ${AUTH_MODE:-dev}',
+      'CODEX_MODEL: ${CODEX_MODEL:-gpt-5-codex}',
+      'OPENCODE_MODEL: ${OPENCODE_MODEL:-gpt-5-codex}',
+      'REVIEWER_AGENT_MODEL: ${REVIEWER_AGENT_MODEL:-claude-sonnet-4-5}',
+      'profiles: ["sandbox-build"]',
+      'dockerfile: deploy/images/node.Dockerfile',
+      'INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-false}',
+      'INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-false}',
+      'INSTALL_OPENCODE_CLI: ${INSTALL_OPENCODE_CLI:-false}',
+    ]);
+
+    const controlPlaneOnlyVariables = [
+      'AUTH_MODE',
+      'OIDC_ISSUER',
+      'OIDC_AUDIENCE',
+      'OIDC_JWKS_URI',
+      'OIDC_CLIENT_ID',
+      'OIDC_CLIENT_SECRET',
+      'OIDC_AUTHORIZATION_ENDPOINT',
+      'OIDC_TOKEN_ENDPOINT',
+      'OIDC_REDIRECT_URI',
+      'OIDC_POST_LOGIN_REDIRECT_URL',
+      'VAULT_ADDR',
+      'VAULT_TOKEN',
+      'VAULT_NAMESPACE',
+    ];
+    const controlPlaneService = readComposeService(compose, 'control-plane');
+    expectAllToContain(
+      controlPlaneService,
+      [
+        'AUTH_MODE: ${AUTH_MODE:-dev}',
+        'OIDC_ISSUER: ${OIDC_ISSUER:-}',
+        'OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}',
+        'OIDC_JWKS_URI: ${OIDC_JWKS_URI:-}',
+        'OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}',
+        'OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}',
+        'OIDC_AUTHORIZATION_ENDPOINT: ${OIDC_AUTHORIZATION_ENDPOINT:-}',
+        'OIDC_TOKEN_ENDPOINT: ${OIDC_TOKEN_ENDPOINT:-}',
+        'OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}',
+        'OIDC_POST_LOGIN_REDIRECT_URL: ${OIDC_POST_LOGIN_REDIRECT_URL:-}',
+        'VAULT_ADDR: ${VAULT_ADDR:-}',
+        'VAULT_TOKEN: ${VAULT_TOKEN:-}',
+        'VAULT_NAMESPACE: ${VAULT_NAMESPACE:-}',
+      ],
+    );
+
+    for (const serviceName of [
+      'postgres',
+      'gitea',
+      'demo-gateway',
+      'bootstrap',
+      'worker',
+      'sandbox-image',
+    ]) {
+      const service = readComposeService(compose, serviceName);
+      for (const variable of controlPlaneOnlyVariables) {
+        expect(service).not.toContain(variable);
+      }
+    }
+
+    const workerService = readComposeService(compose, 'worker');
+    expect(workerService).not.toContain('VAULT_TOKEN');
+    expect(workerService).not.toContain('OIDC_CLIENT_SECRET');
+
+    const environmentExample = read('.env.example');
+    expectAllToContain(environmentExample, [
+      'AUTH_MODE=local|oidc|dev',
+      'OIDC_ISSUER=',
+      'OIDC_AUDIENCE=',
+      'OIDC_JWKS_URI=',
+      'OIDC_CLIENT_ID=',
+      'OIDC_CLIENT_SECRET=',
+      'OIDC_AUTHORIZATION_ENDPOINT=',
+      'OIDC_TOKEN_ENDPOINT=',
+      'OIDC_REDIRECT_URI=',
+      'OIDC_POST_LOGIN_REDIRECT_URL=',
+      'Vault KV v2',
+      'VAULT_ADDR=',
+      'VAULT_TOKEN=',
+      'VAULT_NAMESPACE=',
+      'INSTALL_CODEX_CLI=false',
+      'INSTALL_CLAUDE_CLI=false',
+      'INSTALL_OPENCODE_CLI=false',
+      'docker compose --profile sandbox-build build sandbox-image',
+      'docker pull ghcr.io/cmzz/open-aidevos-sandbox-node:0.3.0',
+    ]);
+
+    const chart = read('deploy/k8s/helm/aidevos-open/Chart.yaml');
+    expectAllToContain(chart, ['version: 0.3.0', 'appVersion: "0.3.0"']);
+
+    const productionValues = read('deploy/k8s/helm/aidevos-open/values.yaml');
+    expectAllToContain(productionValues, [
+      'ghcr.io/cmzz/open-aidevos-control-plane:0.3.0',
+      'ghcr.io/cmzz/open-aidevos-worker:0.3.0',
+      'sandboxImage: "ghcr.io/cmzz/open-aidevos-sandbox-node:0.3.0"',
+    ]);
+
+    const kindValues = read('deploy/k8s/helm/aidevos-open/values-kind.yaml');
+    expect(kindValues).toContain('sandboxImage: "node:22-alpine"');
+    expect(kindValues).not.toContain('open-aidevos-sandbox-node');
   });
 });
