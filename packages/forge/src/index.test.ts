@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  createRetryingFetchClient,
   type ForgeHttpClient,
   GitForgeRegistry,
   GiteaForgeAdapter,
@@ -1020,7 +1021,13 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
           storedNote = gitLabNotePayload(10, body.body ?? '');
           return { status: 200, json: storedNote };
         }
-        if (request.method === 'GET' && request.url.endsWith('/members/all/owner')) {
+        if (request.method === 'GET' && request.url.endsWith('/users?username=owner')) {
+          return {
+            status: 200,
+            json: [{ username: 'owner', id: 50 }],
+          };
+        }
+        if (request.method === 'GET' && request.url.endsWith('/members/all/50')) {
           return {
             status: 200,
             json: { username: 'owner', id: 50, access_level: 50 },
@@ -1179,10 +1186,26 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
       { login: 'outsider', accessLevel: 10, expected: 'none', expectedActorType: 'human' },
       { login: 'project_bot', accessLevel: 50, expected: 'read', expectedActorType: 'bot' },
     ] as const;
+    const users = accessCases.map((accessCase, index) => ({
+      username: accessCase.login,
+      id: index + 1,
+      bot: accessCase.expectedActorType === 'bot',
+    }));
     const http: ForgeHttpClient = {
       async request(request) {
-        const requestedLogin = request.url.split('/').at(-1) ?? '';
-        const accessCase = accessCases.find((candidate) => candidate.login === requestedLogin);
+        const url = new URL(request.url);
+        if (request.method === 'GET' && url.pathname.endsWith('/users')) {
+          const requestedLogin = url.searchParams.get('username') ?? '';
+          return {
+            status: 200,
+            json: users.filter((user) => user.username === requestedLogin),
+          };
+        }
+        const requestedId = Number(url.pathname.split('/').at(-1));
+        const user = users.find((candidate) => candidate.id === requestedId);
+        const accessCase = user
+          ? accessCases.find((candidate) => candidate.login === user.username)
+          : undefined;
         if (!accessCase) {
           throw new Error(`Unexpected request: ${request.method} ${request.url}`);
         }
@@ -1190,7 +1213,7 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
           status: 200,
           json: {
             username: accessCase.login,
-            id: accessCase.accessLevel,
+            id: user?.id,
             access_level: accessCase.accessLevel,
             bot: accessCase.expectedActorType === 'bot',
           },
@@ -1379,5 +1402,378 @@ describe('@aidevos-open/forge contract tests (GitHub + GHE + GitLab + Gitea)', (
         ...webhookCase.expected,
       });
     }
+  });
+});
+
+describe('Forge production hardening', () => {
+  const repo = {
+    forgeKind: 'github',
+    instance: 'github.com',
+    id: 'acme/api',
+  } as const;
+
+  it('falls back from GitHub check runs to commit statuses for PAT access', async () => {
+    const requests: Array<{ url: string; method: string; body?: string }> = [];
+    const http: ForgeHttpClient = {
+      async request(request) {
+        requests.push({
+          url: request.url,
+          method: request.method,
+          body: request.body,
+        });
+        return request.url.endsWith('/check-runs')
+          ? { status: 403, json: { message: 'Resource not accessible by personal access token' } }
+          : { status: 201, json: { id: 1 } };
+      },
+    };
+    const adapter = new GitHubForgeAdapter('github', async () => 'pat', http);
+
+    await adapter.writeCheck({
+      repo,
+      headSha: 'a'.repeat(40),
+      name: 'verification',
+      status: 'completed',
+      conclusion: 'success',
+      summary: 'Exact SHA verified',
+      detailsUrl: 'https://evidence.example/run/1',
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({
+      method: 'POST',
+      url: 'https://api.github.com/repos/acme/api/check-runs',
+    });
+    expect(JSON.parse(requests.at(0)?.body ?? '{}')).toEqual({
+      name: 'verification',
+      head_sha: 'a'.repeat(40),
+      status: 'completed',
+      conclusion: 'success',
+      details_url: 'https://evidence.example/run/1',
+      output: {
+        title: 'verification',
+        summary: 'Exact SHA verified',
+      },
+    });
+    expect(requests[1]).toMatchObject({
+      method: 'POST',
+      url: `https://api.github.com/repos/acme/api/statuses/${'a'.repeat(40)}`,
+    });
+    expect(JSON.parse(requests.at(1)?.body ?? '{}')).toEqual({
+      state: 'success',
+      context: 'verification',
+      description: 'Exact SHA verified',
+      target_url: 'https://evidence.example/run/1',
+    });
+  });
+
+  it('maps GitHub check state and conclusion to commit status state', async () => {
+    const cases = [
+      {
+        name: 'queued without conclusion',
+        status: 'queued',
+        conclusion: undefined,
+        expectedState: 'pending',
+      },
+      {
+        name: 'failed completion',
+        status: 'completed',
+        conclusion: 'failure',
+        expectedState: 'failure',
+      },
+      {
+        name: 'cancelled completion',
+        status: 'completed',
+        conclusion: 'cancelled',
+        expectedState: 'failure',
+      },
+      {
+        name: 'timed out completion',
+        status: 'completed',
+        conclusion: 'timed_out',
+        expectedState: 'failure',
+      },
+      {
+        name: 'neutral completion',
+        status: 'completed',
+        conclusion: 'neutral',
+        expectedState: 'error',
+      },
+    ] as const;
+
+    for (const testCase of cases) {
+      const bodies: unknown[] = [];
+      const http: ForgeHttpClient = {
+        async request(request) {
+          bodies.push(JSON.parse(request.body ?? '{}'));
+          return request.url.endsWith('/check-runs')
+            ? { status: 403, json: null }
+            : { status: 201, json: null };
+        },
+      };
+      const adapter = new GitHubForgeAdapter('github', async () => 'pat', http);
+      const input = {
+        repo,
+        headSha: 'b'.repeat(40),
+        name: testCase.name,
+        status: testCase.status,
+        conclusion: testCase.conclusion,
+        summary: 'x'.repeat(160),
+      } as Parameters<GitHubForgeAdapter['writeCheck']>[0];
+
+      await adapter.writeCheck(input);
+
+      expect(bodies[1]).toMatchObject({
+        state: testCase.expectedState,
+        context: testCase.name,
+        description: 'x'.repeat(140),
+      });
+    }
+  });
+
+  it('fails closed with both GitHub status codes when commit status fallback fails', async () => {
+    const http: ForgeHttpClient = {
+      async request(request) {
+        return request.url.endsWith('/check-runs')
+          ? { status: 403, json: null }
+          : { status: 502, json: null };
+      },
+    };
+    const adapter = new GitHubForgeAdapter('github', async () => 'pat', http);
+
+    await expect(
+      adapter.writeCheck({
+        repo,
+        headSha: 'c'.repeat(40),
+        name: 'verification',
+        status: 'completed',
+        conclusion: 'failure',
+        summary: 'Verification failed',
+      }),
+    ).rejects.toThrow(/check-runs=403, commit-status=502/);
+  });
+
+  it('does not use the commit status fallback for non-403 check-run failures', async () => {
+    let requestCount = 0;
+    const http: ForgeHttpClient = {
+      async request() {
+        requestCount += 1;
+        return { status: 422, json: null };
+      },
+    };
+    const adapter = new GitHubForgeAdapter('github', async () => 'pat', http);
+
+    await expect(
+      adapter.writeCheck({
+        repo,
+        headSha: 'd'.repeat(40),
+        name: 'verification',
+        status: 'completed',
+        conclusion: 'success',
+        summary: 'Exact SHA verified',
+      }),
+    ).rejects.toThrow('GitHub writeCheck failed (422)');
+    expect(requestCount).toBe(1);
+  });
+
+  it('retries transient responses only for idempotent methods and bounded attempts', async () => {
+    for (const method of ['GET', 'PUT', 'DELETE'] as const) {
+      for (const status of [429, 502, 503, 504]) {
+        let requestCount = 0;
+        const delays: number[] = [];
+        const client = createRetryingFetchClient(
+          {
+            async request() {
+              requestCount += 1;
+              return requestCount === 1
+                ? { status, json: null, headers: { 'retry-after': '2' } }
+                : { status: 200, json: { ok: true } };
+            },
+          },
+          {
+            sleep: async (delayMs) => {
+              delays.push(delayMs);
+            },
+          },
+        );
+
+        const response = await client.request({
+          url: 'https://forge.example/api/resource',
+          method,
+          headers: {},
+        });
+
+        expect(response.status).toBe(200);
+        expect(requestCount).toBe(2);
+        expect(delays).toEqual([2_000]);
+      }
+    }
+  });
+
+  it('caps Retry-After delays and stops after three total attempts', async () => {
+    let requestCount = 0;
+    const delays: number[] = [];
+    const client = createRetryingFetchClient(
+      {
+        async request() {
+          requestCount += 1;
+          return { status: 503, json: null, headers: { 'retry-after': '30' } };
+        },
+      },
+      {
+        sleep: async (delayMs) => {
+          delays.push(delayMs);
+        },
+      },
+    );
+
+    const response = await client.request({
+      url: 'https://forge.example/api/resource',
+      method: 'GET',
+      headers: {},
+    });
+
+    expect(response.status).toBe(503);
+    expect(requestCount).toBe(3);
+    expect(delays).toEqual([5_000, 5_000]);
+  });
+
+  it('never retries mutations or non-transient client errors', async () => {
+    for (const method of ['POST', 'PATCH'] as const) {
+      let requestCount = 0;
+      const client = createRetryingFetchClient({
+        async request() {
+          requestCount += 1;
+          return { status: 503, json: null };
+        },
+      });
+
+      await client.request({
+        url: 'https://forge.example/api/resource',
+        method,
+        headers: {},
+      });
+      expect(requestCount).toBe(1);
+    }
+
+    let requestCount = 0;
+    const client = createRetryingFetchClient({
+      async request() {
+        requestCount += 1;
+        return { status: 403, json: null };
+      },
+    });
+    await client.request({
+      url: 'https://forge.example/api/resource',
+      method: 'GET',
+      headers: {},
+    });
+    expect(requestCount).toBe(1);
+  });
+
+  it('resolves GitLab usernames to exact case-insensitive numeric user IDs', async () => {
+    const requests: string[] = [];
+    const http: ForgeHttpClient = {
+      async request(request) {
+        requests.push(request.url);
+        if (request.url.includes('/users?username=')) {
+          return {
+            status: 200,
+            json: [
+              { username: 'dev.user-other', id: 9 },
+              { username: 'DEV.USER', id: 42 },
+            ],
+          };
+        }
+        return {
+          status: 200,
+          json: { username: 'DEV.USER', id: 42, access_level: 30 },
+        };
+      },
+    };
+    const adapter = new GitLabForgeAdapter(async () => 'token', http);
+    const gitLabRepo = {
+      forgeKind: 'gitlab',
+      instance: 'gitlab.corp.internal',
+      id: 'platform/core',
+    } as const;
+
+    const access = await adapter.readActorAccess(gitLabRepo, {
+      login: 'dev.user',
+      id: 'external-id',
+      actorType: 'human',
+    });
+
+    expect(access).toEqual({
+      login: 'DEV.USER',
+      id: 42,
+      actorType: 'human',
+      permission: 'write',
+    });
+    expect(requests).toEqual([
+      'https://gitlab.corp.internal/api/v4/users?username=dev.user',
+      'https://gitlab.corp.internal/api/v4/projects/platform%2Fcore/members/all/42',
+    ]);
+  });
+
+  it('returns none without a membership lookup when GitLab has no exact user', async () => {
+    const requests: string[] = [];
+    const http: ForgeHttpClient = {
+      async request(request) {
+        requests.push(request.url);
+        return {
+          status: 200,
+          json: [{ username: 'dev.user-other', id: 9 }],
+        };
+      },
+    };
+    const adapter = new GitLabForgeAdapter(async () => 'token', http);
+    const gitLabRepo = {
+      forgeKind: 'gitlab',
+      instance: 'gitlab.corp.internal',
+      id: 'platform/core',
+    } as const;
+
+    const access = await adapter.readActorAccess(gitLabRepo, 'dev.user');
+
+    expect(access).toEqual({
+      login: 'dev.user',
+      actorType: 'unknown',
+      permission: 'none',
+    });
+    expect(requests).toEqual([
+      'https://gitlab.corp.internal/api/v4/users?username=dev.user',
+    ]);
+  });
+
+  it('returns none for GitLab membership 404 responses and bypasses lookup for numeric IDs', async () => {
+    const requests: string[] = [];
+    const http: ForgeHttpClient = {
+      async request(request) {
+        requests.push(request.url);
+        return { status: 404, json: { message: '404 Not found' } };
+      },
+    };
+    const adapter = new GitLabForgeAdapter(async () => 'token', http);
+    const gitLabRepo = {
+      forgeKind: 'gitlab',
+      instance: 'gitlab.corp.internal',
+      id: 'platform/core',
+    } as const;
+
+    const access = await adapter.readActorAccess(gitLabRepo, {
+      login: 'missing',
+      id: 77,
+      actorType: 'human',
+    });
+
+    expect(access).toEqual({
+      login: 'missing',
+      id: 77,
+      actorType: 'human',
+      permission: 'none',
+    });
+    expect(requests).toEqual([
+      'https://gitlab.corp.internal/api/v4/projects/platform%2Fcore/members/all/77',
+    ]);
   });
 });
