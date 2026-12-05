@@ -227,6 +227,52 @@ describe('004 TrustedEvidenceAndPublisher fault-injection gates', () => {
     expect(mock.getCreateCalls()).toBe(0);
   });
 
+  it('aborts before Forge side effects when the initial publish intent cannot be persisted', async () => {
+    const payload = createAttestationPayload('run-intent-failure', 1);
+    const { record } = await new TrustedEvidenceAndPublisher(new HmacKeyringAttestor('k1', { k1: 'corp-secret' })).signAndStoreAttestation({
+      taskId: 'task-intent-failure', leaseEpoch: 1, payload,
+    });
+    const mock = createMockForge();
+    let calls = 0;
+    const publisher = new TrustedEvidenceAndPublisher(new HmacKeyringAttestor('k1', { k1: 'corp-secret' }), {
+      pgRepo: createPgRepository({ upsertPullRequestIntent: async () => { calls += 1; throw new Error('pg unavailable'); } }),
+    });
+    await expect(publisher.publishIdempotently({
+      orgId: payload.orgId, projectId: payload.projectId, runId: payload.runId, generation: 1,
+      repo: { forgeKind: 'gitlab', instance: 'gitlab.corp.internal', id: 'platform/orders' },
+      sourceRef: 'refs/heads/ai-delivery/org/run-intent-failure/g1', targetRef: 'refs/heads/main',
+      baseSha: payload.baseSha, expectedHeadSha: payload.headSha, expectedDiffSha: payload.diffSha,
+      requiredGateNodeKeys: ['verify'], requireHumanApproval: true, title: 'intent failure',
+      specChangeKey: '075b2-intent', sourceSha: '9'.repeat(40), candidateBundleUri: 'file:///tmp/b.bundle',
+      candidateBundleDigest: payload.candidateBundleDigest, attestationRecord: record, attestationPayload: payload,
+      adapter: mock.adapter, actorSubject: 'alice@corp.internal',
+    })).rejects.toMatchObject({ statusCode: 503, code: 'PUBLISH_INTENT_PERSISTENCE_FAILED' });
+    expect(calls).toBe(1);
+    expect(publisher.getPullRequest(payload.orgId, payload.runId, 1)).toBeNull();
+  });
+
+  it('retains reconciling state when final open persistence fails', async () => {
+    const payload = createAttestationPayload('run-final-failure', 1);
+    const attestor = new HmacKeyringAttestor('k1', { k1: 'corp-secret' });
+    const { record } = await new TrustedEvidenceAndPublisher(attestor).signAndStoreAttestation({ taskId: 'task-final-failure', leaseEpoch: 1, payload });
+    const mock = createMockForge();
+    let calls = 0;
+    const publisher = new TrustedEvidenceAndPublisher(attestor, {
+      pgRepo: createPgRepository({ upsertPullRequestIntent: async () => { calls += 1; if (calls >= 3) throw new Error('final pg unavailable'); } }),
+    });
+    const args = {
+      orgId: payload.orgId, projectId: payload.projectId, runId: payload.runId, generation: 1,
+      repo: { forgeKind: 'gitlab' as const, instance: 'gitlab.corp.internal', id: 'platform/orders' },
+      sourceRef: 'refs/heads/ai-delivery/org/run-final-failure/g1', targetRef: 'refs/heads/main', baseSha: payload.baseSha,
+      expectedHeadSha: payload.headSha, expectedDiffSha: payload.diffSha, requiredGateNodeKeys: ['verify'],
+      requireHumanApproval: true, title: 'final failure', specChangeKey: '075b2-final', sourceSha: '9'.repeat(40),
+      candidateBundleUri: 'file:///tmp/b.bundle', candidateBundleDigest: payload.candidateBundleDigest, attestationRecord: record,
+      attestationPayload: payload, adapter: mock.adapter, actorSubject: 'alice@corp.internal',
+    };
+    await expect(publisher.publishIdempotently(args)).rejects.toMatchObject({ statusCode: 503, code: 'PUBLISH_FINALIZE_PERSISTENCE_FAILED' });
+    expect(publisher.getPullRequest(payload.orgId, payload.runId, 1)).toMatchObject({ state: 'reconciling', externalId: '101' });
+  });
+
   it('reports Postgres persistence failures instead of swallowing them', async () => {
     const persistenceErrors: Array<{ operation: string; error: unknown }> = [];
     const recordError = new Error('record failed');
@@ -279,9 +325,7 @@ describe('004 TrustedEvidenceAndPublisher fault-injection gates', () => {
       recordEvidence: async () => undefined,
       appendAuditEvent: async () => undefined,
       getPullRequest: async () => null,
-      upsertPullRequestIntent: async () => {
-        throw new Error('upsert failed');
-      },
+      upsertPullRequestIntent: async () => undefined,
     });
     const publisher = new TrustedEvidenceAndPublisher(new HmacKeyringAttestor('k1', { k1: 'corp-secret' }), {
       pgRepo,
@@ -331,17 +375,7 @@ describe('004 TrustedEvidenceAndPublisher fault-injection gates', () => {
     expect(publisher.listEvidence('org-1', 'run-cache').map((record) => record.generation)).toEqual([2, 3]);
     expect(publisher.listAuditEvents('org-1', 'run-cache').map((event) => event.payload.generation)).toEqual([2, 3]);
     expect(publisher.listPullRequestsForRun('org-1', 'run-cache').map((pr) => pr.generation)).toEqual([2, 3]);
-    expect(persistenceErrors).toEqual([
-      'upsertPullRequestIntent',
-      'upsertPullRequestIntent',
-      'upsertPullRequestIntent',
-      'upsertPullRequestIntent',
-      'upsertPullRequestIntent',
-      'upsertPullRequestIntent',
-      'upsertPullRequestIntent',
-      'upsertPullRequestIntent',
-      'upsertPullRequestIntent',
-    ]);
+    expect(persistenceErrors).toEqual([]);
   });
 });
 
