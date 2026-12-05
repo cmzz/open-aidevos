@@ -21,6 +21,7 @@ import type {
   DeliveryPlanAdvanceResult,
   DeliveryPlanWithItems,
   EvidenceResponse,
+  InboxTriageResponse,
   IssueIntake,
   ListRequirementsOptions,
   LoginLocalInput,
@@ -456,6 +457,14 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
       if (Array.isArray(data)) return data;
       return data.issueIntakes ?? data.intakes ?? [];
     },
+    listInboxTriage: async (): Promise<InboxTriageResponse> => {
+      return requestJson<InboxTriageResponse>(
+        '/api/v1/inbox/triage',
+        getHeaders,
+        { method: 'GET' },
+        onUnauthorized,
+      );
+    },
     createTopicIntake: async (
       projectId: string,
       input: CreateTopicIntakeInput,
@@ -601,6 +610,9 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
       backendOverride?: string;
       modelOverride?: string;
       reviewerModel?: string;
+      gatewayRoute?: string;
+      wireApi?: string;
+      reviewerGatewayRoute?: string;
     }): Promise<{ runs?: RunSummary[]; waves?: unknown[] }> => {
       return requestJson(
         '/api/v1/batches',
@@ -614,6 +626,9 @@ export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () =
             agentBackend: payload.backendOverride,
             agentModel: payload.modelOverride,
             reviewerModel: payload.reviewerModel,
+            gatewayRoute: payload.gatewayRoute,
+            wireApi: payload.wireApi,
+            reviewerGatewayRoute: payload.reviewerGatewayRoute,
           }),
         },
         onUnauthorized,

@@ -1,24 +1,30 @@
-interface BatchDispatchPayloadInput {
+export interface BatchDispatchPayloadInput {
   projectId: string;
   specIds: string[];
   templateSlug: string;
   backendOverride: string;
   modelOverride: string;
   reviewerModelOverride: string;
+  gatewayRoute?: string;
+  wireApi?: string;
+  reviewerGatewayRoute?: string;
 }
 
-interface BatchDispatchPayload {
+export interface BatchDispatchPayload {
   projectId: string;
   specIds: string[];
   templateSlug: string;
   backendOverride?: string;
   modelOverride?: string;
   reviewerModel?: string;
+  gatewayRoute?: string;
+  wireApi?: string;
+  reviewerGatewayRoute?: string;
 }
 
-function normalizeOverride(value: string): string | undefined {
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+function normalizeOverride(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : undefined;
 }
 
 export function supportsReviewerModelOverride(templateSlug: string): boolean {
@@ -31,6 +37,9 @@ export function buildBatchDispatchPayload(input: BatchDispatchPayloadInput): Bat
   const reviewerModel = supportsReviewerModelOverride(input.templateSlug)
     ? normalizeOverride(input.reviewerModelOverride)
     : undefined;
+  const gatewayRoute = normalizeOverride(input.gatewayRoute);
+  const wireApi = normalizeOverride(input.wireApi);
+  const reviewerGatewayRoute = normalizeOverride(input.reviewerGatewayRoute);
 
   return {
     projectId: input.projectId,
@@ -39,5 +48,8 @@ export function buildBatchDispatchPayload(input: BatchDispatchPayloadInput): Bat
     ...(backendOverride ? { backendOverride } : {}),
     ...(modelOverride ? { modelOverride } : {}),
     ...(reviewerModel ? { reviewerModel } : {}),
+    ...(gatewayRoute ? { gatewayRoute } : {}),
+    ...(wireApi ? { wireApi } : {}),
+    ...(reviewerGatewayRoute ? { reviewerGatewayRoute } : {}),
   };
 }

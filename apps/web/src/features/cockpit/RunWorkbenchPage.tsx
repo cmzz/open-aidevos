@@ -9,6 +9,8 @@ import {
   History,
   ListChecks,
   MessageSquareText,
+  RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Terminal,
@@ -51,6 +53,9 @@ export function RunWorkbenchPage(): React.ReactElement {
   const [rebaseOpen, setRebaseOpen] = useState(false);
   const [rebaseBaseSha, setRebaseBaseSha] = useState('');
   const [submittingDecision, setSubmittingDecision] = useState<'approve' | 'reject' | null>(null);
+  const [submittingControl, setSubmittingControl] = useState<
+    'cancel' | 'retry' | 'reconcile-publish' | null
+  >(null);
   const [submittingRebase, setSubmittingRebase] = useState(false);
   const [requestChangesOpen, setRequestChangesOpen] = useState(false);
   const [requestSummary, setRequestSummary] = useState('');
@@ -83,6 +88,13 @@ export function RunWorkbenchPage(): React.ReactElement {
 
   const evidenceView = evidenceQuery.data;
   const liveLogs = runId ? getLiveRunLogs(runId) : [];
+  const isStale = evidenceView?.pullRequest?.state === 'stale';
+  const isSelfInitiator = Boolean(
+    auth?.authMode === 'oidc' &&
+      evidenceView?.run.initiatedBy &&
+      auth.subject &&
+      evidenceView.run.initiatedBy === auth.subject,
+  );
   const sandboxLogs = useMemo(() => {
     if (!runId) return [];
     const historicalLogs: LiveLogEntry[] = (historicalLogsQuery.data ?? []).map((entry) => ({
@@ -143,6 +155,10 @@ export function RunWorkbenchPage(): React.ReactElement {
 
   async function handleDecision(approve: boolean): Promise<void> {
     if (!evidenceView) return;
+    if (isStale || isSelfInitiator) {
+      pushToast('err', t('errors.publicationBlocked'));
+      return;
+    }
     if (!evidenceView.run.headSha || !evidenceView.run.diffSha) {
       pushToast('err', t('errors.publicationBlocked'));
       return;
@@ -161,12 +177,38 @@ export function RunWorkbenchPage(): React.ReactElement {
       ]);
       pushToast(
         'ok',
-        approve ? t('runs.approveAndPublish') : t('runs.requestChanges'),
+        approve ? t('runs.approveAndPublish') : 'Reject',
       );
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
     } finally {
       setSubmittingDecision(null);
+    }
+  }
+
+  async function handleControl(
+    action: 'cancel' | 'retry' | 'reconcile-publish',
+  ): Promise<void> {
+    if (!evidenceView) return;
+    setSubmittingControl(action);
+    try {
+      await api.controlRun(evidenceView.run.id, action);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['runs'] }),
+        queryClient.invalidateQueries({ queryKey: ['evidence', evidenceView.run.id] }),
+      ]);
+      pushToast(
+        'ok',
+        action === 'cancel'
+          ? 'Cancel'
+          : action === 'retry'
+            ? 'Retry'
+            : 'Reconcile Publish',
+      );
+    } catch (error) {
+      pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
+    } finally {
+      setSubmittingControl(null);
     }
   }
 
@@ -285,11 +327,13 @@ export function RunWorkbenchPage(): React.ReactElement {
   const { run } = evidenceView;
   const runKind = formatRunKindBadge(run.runKind);
   const hasAttestation = Boolean(evidenceView.evidence.find((e) => e.kind === 'attestation')?.envelope);
-  const isStale = evidenceView.pullRequest?.state === 'stale';
-  const isSelfInitiator = Boolean(
-    auth?.authMode === 'oidc' && run.initiatedBy && auth.subject && run.initiatedBy === auth.subject,
-  );
   const canApprove =
+    run.state === 'awaiting_review' &&
+    Boolean(run.headSha) &&
+    Boolean(run.diffSha) &&
+    !isStale &&
+    !isSelfInitiator;
+  const canReject =
     run.state === 'awaiting_review' &&
     Boolean(run.headSha) &&
     Boolean(run.diffSha) &&
@@ -376,6 +420,51 @@ export function RunWorkbenchPage(): React.ReactElement {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap shrink-0">
+          {(run.state === 'queued' || run.state === 'running') && (
+            <Button
+              variant="danger"
+              size="sm"
+              loading={submittingControl === 'cancel'}
+              onClick={() => void handleControl('cancel')}
+            >
+              <XCircle className="h-3.5 w-3.5" />
+              Cancel
+            </Button>
+          )}
+          {(run.state === 'failed' || run.state === 'cancelled') && (
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={submittingControl === 'retry'}
+              onClick={() => void handleControl('retry')}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Retry
+            </Button>
+          )}
+          {(run.state === 'publishing' || run.state === 'approved') && (
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={submittingControl === 'reconcile-publish'}
+              onClick={() => void handleControl('reconcile-publish')}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Reconcile Publish
+            </Button>
+          )}
+          {canReject && (
+            <Button
+              variant="danger"
+              size="sm"
+              loading={submittingDecision === 'reject'}
+              title="Reject exact generation and SHA bindings"
+              onClick={() => void handleDecision(false)}
+            >
+              <XCircle className="h-3.5 w-3.5" />
+              Reject
+            </Button>
+          )}
           <Button
             variant="secondary"
             size="sm"

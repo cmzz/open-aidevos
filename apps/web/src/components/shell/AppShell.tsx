@@ -247,6 +247,16 @@ export function AppShell(): React.ReactElement {
     ).length,
   };
   const accountAuthMode = authStatus?.authMode ?? auth?.authMode;
+  const authModeLabel =
+    accountAuthMode === 'oidc'
+      ? 'OIDC'
+      : accountAuthMode === 'local'
+        ? isZh
+          ? '本地认证'
+          : 'Local Auth'
+        : isZh
+          ? '开发认证'
+          : 'Dev Auth';
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
   const isIssuesSubTab =
     normalizedPath === '/plans' && new URLSearchParams(location.search).get('tab') === 'issues';
@@ -255,6 +265,8 @@ export function AppShell(): React.ReactElement {
     (normalizedPath === '/specs' ||
       normalizedPath === '/runs' ||
       normalizedPath.startsWith('/runs/') ||
+      normalizedPath === '/inbox' ||
+      normalizedPath === '/reviews' ||
       isIssuesSubTab);
 
   return (
@@ -448,7 +460,7 @@ export function AppShell(): React.ReactElement {
                         {user?.email ?? 'dev-operator@local'}
                       </div>
                       <div className="text-[11px] text-[var(--text-muted)]">
-                        {accountAuthMode === 'oidc' ? 'OIDC' : isZh ? '开发认证' : 'Dev Auth'}
+                        {authModeLabel}
                         {membershipRole ? ` · ${membershipRole}` : ''}
                       </div>
                     </div>
@@ -467,7 +479,7 @@ export function AppShell(): React.ReactElement {
                       <KeyRound className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                       {t('settings.section.tokens')}
                     </DropdownMenu.Item>
-                    {accountAuthMode === 'oidc' && (
+                    {(accountAuthMode === 'oidc' || accountAuthMode === 'local') && (
                       <>
                         <DropdownMenu.Separator className="my-1 h-px bg-[var(--border-subtle)]" />
                         <DropdownMenu.Item
@@ -475,7 +487,7 @@ export function AppShell(): React.ReactElement {
                           className="flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-[12.5px] text-[var(--status-danger-fg)] outline-none hover:bg-[var(--surface-hover)]"
                         >
                           <LogOut className="h-3.5 w-3.5" />
-                          {isZh ? '退出登录' : 'Sign out'}
+                          {t('auth.signOut')}
                         </DropdownMenu.Item>
                       </>
                     )}
