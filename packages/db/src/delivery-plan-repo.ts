@@ -33,7 +33,8 @@ export interface DeliveryPlan {
   snapshotSha: string;
   unlockMode: DeliveryPlanUnlockMode;
   state: DeliveryPlanState;
-  initiatedByUserId: string;
+  initiatedByUserId: string | null;
+  initiatedBySubject?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -50,6 +51,9 @@ export interface DeliveryPlanItem {
   issueIntakeId: string | null;
   specId: string | null;
   implRunId: string | null;
+  specRunId: string | null;
+  publishedHeadSha: string | null;
+  publishedReviewUrl: string | null;
   state: DeliveryPlanItemState;
   createdAt: string;
   updatedAt: string;
@@ -62,7 +66,8 @@ export interface CreateDeliveryPlanInput {
   snapshotId: string;
   snapshotSha: string;
   unlockMode?: DeliveryPlanUnlockMode;
-  initiatedByUserId: string;
+  initiatedByUserId: string | null;
+  initiatedBySubject?: string | null;
   items: Array<{
     projectId: string;
     repoRole: string;
@@ -85,6 +90,9 @@ export interface UpdateDeliveryPlanItemInput {
   issueIntakeId?: string | null;
   specId?: string | null;
   implRunId?: string | null;
+  specRunId?: string | null;
+  publishedHeadSha?: string | null;
+  publishedReviewUrl?: string | null;
   pinnedUpstreamRefs?: Array<Record<string, unknown>>;
 }
 
@@ -116,7 +124,8 @@ function mapPlan(row: Record<string, unknown>): DeliveryPlan {
     snapshotSha: String(row.snapshot_sha),
     unlockMode: String(row.unlock_mode) as DeliveryPlanUnlockMode,
     state: String(row.state) as DeliveryPlanState,
-    initiatedByUserId: String(row.initiated_by_user_id),
+    initiatedByUserId: row.initiated_by_user_id ? String(row.initiated_by_user_id) : null,
+    initiatedBySubject: row.initiated_by_subject ? String(row.initiated_by_subject) : null,
     createdAt: new Date(String(row.created_at)).toISOString(),
     updatedAt: new Date(String(row.updated_at)).toISOString(),
   };
@@ -139,6 +148,9 @@ function mapItem(row: Record<string, unknown>): DeliveryPlanItem {
     issueIntakeId: row.issue_intake_id ? String(row.issue_intake_id) : null,
     specId: row.spec_id ? String(row.spec_id) : null,
     implRunId: row.impl_run_id ? String(row.impl_run_id) : null,
+    specRunId: row.spec_run_id ? String(row.spec_run_id) : null,
+    publishedHeadSha: row.published_head_sha ? String(row.published_head_sha) : null,
+    publishedReviewUrl: row.published_review_url ? String(row.published_review_url) : null,
     state: String(row.state) as DeliveryPlanItemState,
     createdAt: new Date(String(row.created_at)).toISOString(),
     updatedAt: new Date(String(row.updated_at)).toISOString(),
@@ -153,8 +165,8 @@ export class PgDeliveryPlanRepository implements DeliveryPlanRepository {
       const planId = crypto.randomUUID();
       const planRes = await client.query(
         `INSERT INTO delivery_plans
-           (org_id, id, product_id, requirement_id, snapshot_id, snapshot_sha, unlock_mode, state, initiated_by_user_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'running', $8)
+           (org_id, id, product_id, requirement_id, snapshot_id, snapshot_sha, unlock_mode, state, initiated_by_user_id, initiated_by_subject)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'running', $8, $9)
          RETURNING *`,
         [
           input.orgId,
@@ -165,6 +177,7 @@ export class PgDeliveryPlanRepository implements DeliveryPlanRepository {
           input.snapshotSha,
           input.unlockMode ?? 'on_pr_merged',
           input.initiatedByUserId,
+          input.initiatedBySubject ?? null,
         ],
       );
       const plan = mapPlan(planRes.rows[0] as Record<string, unknown>);
@@ -283,6 +296,9 @@ export class PgDeliveryPlanRepository implements DeliveryPlanRepository {
     }
     if ('specId' in input) addAssignment('spec_id', input.specId ?? null);
     if ('implRunId' in input) addAssignment('impl_run_id', input.implRunId ?? null);
+    if ('specRunId' in input) addAssignment('spec_run_id', input.specRunId ?? null);
+    if ('publishedHeadSha' in input) addAssignment('published_head_sha', input.publishedHeadSha ?? null);
+    if ('publishedReviewUrl' in input) addAssignment('published_review_url', input.publishedReviewUrl ?? null);
     if ('pinnedUpstreamRefs' in input) {
       addAssignment('pinned_upstream_refs', JSON.stringify(input.pinnedUpstreamRefs ?? []));
     }
@@ -322,7 +338,7 @@ export class PgDeliveryPlanRepository implements DeliveryPlanRepository {
     return withOrgTransaction(this.pool, orgId, async (client) => {
       const result = await client.query<Record<string, unknown>>(
         `SELECT * FROM delivery_plan_items
-         WHERE org_id = $1 AND impl_run_id = $2
+         WHERE org_id = $1 AND (spec_run_id = $2 OR impl_run_id = $2)
          ORDER BY wave_index ASC, project_id ASC`,
         [orgId, runId],
       );
@@ -380,6 +396,7 @@ export class InMemoryDeliveryPlanRepository implements DeliveryPlanRepository {
       unlockMode: input.unlockMode ?? 'on_pr_merged',
       state: 'running',
       initiatedByUserId: input.initiatedByUserId,
+      initiatedBySubject: input.initiatedBySubject ?? null,
       createdAt: now,
       updatedAt: now,
     };
@@ -401,6 +418,9 @@ export class InMemoryDeliveryPlanRepository implements DeliveryPlanRepository {
       issueIntakeId: item.issueIntakeId ?? null,
       specId: null,
       implRunId: null,
+      specRunId: null,
+      publishedHeadSha: null,
+      publishedReviewUrl: null,
       state: item.state ?? (item.waveIndex === 1 ? 'spec_authoring' : 'pending_upstream'),
       createdAt: now,
       updatedAt: now,
@@ -450,6 +470,9 @@ export class InMemoryDeliveryPlanRepository implements DeliveryPlanRepository {
           : current.issueIntakeId,
         specId: 'specId' in input ? input.specId ?? null : current.specId,
         implRunId: 'implRunId' in input ? input.implRunId ?? null : current.implRunId,
+        specRunId: 'specRunId' in input ? input.specRunId ?? null : current.specRunId,
+        publishedHeadSha: 'publishedHeadSha' in input ? input.publishedHeadSha ?? null : current.publishedHeadSha,
+        publishedReviewUrl: 'publishedReviewUrl' in input ? input.publishedReviewUrl ?? null : current.publishedReviewUrl,
         pinnedUpstreamRefs: 'pinnedUpstreamRefs' in input
           ? (input.pinnedUpstreamRefs ?? []).map((ref) => ({ ...ref }))
           : current.pinnedUpstreamRefs.map((ref) => ({ ...ref })),
@@ -476,7 +499,7 @@ export class InMemoryDeliveryPlanRepository implements DeliveryPlanRepository {
   async findItemsByRunId(orgId: string, runId: string): Promise<DeliveryPlanItem[]> {
     return [...this.items.values()]
       .flat()
-      .filter((item) => item.orgId === orgId && item.implRunId === runId)
+      .filter((item) => item.orgId === orgId && (item.implRunId === runId || item.specRunId === runId))
       .sort((left, right) =>
         left.waveIndex - right.waveIndex || left.projectId.localeCompare(right.projectId),
       )

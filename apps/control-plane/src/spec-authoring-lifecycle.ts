@@ -82,6 +82,7 @@ export interface EnrichedSpecAuthoringClaimContext {
     investigate: unknown;
   };
   existingChangeKeysForLint: string[];
+  pinnedUpstreamRefs?: Array<Record<string, unknown>>;
 }
 
 export interface SpecAuthoringRunDetail {
@@ -343,9 +344,14 @@ export function enrichSpecAuthoringClaimContext(
   input: EnrichSpecAuthoringClaimContextInput,
 ): EnrichedSpecAuthoringClaimContext {
   const stored = input.intake.metadata.issueSnapshot;
-  const issueSnapshot = isIssueSnapshot(stored)
+  const baseSnapshot = isIssueSnapshot(stored)
     ? stored
     : minimalIssueSnapshot(input.intake);
+  const requirementSnapshotBody = input.intake.metadata.requirementSnapshotBody;
+  const issueSnapshot = typeof requirementSnapshotBody === 'string'
+    ? { ...baseSnapshot, body: sanitizeSnapshotText(requirementSnapshotBody) }
+    : baseSnapshot;
+  const pinnedUpstreamRefs = input.intake.metadata.pinnedUpstreamRefs;
   const triageCandidate = [
     ...input.evidence
       .filter((evidence) => evidence.slot === 'review-investigate')
@@ -358,6 +364,9 @@ export function enrichSpecAuthoringClaimContext(
 
   return {
     issueSnapshot,
+    ...(Array.isArray(pinnedUpstreamRefs)
+      ? { pinnedUpstreamRefs: pinnedUpstreamRefs.filter(isRecord).map((pin) => ({ ...pin })) }
+      : {}),
     ...(triageCandidate === undefined ? {} : { triageReport: triageCandidate }),
     ...(triageCandidate === undefined
       ? {}
