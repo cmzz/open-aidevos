@@ -304,6 +304,9 @@ export class TrustedEvidenceAndPublisher {
 
   async getPullRequestDurable(orgId: string, runId: string, generation: number): Promise<StoredPullRequest | null> {
     if (!this.deps.pgRepo) return this.getPullRequest(orgId, runId, generation);
+    if (typeof this.deps.pgRepo.getPullRequest !== 'function') {
+      return this.getPullRequest(orgId, runId, generation);
+    }
     return this.deps.pgRepo.getPullRequest(orgId, runId, generation);
   }
 
@@ -422,9 +425,17 @@ export class TrustedEvidenceAndPublisher {
       };
       this.cachePullRequest(prKey, pr);
       if (this.deps.pgRepo) {
-        await this.deps.pgRepo.upsertPullRequestIntent(pr).catch((error: unknown) => {
+        try {
+          await this.deps.pgRepo.upsertPullRequestIntent(pr);
+        } catch (error) {
+          this.pullRequests.delete(prKey);
           this.reportPersistenceError('upsertPullRequestIntent', error);
-        });
+          throw Object.assign(new Error('Unable to persist publish intent; publication aborted.'), {
+            statusCode: 503,
+            code: 'PUBLISH_INTENT_PERSISTENCE_FAILED',
+            cause: error,
+          });
+        }
       }
     }
 
@@ -460,9 +471,16 @@ export class TrustedEvidenceAndPublisher {
     pr.state = 'reconciling';
     this.cachePullRequest(prKey, pr);
     if (this.deps.pgRepo) {
-      await this.deps.pgRepo.upsertPullRequestIntent(pr).catch((error: unknown) => {
+      try {
+        await this.deps.pgRepo.upsertPullRequestIntent(pr);
+      } catch (error) {
         this.reportPersistenceError('upsertPullRequestIntent', error);
-      });
+        throw Object.assign(new Error('Unable to persist publish reconciliation state.'), {
+          statusCode: 503,
+          code: 'PUBLISH_RECONCILIATION_PERSISTENCE_FAILED',
+          cause: error,
+        });
+      }
     }
 
     const proofBody = [
@@ -505,9 +523,18 @@ export class TrustedEvidenceAndPublisher {
     pr.state = 'open';
     this.cachePullRequest(prKey, pr);
     if (this.deps.pgRepo) {
-      await this.deps.pgRepo.upsertPullRequestIntent(pr).catch((error: unknown) => {
+      try {
+        await this.deps.pgRepo.upsertPullRequestIntent(pr);
+      } catch (error) {
+        pr.state = 'reconciling';
+        this.cachePullRequest(prKey, pr);
         this.reportPersistenceError('upsertPullRequestIntent', error);
-      });
+        throw Object.assign(new Error('Unable to persist published pull request; reconciliation required.'), {
+          statusCode: 503,
+          code: 'PUBLISH_FINALIZE_PERSISTENCE_FAILED',
+          cause: error,
+        });
+      }
     }
 
     this.appendAudit({

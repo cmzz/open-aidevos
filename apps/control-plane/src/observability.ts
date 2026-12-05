@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import type { ObjectStore } from '@aidevos-open/evidence';
+import type { Pool } from 'pg';
+import { withOrgTransaction } from '@aidevos-open/db';
 
 export type RunLogEntry = Record<string, unknown>;
 
@@ -31,6 +34,10 @@ function logKey(orgId: string, runId: string): string {
     throw new Error('Run log identifiers must be non-empty path-safe values');
   }
   return `logs/${orgId}/${runId}.json`;
+}
+
+function chunkPrefix(orgId: string, runId: string): string {
+  return `logs/${orgId}/${runId}/chunks/`;
 }
 
 function cacheKey(orgId: string, runId: string): string {
@@ -102,7 +109,7 @@ export class PersistentRunLogStore {
     const entries = Array.isArray(entryOrEntries) ? entryOrEntries : [entryOrEntries];
     const key = cacheKey(orgId, runId);
     const previous = this.pendingWrites.get(key) ?? Promise.resolve();
-    const write = previous.then(async () => {
+    const write = previous.catch(() => undefined).then(async () => {
       await this.appendEntries(orgId, runId, entries);
     });
     this.pendingWrites.set(key, write);
@@ -122,13 +129,9 @@ export class PersistentRunLogStore {
 
   async getEntries(orgId: string, runId: string): Promise<RunLogEntry[]> {
     const key = cacheKey(orgId, runId);
-    const cached = this.cache.get(key);
-    if (cached) {
-      this.cache.delete(key);
-      this.cache.set(key, cached);
-      return cached.entries.map((entry) => ({ ...entry }));
-    }
     const persisted = await this.readPersisted(orgId, runId);
+    const cached = this.cache.get(key);
+    if (persisted.length === 0 && cached) return cached.entries.map((entry) => ({ ...entry }));
     const bounded = this.boundEntries(persisted);
     if (bounded.entries.length > 0) {
       this.cache.set(key, bounded);
@@ -149,14 +152,15 @@ export class PersistentRunLogStore {
     incoming: RunLogEntry[],
   ): Promise<void> {
     const key = cacheKey(orgId, runId);
-    const current = this.cache.get(key) ?? this.boundEntries(await this.readPersisted(orgId, runId));
+    const current = this.boundEntries(await this.readPersisted(orgId, runId));
     const entries = [...current.entries, ...incoming.map((entry) => ({ ...entry }))];
     const bounded = this.boundEntries(entries);
+    const objectKey = `${chunkPrefix(orgId, runId)}${Date.now()}-${crypto.randomBytes(4).toString('hex')}.json`;
+    const ref = await this.objectStore.putJson(objectKey, incoming.map((entry) => ({ ...entry })));
+    await this.objectStore.putJson(logKey(orgId, runId), bounded.entries);
+    this.objectUris.set(key, ref.uri);
     this.cache.set(key, bounded);
     this.evictCache();
-    const objectKey = logKey(orgId, runId);
-    const ref = await this.objectStore.putJson(objectKey, bounded.entries);
-    this.objectUris.set(key, ref.uri);
   }
 
   private boundEntries(entries: RunLogEntry[]): CachedRunLogs {
@@ -192,6 +196,19 @@ export class PersistentRunLogStore {
     const store = this.objectStore as ObjectStore & {
       getJsonByKey?: <T>(key: string) => Promise<T>;
     };
+    const chunkKeys = await this.listChunkKeys(orgId, runId);
+    if (chunkKeys.length > 0) {
+      const merged: RunLogEntry[] = [];
+      for (const chunkKey of chunkKeys.sort()) {
+        try {
+          const uri = inferObjectUri(this.objectStore, chunkKey) ?? chunkKey;
+          merged.push(...this.readEntryArray(await this.objectStore.getJson<unknown>(uri)));
+        } catch (error) {
+          if (!isMissingObjectError(error) && !isUnsupportedKeyError(error)) throw error;
+        }
+      }
+      return merged;
+    }
     const candidates: string[] = [];
     if (store.getJsonByKey) {
       try {
@@ -213,6 +230,20 @@ export class PersistentRunLogStore {
         return this.readEntryArray(await this.objectStore.getJson<unknown>(candidate));
       } catch (error) {
         if (!isMissingObjectError(error) && !isUnsupportedKeyError(error)) throw error;
+      }
+    }
+    return [];
+  }
+
+  private async listChunkKeys(orgId: string, runId: string): Promise<string[]> {
+    const prefix = chunkPrefix(orgId, runId);
+    const store = this.objectStore as ObjectStore & { listKeys?: (prefix: string) => Promise<string[]> };
+    if (store.listKeys) return store.listKeys(prefix);
+    if (this.objectStore.kind === 'filesystem') {
+      const root = (this.objectStore as unknown as { root?: string }).root;
+      if (typeof root === 'string') {
+        const dir = path.join(root, prefix);
+        if (fs.existsSync(dir)) return fs.readdirSync(dir).filter((name) => name.endsWith('.json')).map((name) => `${prefix}${name}`);
       }
     }
     return [];
@@ -255,9 +286,11 @@ export function resolveTraceContext(
 export class TokenBudgetTracker {
   private readonly usage = new Map<string, { day: string; tokens: number }>();
   private readonly now: () => Date;
+  private readonly pgPool?: Pool;
 
-  constructor(now: () => Date = () => new Date()) {
-    this.now = now;
+  constructor(now: (() => Date) | { now?: () => Date; pgPool?: Pool } = () => new Date(), pgPool?: Pool) {
+    if (typeof now === 'function') { this.now = now; this.pgPool = pgPool; }
+    else { this.now = now.now ?? (() => new Date()); this.pgPool = now.pgPool; }
   }
 
   recordUsage(orgId: string, tokens: number): void {
@@ -283,6 +316,30 @@ export class TokenBudgetTracker {
       throw new RangeError('dailyTokenBudget must be a non-negative safe integer');
     }
     return this.getDailyUsage(orgId) < dailyTokenBudget;
+  }
+
+  async recordUsageDurable(orgId: string, tokens: number): Promise<void> {
+    if (!this.pgPool) { this.recordUsage(orgId, tokens); return; }
+    if (!Number.isSafeInteger(tokens) || tokens < 0) throw new RangeError('Token usage must be a non-negative safe integer');
+    const day = this.utcDay();
+    await withOrgTransaction(this.pgPool, orgId, async (client) => {
+      await client.query(`INSERT INTO daily_token_usage (org_id, usage_day, tokens) VALUES ($1, $2, $3) ON CONFLICT (org_id, usage_day) DO UPDATE SET tokens = daily_token_usage.tokens + EXCLUDED.tokens`, [orgId, day, tokens]);
+    });
+  }
+
+  async getDailyUsageDurable(orgId: string): Promise<number> {
+    if (!this.pgPool) return this.getDailyUsage(orgId);
+    const day = this.utcDay();
+    return withOrgTransaction(this.pgPool, orgId, async (client) => {
+      const result = await client.query<{ tokens: number | string }>('SELECT tokens FROM daily_token_usage WHERE org_id = $1 AND usage_day = $2', [orgId, day]);
+      return result.rows[0] ? Number(result.rows[0].tokens) : 0;
+    });
+  }
+
+  async checkBudgetDurable(orgId: string, dailyTokenBudget?: number | null): Promise<boolean> {
+    if (dailyTokenBudget === undefined || dailyTokenBudget === null) return true;
+    if (!Number.isSafeInteger(dailyTokenBudget) || dailyTokenBudget < 0) throw new RangeError('dailyTokenBudget must be a non-negative safe integer');
+    return (await this.getDailyUsageDurable(orgId)) < dailyTokenBudget;
   }
 
   private utcDay(): string {

@@ -58,6 +58,23 @@ describe('observability', () => {
     }
   });
 
+  it('merges append chunks from independent replicas sharing an object store', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-run-logs-replicas-'));
+    try {
+      const root = path.join(tmpDir, 'objects');
+      const replicaA = new PersistentRunLogStore(new FileSystemObjectStore(root));
+      const replicaB = new PersistentRunLogStore(new FileSystemObjectStore(root));
+      await Promise.all([
+        replicaA.append('org-1', 'run-1', { replica: 'a', sequence: 1 }),
+        replicaB.append('org-1', 'run-1', { replica: 'b', sequence: 2 }),
+      ]);
+      const entries = await new PersistentRunLogStore(new FileSystemObjectStore(root)).getEntries('org-1', 'run-1');
+      expect(entries).toEqual(expect.arrayContaining([{ replica: 'a', sequence: 1 }, { replica: 'b', sequence: 2 }]));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('propagates valid W3C trace IDs and generates valid replacements for invalid headers', async () => {
     const traceId = 'a'.repeat(32);
     const spanId = 'b'.repeat(16);
