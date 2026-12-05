@@ -1304,7 +1304,8 @@ export function registerRequirementRoutes(
           .map((f) => f.path);
 
         let draft = '';
-        const gatewayUrl = process.env.LLM_GATEWAY_URL?.replace(/\/+$/, '');
+        const gatewayUrl = (process.env.LLM_GATEWAY_URL ?? process.env.LLM_GATEWAY_ENDPOINT)
+          ?.replace(/\/+$/, '');
         const gatewayKey = process.env.LLM_GATEWAY_API_KEY ?? process.env.OPENAI_API_KEY;
         if (gatewayUrl && gatewayKey) {
           try {

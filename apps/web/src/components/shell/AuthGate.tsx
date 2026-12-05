@@ -37,7 +37,7 @@ function FormError({ message }: { message: string }): React.ReactElement | null 
 }
 
 function MemoryTokenForm(): React.ReactElement {
-  const { refreshAuth, setBearerToken } = useAuth();
+  const { loginWithBearerToken } = useAuth();
   const { t } = useI18n();
   const [token, setToken] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -50,8 +50,7 @@ function MemoryTokenForm(): React.ReactElement {
     setSubmitting(true);
     setError('');
     try {
-      setBearerToken(trimmed);
-      await refreshAuth();
+      await loginWithBearerToken(trimmed);
     } catch {
       setError(t('auth.invalidToken'));
     } finally {

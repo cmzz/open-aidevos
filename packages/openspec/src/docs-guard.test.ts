@@ -32,6 +32,24 @@ const readComposeService = (compose: string, serviceName: string): string => {
   return match?.[1] ?? '';
 };
 
+const listTypeScriptSourceFiles = (relativeDirectory: string): string[] => {
+  const absoluteDirectory = resolve(root, relativeDirectory);
+  const files: string[] = [];
+  for (const entry of readdirSync(absoluteDirectory, { withFileTypes: true })) {
+    const relativePath = `${relativeDirectory}/${entry.name}`;
+    if (entry.isDirectory()) {
+      files.push(...listTypeScriptSourceFiles(relativePath));
+    } else if (
+      entry.isFile() &&
+      /\.(ts|tsx)$/.test(entry.name) &&
+      !/\.test\.(ts|tsx)$/.test(entry.name)
+    ) {
+      files.push(relativePath);
+    }
+  }
+  return files;
+};
+
 describe('documentation guards', () => {
   it('guards SECURITY.md invariants', () => {
     const security = read('SECURITY.md');
@@ -414,6 +432,36 @@ describe('documentation guards', () => {
     const kindValues = read('deploy/k8s/helm/aidevos-open/values-kind.yaml');
     expect(kindValues).toContain('sandboxImage: "node:22-alpine"');
     expect(kindValues).not.toContain('open-aidevos-sandbox-node');
+  });
+
+  it('guards v0.3.0 onboarding parity and public model source defaults', () => {
+    for (const path of ['README.md', 'docs/architecture.md', 'docs/quickstart.md']) {
+      const documentation = read(path);
+      expectAllToContain(documentation, [
+        'v0.3.0',
+        '32-table PostgreSQL 16 schema',
+        '9 migrations',
+        '0009',
+      ]);
+    }
+
+    const environmentExample = read('.env.example');
+    expectAllToContain(environmentExample, [
+      'DEFAULT_AGENT_BACKEND=codex',
+      'DEFAULT_AGENT_MODEL=gpt-5-codex',
+    ]);
+
+    const sourceFiles = [
+      ...listTypeScriptSourceFiles('apps/control-plane/src'),
+      ...listTypeScriptSourceFiles('apps/web/src'),
+    ];
+    expect(sourceFiles.length).toBeGreaterThan(0);
+    for (const path of sourceFiles) {
+      const source = read(path);
+      expect(source).not.toContain('1zheai/');
+      expect(source).not.toContain('auto/gpt-');
+      expect(source).not.toContain('zhipu/');
+    }
   });
 
   it('guards production Kubernetes templates and worker secret isolation', () => {

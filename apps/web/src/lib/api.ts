@@ -21,6 +21,7 @@ import type {
   DeliveryPlanAdvanceResult,
   DeliveryPlanWithItems,
   EvidenceResponse,
+  HealthInfo,
   InboxTriageResponse,
   IssueIntake,
   ListRequirementsOptions,
@@ -164,7 +165,12 @@ async function requestJson<T>(
         : typeof record.error === 'string'
           ? record.error
           : `Request failed (${res.status})`;
-    const code = typeof record.error === 'string' ? record.error : undefined;
+    const code =
+      typeof record.code === 'string'
+        ? record.code
+        : typeof record.error === 'string'
+          ? record.error
+          : undefined;
     throw new ApiError(res.status, msg, code);
   }
 
@@ -197,6 +203,13 @@ async function requestText(
 
 export function createApiClient(getHeaders: HeaderFactory, onUnauthorized?: () => void) {
   return {
+    getHealth: async (): Promise<HealthInfo> => {
+      return requestJson<HealthInfo>(
+        '/healthz',
+        getHeaders,
+        { method: 'GET' },
+      );
+    },
     getAuthStatus: async (): Promise<AuthStatusInfo> => {
       return requestJson<AuthStatusInfo>(
         '/api/v1/auth/status',

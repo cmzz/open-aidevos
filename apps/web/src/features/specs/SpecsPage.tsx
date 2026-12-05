@@ -626,7 +626,7 @@ export function SpecsPage(): React.ReactElement {
               title={
                 inspectSpec.state === 'frozen'
                   ? t('specs.dispatchThisSpec')
-                  : 'Only frozen specs can be dispatched / 仅可派发冻结规范'
+                  : t('specs.frozenOnly')
               }
               onClick={() => void dispatchSpecIds([inspectSpec.id])}
             >
@@ -809,7 +809,7 @@ export function SpecsPage(): React.ReactElement {
               <Input
                 value={draftInput.targetPaths}
                 onChange={(e) => setDraftInput({ ...draftInput, targetPaths: e.target.value })}
-                placeholder="src/webhook.ts, tests/webhook.test.ts"
+                placeholder={t('specs.targetPathsPlaceholder')}
               />
             </div>
 
@@ -831,7 +831,7 @@ export function SpecsPage(): React.ReactElement {
                 rows={4}
                 value={draftInput.body}
                 onChange={(e) => setDraftInput({ ...draftInput, body: e.target.value })}
-                placeholder="Paste issue description and checklist (- [ ] ...)"
+                placeholder={t('specs.issueDescriptionPlaceholder')}
                 required
               />
             </div>

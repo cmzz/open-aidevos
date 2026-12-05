@@ -66,19 +66,17 @@ export function RunWorkbenchPage(): React.ReactElement {
     queryFn: () => api.getRunEvidence(runId!, Number.isFinite(parsedGen) ? parsedGen : undefined),
     enabled: Boolean(runId),
   });
+  const evidenceView = evidenceQuery.data;
+  const viewedGeneration = evidenceView?.selectedGeneration ?? evidenceView?.run.generation;
   const historicalLogsQuery = useQuery({
     queryKey: ['run-logs', runId],
     queryFn: () => api.getRunLogs(runId!),
     enabled: Boolean(runId),
   });
   const commentsQuery = useQuery({
-    queryKey: ['run-comments', runId, Number.isFinite(parsedGen) ? parsedGen : evidenceQuery.data?.run.generation],
-    queryFn: () =>
-      api.listRunComments(
-        runId!,
-        Number.isFinite(parsedGen) ? parsedGen : evidenceQuery.data?.run.generation,
-      ),
-    enabled: Boolean(runId && (Number.isFinite(parsedGen) || evidenceQuery.data)),
+    queryKey: ['run-comments', runId, viewedGeneration],
+    queryFn: () => api.listRunComments(runId!, viewedGeneration),
+    enabled: Boolean(runId && viewedGeneration),
   });
   const projectRefsQuery = useQuery({
     queryKey: ['project-refs', evidenceQuery.data?.run.projectId],
@@ -86,9 +84,11 @@ export function RunWorkbenchPage(): React.ReactElement {
     enabled: Boolean(evidenceQuery.data?.run.projectId),
   });
 
-  const evidenceView = evidenceQuery.data;
   const liveLogs = runId ? getLiveRunLogs(runId) : [];
   const isStale = evidenceView?.pullRequest?.state === 'stale';
+  const isHistoricalGeneration = Boolean(
+    evidenceView && viewedGeneration !== evidenceView.run.generation,
+  );
   const isSelfInitiator = Boolean(
     auth?.authMode === 'oidc' &&
       evidenceView?.run.initiatedBy &&
@@ -155,7 +155,7 @@ export function RunWorkbenchPage(): React.ReactElement {
 
   async function handleDecision(approve: boolean): Promise<void> {
     if (!evidenceView) return;
-    if (isStale || isSelfInitiator) {
+    if (isStale || isHistoricalGeneration || isSelfInitiator) {
       pushToast('err', t('errors.publicationBlocked'));
       return;
     }
@@ -177,7 +177,7 @@ export function RunWorkbenchPage(): React.ReactElement {
       ]);
       pushToast(
         'ok',
-        approve ? t('runs.approveAndPublish') : 'Reject',
+        approve ? t('runs.approveAndPublish') : t('workbench.reject'),
       );
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : t('errors.generic'));
@@ -200,10 +200,10 @@ export function RunWorkbenchPage(): React.ReactElement {
       pushToast(
         'ok',
         action === 'cancel'
-          ? 'Cancel'
+          ? t('workbench.cancelRun')
           : action === 'retry'
-            ? 'Retry'
-            : 'Reconcile Publish',
+            ? t('workbench.retryRun')
+            : t('workbench.reconcilePublish'),
       );
     } catch (error) {
       pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
@@ -237,14 +237,17 @@ export function RunWorkbenchPage(): React.ReactElement {
     lineNumber: number;
     body: string;
   }): Promise<void> {
-    if (!runId || !evidenceView) return;
+    if (!runId || !evidenceView || isHistoricalGeneration) {
+      if (isHistoricalGeneration) pushToast('err', t('errors.publicationBlocked'));
+      return;
+    }
     try {
       await api.addRunComment(runId, {
-        generation: evidenceView.run.generation,
+        generation: viewedGeneration ?? evidenceView.run.generation,
         ...input,
       });
       await queryClient.invalidateQueries({
-        queryKey: ['run-comments', runId, evidenceView.run.generation],
+        queryKey: ['run-comments', runId, viewedGeneration],
       });
     } catch (error) {
       pushToast('err', error instanceof Error ? error.message : t('errors.generic'));
@@ -254,7 +257,10 @@ export function RunWorkbenchPage(): React.ReactElement {
 
   async function handleRequestChanges(event: React.FormEvent): Promise<void> {
     event.preventDefault();
-    if (!evidenceView?.run.headSha || !evidenceView.run.diffSha) return;
+    if (!evidenceView?.run.headSha || !evidenceView.run.diffSha || isHistoricalGeneration) {
+      if (isHistoricalGeneration) pushToast('err', t('errors.publicationBlocked'));
+      return;
+    }
     const summary = requestSummary.trim();
     if (!summary) return;
     setSubmittingRequestChanges(true);
@@ -325,6 +331,7 @@ export function RunWorkbenchPage(): React.ReactElement {
   }
 
   const { run } = evidenceView;
+  const displayedGeneration = viewedGeneration ?? run.generation;
   const runKind = formatRunKindBadge(run.runKind);
   const hasAttestation = Boolean(evidenceView.evidence.find((e) => e.kind === 'attestation')?.envelope);
   const canApprove =
@@ -332,12 +339,14 @@ export function RunWorkbenchPage(): React.ReactElement {
     Boolean(run.headSha) &&
     Boolean(run.diffSha) &&
     !isStale &&
+    !isHistoricalGeneration &&
     !isSelfInitiator;
   const canReject =
     run.state === 'awaiting_review' &&
     Boolean(run.headSha) &&
     Boolean(run.diffSha) &&
     !isStale &&
+    !isHistoricalGeneration &&
     !isSelfInitiator;
 
   const tabs: Array<{ id: WorkbenchTab; label: string; count?: number }> = [
@@ -363,7 +372,10 @@ export function RunWorkbenchPage(): React.ReactElement {
             <Badge variant={runKind === 'SPEC' ? 'attested' : 'info'}>
               {runKind === 'SPEC' ? t('runs.specBadge') : t('runs.implBadge')}
             </Badge>
-            <GenerationBadge generation={run.generation} stale={isStale} />
+            <GenerationBadge
+              generation={displayedGeneration}
+              stale={isStale || isHistoricalGeneration}
+            />
             <Badge
               variant={
                 run.state === 'published'
@@ -408,7 +420,7 @@ export function RunWorkbenchPage(): React.ReactElement {
                 type="button"
                 onClick={() => navigate(`/runs/${run.id}/g/${availableGeneration}`)}
                 className={`rounded-[var(--radius-xs)] border px-2 py-0.5 font-mono-tabular text-[11px] cursor-pointer ${
-                  availableGeneration === run.generation
+                  availableGeneration === displayedGeneration
                     ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-muted)] text-[var(--text-primary)]'
                     : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
@@ -428,7 +440,7 @@ export function RunWorkbenchPage(): React.ReactElement {
               onClick={() => void handleControl('cancel')}
             >
               <XCircle className="h-3.5 w-3.5" />
-              Cancel
+              {t('workbench.cancelRun')}
             </Button>
           )}
           {(run.state === 'failed' || run.state === 'cancelled') && (
@@ -439,7 +451,7 @@ export function RunWorkbenchPage(): React.ReactElement {
               onClick={() => void handleControl('retry')}
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Retry
+              {t('workbench.retryRun')}
             </Button>
           )}
           {(run.state === 'publishing' || run.state === 'approved') && (
@@ -450,7 +462,7 @@ export function RunWorkbenchPage(): React.ReactElement {
               onClick={() => void handleControl('reconcile-publish')}
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              Reconcile Publish
+              {t('workbench.reconcilePublish')}
             </Button>
           )}
           {canReject && (
@@ -458,11 +470,11 @@ export function RunWorkbenchPage(): React.ReactElement {
               variant="danger"
               size="sm"
               loading={submittingDecision === 'reject'}
-              title="Reject exact generation and SHA bindings"
+              title={t('workbench.rejectExactSha')}
               onClick={() => void handleDecision(false)}
             >
               <XCircle className="h-3.5 w-3.5" />
-              Reject
+              {t('workbench.reject')}
             </Button>
           )}
           <Button
@@ -482,7 +494,12 @@ export function RunWorkbenchPage(): React.ReactElement {
           <Button
             variant="danger"
             size="sm"
-            disabled={run.state !== 'awaiting_review' || !run.headSha || !run.diffSha}
+            disabled={
+              run.state !== 'awaiting_review' ||
+              !run.headSha ||
+              !run.diffSha ||
+              isHistoricalGeneration
+            }
             onClick={() => setRequestChangesOpen(true)}
           >
             <XCircle className="h-3.5 w-3.5" />
@@ -501,6 +518,18 @@ export function RunWorkbenchPage(): React.ReactElement {
           </Button>
         </div>
       </div>
+
+      {isHistoricalGeneration && (
+        <div className="flex items-center gap-2.5 rounded-[var(--radius-md)] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-4 py-2.5 text-[12.5px] text-[var(--status-warning-fg)]">
+          <History className="h-4 w-4 shrink-0" />
+          <span>
+            {t('workbench.historicalGeneration', {
+              viewed: displayedGeneration,
+              latest: run.generation,
+            })}
+          </span>
+        </div>
+      )}
 
       {/* Stale Generation Warning Banner */}
       {isStale && (
@@ -551,7 +580,9 @@ export function RunWorkbenchPage(): React.ReactElement {
               {/* Traceability Pill Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3.5 py-2 text-[12px]">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[var(--text-muted)]">溯源契约</span>
+                  <span className="text-[var(--text-muted)]">
+                    {t('workbench.traceabilityContract')}
+                  </span>
                   <span className="rounded bg-[var(--surface-canvas)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--text-primary)]">
                     {run.specChangeKey}
                   </span>
@@ -562,7 +593,7 @@ export function RunWorkbenchPage(): React.ReactElement {
                     onClick={() => navigate('/specs')}
                     className="text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
                   >
-                    代码库规范 →
+                    {t('workbench.openSpecs')} →
                   </button>
                   <span className="text-[var(--border-default)]">·</span>
                   <button
@@ -570,7 +601,7 @@ export function RunWorkbenchPage(): React.ReactElement {
                     onClick={() => navigate('/plans')}
                     className="text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
                   >
-                    跨仓交付计划 →
+                    {t('workbench.openDeliveryPlans')} →
                   </button>
                 </div>
               </div>
@@ -578,8 +609,8 @@ export function RunWorkbenchPage(): React.ReactElement {
                 files={evidenceView.parsedDiff}
                 diffSha={run.diffSha}
                 comments={commentsQuery.data ?? []}
-                canComment={run.state === 'awaiting_review'}
-                onAddComment={addRunComment}
+                canComment={run.state === 'awaiting_review' && !isHistoricalGeneration}
+                onAddComment={isHistoricalGeneration ? undefined : addRunComment}
               />
             </div>
           )}
