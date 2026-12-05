@@ -5,6 +5,7 @@ import { Button } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Modal } from '../../components/ui/Modal';
 import { useToast } from '../../components/ui/Toast';
+import { ApiError } from '../../lib/api';
 import { useI18n } from '../../lib/i18n';
 import type {
   DeliveryPlanItem,
@@ -20,7 +21,7 @@ const FIELD_CLS =
   'rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-primary)] outline-none focus:border-[var(--border-focus)]';
 
 export function PlansPage(): React.ReactElement {
-  const { isZh } = useI18n();
+  const { t } = useI18n();
   const { api, projects } = useWorkspace();
   const { pushToast } = useToast();
   const navigate = useNavigate();
@@ -32,6 +33,8 @@ export function PlansPage(): React.ReactElement {
   const [selectedPlan, setSelectedPlan] = useState<DeliveryPlanWithItems | null>(null);
   const [requirementSlugs, setRequirementSlugs] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [planNotFound, setPlanNotFound] = useState(false);
+  const [planLoadError, setPlanLoadError] = useState('');
   const [advancing, setAdvancing] = useState(false);
 
   // Cross-Repo Wave Orchestration Modal state
@@ -72,9 +75,13 @@ export function PlansPage(): React.ReactElement {
   useEffect(() => {
     if (!planId) {
       setSelectedPlan(null);
+      setPlanNotFound(false);
+      setPlanLoadError('');
       return;
     }
     setLoading(true);
+    setPlanNotFound(false);
+    setPlanLoadError('');
     Promise.all([
       api.getDeliveryPlan(planId),
       api.listRequirements({ includeArchived: true }),
@@ -85,9 +92,16 @@ export function PlansPage(): React.ReactElement {
           Object.fromEntries(reqs.map((requirement) => [requirement.id, requirement.slug])),
         );
       })
-      .catch(() => setSelectedPlan(null))
+      .catch((error) => {
+        setSelectedPlan(null);
+        if (error instanceof ApiError && error.status === 404) {
+          setPlanNotFound(true);
+        } else {
+          setPlanLoadError(error instanceof Error ? error.message : t('errors.generic'));
+        }
+      })
       .finally(() => setLoading(false));
-  }, [api, planId]);
+  }, [api, planId, t]);
 
   // Load products when opening the Wave Orchestration modal
   useEffect(() => {
@@ -132,7 +146,7 @@ export function PlansPage(): React.ReactElement {
     e.preventDefault();
     const req = requirements.find((r) => r.id === selectedReqId);
     if (!selectedProductId || !req || !req.latestSnapshotId || selectedProjectIds.length === 0) {
-      pushToast('err', '请选择产品、需求快照及至少一个目标代码仓');
+      pushToast('err', t('plans.selectValidation'));
       return;
     }
     setSubmitting(true);
@@ -145,11 +159,21 @@ export function PlansPage(): React.ReactElement {
         unlockMode,
       });
       setOrchestrateOpen(false);
-      pushToast('ok', `已编排并启动跨仓交付计划（目标 ${selectedProjectIds.length} 仓）`);
+      const errorDetails = created.errors
+        .map((error) => `${error.itemId}: ${error.message}`)
+        .join('\n');
+      if (created.errors.length > 0) {
+        pushToast('err', t('plans.createPartialErrors', {
+          count: created.errors.length,
+          details: errorDetails,
+        }));
+      } else {
+        pushToast('ok', t('plans.createSuccess', { count: selectedProjectIds.length }));
+      }
       await loadPlans();
       navigate(`/plans/${created.plan.id}`);
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : '编排失败');
+      pushToast('err', err instanceof Error ? err.message : t('plans.createFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -160,10 +184,20 @@ export function PlansPage(): React.ReactElement {
     try {
       const advanced = await api.advanceDeliveryPlan(plan.plan.id);
       setSelectedPlan({ plan: advanced.plan, items: advanced.items });
-      pushToast('ok', '已推进或对齐当前交付波次');
+      const errorDetails = advanced.errors
+        .map((error) => `${error.itemId}: ${error.message}`)
+        .join('\n');
+      if (advanced.errors.length > 0) {
+        pushToast('err', t('plans.advancePartialErrors', {
+          count: advanced.errors.length,
+          details: errorDetails,
+        }));
+      } else {
+        pushToast('ok', t('plans.advanceSuccess'));
+      }
       await loadPlans();
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : '推进交付计划失败');
+      pushToast('err', err instanceof Error ? err.message : t('plans.advanceFailed'));
     } finally {
       setAdvancing(false);
     }
@@ -190,7 +224,7 @@ export function PlansPage(): React.ReactElement {
           <div className="space-y-2">
             <Button variant="ghost" size="xs" onClick={() => navigate('/plans')}>
               <ArrowLeft className="h-3.5 w-3.5" />
-              返回计划列表
+              {t('plans.backToList')}
             </Button>
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="font-mono-tabular text-[18px] font-semibold text-[var(--text-primary)]">
@@ -211,7 +245,7 @@ export function PlansPage(): React.ReactElement {
                 to={sourceRequirementPath(plan)}
                 className="font-medium text-[var(--accent-primary-text)] hover:underline"
               >
-                View source requirement
+                {t('plans.sourceRequirement')}
               </Link>
             </div>
           </div>
@@ -222,7 +256,7 @@ export function PlansPage(): React.ReactElement {
             onClick={() => void handleAdvancePlan(planWithItems)}
           >
             <CheckCircle2 className="h-3.5 w-3.5" />
-            {advancing ? '处理中…' : 'Advance / Reconcile Wave'}
+            {advancing ? t('plans.advancing') : t('plans.advance')}
           </Button>
         </div>
 
@@ -235,10 +269,10 @@ export function PlansPage(): React.ReactElement {
               <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-recessed)]/60 px-4 py-2.5">
                 <div className="flex items-center gap-1.5 font-mono-tabular text-[12px] font-semibold text-[var(--text-secondary)]">
                   <Layers className="h-3.5 w-3.5" />
-                  Wave {waveNumber}
+                  {t('plans.wave', { index: waveNumber })}
                 </div>
                 <span className="text-[11px] text-[var(--text-muted)]">
-                  {(waves.get(waveNumber) ?? []).length} repos
+                  {t('plans.repoCount', { count: (waves.get(waveNumber) ?? []).length })}
                 </span>
               </div>
               <div className="divide-y divide-[var(--border-subtle)]">
@@ -252,7 +286,7 @@ export function PlansPage(): React.ReactElement {
                             {project?.forgeRepoId ?? item.projectId}
                           </div>
                           <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                            repo role: {item.repoRole}
+                            {t('plans.repoRole', { role: item.repoRole })}
                           </div>
                         </div>
                         <span className="rounded-[var(--radius-xs)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-2 py-0.5 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
@@ -276,7 +310,9 @@ export function PlansPage(): React.ReactElement {
                       </div>
                       {item.pinnedUpstreamRefs.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10.5px] text-[var(--text-muted)]">pinned upstream</span>
+                          <span className="text-[10.5px] text-[var(--text-muted)]">
+                            {t('plans.pinnedUpstream')}
+                          </span>
                           {item.pinnedUpstreamRefs.map((ref, refIndex) => {
                             const sha =
                               typeof ref.headSha === 'string'
@@ -293,7 +329,7 @@ export function PlansPage(): React.ReactElement {
                                 className="rounded-[var(--radius-xs)] border border-[var(--border-default)] bg-[var(--surface-recessed)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--text-secondary)]"
                               >
                                 {String(ref.upstreamProjectId ?? ref.projectId ?? 'upstream')} @{' '}
-                                {sha ? sha.slice(0, 12) : 'unresolved'}
+                                {sha ? sha.slice(0, 12) : t('plans.unresolved')}
                               </span>
                             );
                           })}
@@ -317,12 +353,10 @@ export function PlansPage(): React.ReactElement {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            {isZh ? '跨仓交付计划与议题' : 'Delivery Plans & Issues'}
+            {t('plans.title')}
           </h1>
           <p className="mt-0.5 text-[12.5px] text-[var(--text-secondary)]">
-            {isZh
-              ? '管理 1 需求快照 → N 仓库的跨仓波次编排，以及单仓 Issue → OpenSpec 接入流水线。'
-              : 'Orchestrate 1 Requirement Snapshot → N Repo delivery waves alongside repo-level Issue → OpenSpec intake.'}
+            {t('plans.subtitle')}
           </p>
         </div>
 
@@ -338,7 +372,9 @@ export function PlansPage(): React.ReactElement {
               }`}
             >
               <Network className="h-3.5 w-3.5" />
-              {isZh ? `跨仓计划 (${plans.length})` : `Delivery Plans (${plans.length})`}
+              {planId
+                ? t('plans.planDetail')
+                : t('plans.tabPlans', { count: plans.length })}
             </button>
             <button
               type="button"
@@ -350,14 +386,14 @@ export function PlansPage(): React.ReactElement {
               }`}
             >
               <Layers className="h-3.5 w-3.5" />
-              {isZh ? '需求与议题 (Issues)' : 'Issues & Intakes'}
+              {t('plans.tabIssues')}
             </button>
           </div>
 
           {activeTab === 'plans' && (
             <Button variant="primary" size="sm" onClick={() => setOrchestrateOpen(true)}>
               <Plus className="h-3.5 w-3.5" />
-              {isZh ? '编排跨仓计划' : 'Orchestrate Plan'}
+              {t('plans.orchestratePlan')}
             </Button>
           )}
         </div>
@@ -367,19 +403,42 @@ export function PlansPage(): React.ReactElement {
         <IssuesPage embedded />
       ) : planId && selectedPlan ? (
         renderPlanDetail(selectedPlan)
+      ) : planId && planNotFound ? (
+        <EmptyState
+          icon={Network}
+          title={t('plans.notFoundTitle')}
+          description={t('plans.notFoundDescription')}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => navigate('/plans')}>
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {t('plans.backToList')}
+            </Button>
+          }
+        />
+      ) : planId && planLoadError ? (
+        <EmptyState
+          icon={Network}
+          title={t('plans.loadErrorTitle')}
+          description={t('plans.loadErrorDescription', { message: planLoadError })}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => window.location.reload()}>
+              {t('common.retry')}
+            </Button>
+          }
+        />
       ) : loading ? (
         <div className="surface-card py-12 text-center text-[13px] text-[var(--text-muted)]">
-          {isZh ? '加载跨仓交付计划中…' : 'Loading delivery plans…'}
+          {t('plans.loading')}
         </div>
       ) : plans.length === 0 ? (
         <EmptyState
           icon={Network}
-          title="暂无跨仓交付计划"
-          description="点击右上角「编排跨仓计划」选择需求快照与目标代码仓波次，或在「产品与需求」签字确认后一键派发。"
+          title={t('plans.emptyTitle')}
+          description={t('plans.emptyDescription')}
           action={
             <Button variant="primary" size="sm" onClick={() => setOrchestrateOpen(true)}>
               <Rocket className="h-3.5 w-3.5" />
-              编排首个跨仓计划
+              {t('plans.emptyAction')}
             </Button>
           }
         />
@@ -409,7 +468,8 @@ export function PlansPage(): React.ReactElement {
                       </span>
                     </div>
                     <div className="mt-1 font-mono-tabular text-[11.5px] text-[var(--text-muted)]">
-                      SNAPSHOT_SHA: {plan.snapshotSha.slice(0, 16)}… · {items.length} repos
+                      SNAPSHOT_SHA: {plan.snapshotSha.slice(0, 16)}… ·{' '}
+                      {t('plans.repoCount', { count: items.length })}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -417,14 +477,14 @@ export function PlansPage(): React.ReactElement {
                       to={sourceRequirementPath(plan)}
                       className="text-[11px] font-medium text-[var(--accent-primary-text)] hover:underline"
                     >
-                      查看源需求 →
+                      {t('plans.sourceRequirement')} →
                     </Link>
                     <Button
                       variant="secondary"
                       size="xs"
                       onClick={() => navigate(`/plans/${plan.id}`)}
                     >
-                      查看波次详情
+                      {t('plans.viewWaveDetails')}
                     </Button>
                   </div>
                 </div>
@@ -436,7 +496,7 @@ export function PlansPage(): React.ReactElement {
                       className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--surface-recessed)]/60 p-3"
                     >
                       <div className="mb-2 font-mono-tabular text-[11.5px] font-semibold text-[var(--text-secondary)]">
-                        Wave {waveNum}
+                        {t('plans.wave', { index: waveNum })}
                       </div>
                       <div className="space-y-1.5">
                         {(waves.get(waveNum) ?? []).map((item) => {
@@ -469,13 +529,13 @@ export function PlansPage(): React.ReactElement {
       <Modal
         open={orchestrateOpen}
         onOpenChange={setOrchestrateOpen}
-        title="编排跨仓交付计划"
-        description="选择产品与不可变需求快照，裁剪目标代码仓并配置下游波次解锁门禁。"
+        title={t('plans.modalTitle')}
+        description={t('plans.modalDescription')}
         size="lg"
         footer={
           <>
             <Button variant="ghost" size="sm" onClick={() => setOrchestrateOpen(false)}>
-              取消
+              {t('common.cancel')}
             </Button>
             <Button
               type="submit"
@@ -486,7 +546,7 @@ export function PlansPage(): React.ReactElement {
               disabled={!selectedReqId || selectedProjectIds.length === 0}
             >
               <Rocket className="h-3.5 w-3.5" />
-              启动波次交付计划
+              {t('plans.startPlan')}
             </Button>
           </>
         }
@@ -495,7 +555,7 @@ export function PlansPage(): React.ReactElement {
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div className="space-y-1">
               <label className="text-[12px] font-medium text-[var(--text-secondary)]">
-                选择产品
+                {t('plans.selectProduct')}
               </label>
               <select
                 value={selectedProductId}
@@ -511,7 +571,7 @@ export function PlansPage(): React.ReactElement {
             </div>
             <div className="space-y-1">
               <label className="text-[12px] font-medium text-[var(--text-secondary)]">
-                选择需求快照
+                {t('plans.selectRequirement')}
               </label>
               <select
                 value={selectedReqId}
@@ -519,11 +579,11 @@ export function PlansPage(): React.ReactElement {
                 className={`h-8 w-full ${FIELD_CLS}`}
               >
                 {requirements.length === 0 ? (
-                  <option value="">该产品暂无已发布快照</option>
+                  <option value="">{t('plans.noPublishedSnapshots')}</option>
                 ) : (
                   requirements.map((r) => (
                     <option key={r.id} value={r.id}>
-                      {r.notes || r.slug} ({r.latestVersionLabel ?? 'draft'})
+                      {r.notes || r.slug} ({r.latestVersionLabel ?? t('plans.draft')})
                     </option>
                   ))
                 )}
@@ -533,13 +593,21 @@ export function PlansPage(): React.ReactElement {
 
           <div className="space-y-1.5">
             <label className="text-[12px] font-medium text-[var(--text-secondary)]">
-              下游波次解锁策略
+              {t('plans.unlockStrategy')}
             </label>
             <div className="grid grid-cols-2 gap-2 text-[12px]">
               {(
                 [
-                  ['on_pr_merged', '上游 PR 合并后解锁（严格）', '推荐：上游契约合入主干后触发下游波次'],
-                  ['on_pr_attested', '上游签章通过即解锁（并行加速）', '上游 Verifier + Attestation 通过即放行'],
+                  [
+                    'on_pr_merged',
+                    t('plans.unlockMergedTitle'),
+                    t('plans.unlockMergedDescription'),
+                  ],
+                  [
+                    'on_pr_attested',
+                    t('plans.unlockAttestedTitle'),
+                    t('plans.unlockAttestedDescription'),
+                  ],
                 ] as const
               ).map(([mode, title, desc]) => (
                 <button
@@ -563,10 +631,13 @@ export function PlansPage(): React.ReactElement {
             <div className="space-y-2">
               <div className="flex items-center justify-between text-[12px]">
                 <span className="font-medium text-[var(--text-secondary)]">
-                  勾选参与本次编排的代码仓（Kahn 拓扑波次预览）
+                  {t('plans.selectRepositories')}
                 </span>
                 <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                  已选 {selectedProjectIds.length}/{topology.members.length} 仓
+                  {t('plans.selectedRepositories', {
+                    selected: selectedProjectIds.length,
+                    total: topology.members.length,
+                  })}
                 </span>
               </div>
               <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
@@ -576,7 +647,7 @@ export function PlansPage(): React.ReactElement {
                     className="rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--surface-recessed)]/50 p-3 space-y-1.5"
                   >
                     <div className="font-mono-tabular text-[11px] font-semibold text-[var(--text-muted)]">
-                      Wave {idx + 1}
+                      {t('plans.wave', { index: idx + 1 })}
                     </div>
                     {wave.map((pid) => {
                       const member = topology.members.find((m) => m.projectId === pid);

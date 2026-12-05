@@ -4,7 +4,7 @@ import { AI_CONTEXT_TEMPLATE } from './aiContextParser';
 
 export function SkillGuidePanel({ productId }: { productId?: string | null }): React.ReactElement {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:14100';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:4100';
 
   const packageTemplate = JSON.stringify(
     {

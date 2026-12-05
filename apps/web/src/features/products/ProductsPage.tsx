@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -168,7 +168,9 @@ export function ProductsPage(): React.ReactElement {
   const [selectedProductId, setSelectedProductId] = useState<string | null>(
     () => searchParams.get('productId'),
   );
+  const selectedProductIdRef = useRef(selectedProductId);
   const [topology, setTopology] = useState<ProductTopology | null>(null);
+  const [loadedTopologyProductId, setLoadedTopologyProductId] = useState<string | null>(null);
   const [requirements, setRequirements] = useState<RequirementSummary[]>([]);
   const [selectedSlug, setSelectedSlug] = useState<string | null>(
     () => searchParams.get('slug') || null,
@@ -271,6 +273,12 @@ export function ProductsPage(): React.ReactElement {
   const docContainerRef = useRef<HTMLDivElement | null>(null);
   const commentsBoxRef = useRef<HTMLDivElement | null>(null);
   const protoStoreRef = useRef<Map<string, Record<string, string>>>(new Map());
+  const topologyRequestSequenceRef = useRef(0);
+
+  const selectProductId = useCallback((productId: string | null) => {
+    selectedProductIdRef.current = productId;
+    setSelectedProductId(productId);
+  }, []);
 
   const activeDocKey: DocKey =
     surfaceTab === 'solution' || surfaceTab === 'aiContext' ? surfaceTab : 'prd';
@@ -316,7 +324,7 @@ export function ProductsPage(): React.ReactElement {
       const items = await api.listProducts({ includeArchived: true });
       setProducts(items);
       if (!selectedProductId && items.length > 0) {
-        setSelectedProductId(items[0]!.id);
+        selectProductId(items[0]!.id);
       }
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : '加载产品列表失败');
@@ -324,6 +332,8 @@ export function ProductsPage(): React.ReactElement {
   }
 
   async function refreshProductDetail(productId: string) {
+    const requestSequence = ++topologyRequestSequenceRef.current;
+    setLoadedTopologyProductId(null);
     try {
       const [topo, reqs] = await Promise.all([
         api.getProduct(productId),
@@ -333,9 +343,22 @@ export function ProductsPage(): React.ReactElement {
           includeArchived: showArchived,
         }),
       ]);
+      if (
+        requestSequence !== topologyRequestSequenceRef.current ||
+        selectedProductIdRef.current !== productId
+      ) {
+        return;
+      }
       setTopology(topo);
       setRequirements(reqs);
+      setLoadedTopologyProductId(productId);
     } catch (err) {
+      if (
+        requestSequence !== topologyRequestSequenceRef.current ||
+        selectedProductIdRef.current !== productId
+      ) {
+        return;
+      }
       pushToast('err', err instanceof Error ? err.message : '加载产品详情失败');
     }
   }
@@ -363,7 +386,16 @@ export function ProductsPage(): React.ReactElement {
 
   useEffect(() => {
     if (selectedProductId) {
+      setTopology(null);
+      setRequirements([]);
+      setEdgeDrafts([]);
       void refreshProductDetail(selectedProductId);
+    } else {
+      topologyRequestSequenceRef.current += 1;
+      setTopology(null);
+      setRequirements([]);
+      setLoadedTopologyProductId(null);
+      setEdgeDrafts([]);
     }
   }, [selectedProductId, searchQuery, showArchived]);
 
@@ -564,7 +596,7 @@ export function ProductsPage(): React.ReactElement {
       setNewProdName('');
       setNewProdLine('');
       await refreshProducts();
-      setSelectedProductId(created.id);
+      selectProductId(created.id);
       backToList();
       pushToast('ok', isZh ? `已创建产品 ${created.name}` : `Created product ${created.name}`);
     } catch (err) {
@@ -661,13 +693,12 @@ export function ProductsPage(): React.ReactElement {
   }
 
   async function handleSaveEdges() {
-    if (!selectedProductId) return;
+    if (!selectedProductId || loadedTopologyProductId !== selectedProductId) return;
+    const productId = selectedProductId;
+    const nextEdges = buildProductRepoEdgePayload(edgeDrafts);
     try {
-      await api.replaceProductEdges(
-        selectedProductId,
-        buildProductRepoEdgePayload(edgeDrafts),
-      );
-      await refreshProductDetail(selectedProductId);
+      await api.replaceProductEdges(productId, nextEdges);
+      await refreshProductDetail(productId);
       pushToast('ok', '依赖边已保存，执行波次已重新计算');
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : '保存依赖边失败');
@@ -1012,7 +1043,7 @@ export function ProductsPage(): React.ReactElement {
             <select
               value={selectedProductId ?? ''}
               onChange={(e) => {
-                setSelectedProductId(e.target.value);
+                selectProductId(e.target.value);
                 backToList();
               }}
               aria-label="选择产品"
@@ -1156,7 +1187,12 @@ export function ProductsPage(): React.ReactElement {
                   <Plus className="h-3.5 w-3.5" />
                   添加依赖
                 </Button>
-                <Button variant="primary" size="sm" onClick={handleSaveEdges}>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={loadedTopologyProductId !== selectedProductId}
+                  onClick={handleSaveEdges}
+                >
                   保存依赖边
                 </Button>
               </div>

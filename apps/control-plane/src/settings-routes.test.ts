@@ -212,7 +212,7 @@ describe('settings backend CRUD in memory mode', () => {
 
   it('discovers runtime backend and gateway capabilities without leaking health secrets', async () => {
     vi.stubEnv('DEFAULT_AGENT_BACKEND', 'opencode');
-    vi.stubEnv('DEFAULT_AGENT_MODEL', '1zheai/mimo-v2.6-pro');
+    vi.stubEnv('DEFAULT_AGENT_MODEL', 'gpt-5');
     vi.stubEnv('LLM_GATEWAY_ENDPOINT', 'https://gateway.example.test/routes/primary/v1');
     const app = Fastify();
     let probedUrl = '';
@@ -253,13 +253,13 @@ describe('settings backend CRUD in memory mode', () => {
       ]);
       expect(capabilities.defaults).toEqual({
         backend: 'opencode',
-        model: '1zheai/mimo-v2.6-pro',
+        model: 'gpt-5',
       });
       expect(capabilities.wireApis).toEqual(['responses', 'chat']);
       expect(capabilities.backends[2].recommendedModels).toEqual([
-        '1zheai/mimo-v2.6-pro',
-        '1zheai/mimo-v2.6-flash',
-        'zhipu/glm-4.5',
+        'gpt-5',
+        'gpt-5-codex',
+        'claude-sonnet-4-5',
       ]);
       expect(capabilities.gateway).toEqual({
         configured: true,
@@ -832,6 +832,22 @@ describe('settings auth, RBAC, PostgreSQL, and SPA fallbacks', () => {
       ).toHaveLength(4);
       expect(queries.some((query) => query.sql.includes('INSERT INTO audit_events'))).toBe(true);
       expect(queries.some((query) => query.sql.includes('INSERT INTO quota_policies'))).toBe(true);
+      const settingsInsert = queries.find((query) =>
+        query.sql.includes('INSERT INTO org_settings'),
+      );
+      expect(settingsInsert?.values[1]).toBe(
+        JSON.stringify({
+          engineeringCapacityPolicy: {
+            id: 'org-pg-settings',
+            scope: 'org',
+            maxConcurrentRuns: 8,
+            maxConcurrentTasks: 16,
+            maxReworkLoops: 2,
+            sandboxTimeoutSec: 900,
+            dailyTokenBudget: 1_000_000,
+          },
+        }),
+      );
     } finally {
       await app.close();
     }

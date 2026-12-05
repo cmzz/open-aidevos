@@ -339,6 +339,7 @@ export interface EvidenceTask {
 
 export interface EvidenceResponse {
   run: RunSummary;
+  selectedGeneration?: number;
   availableGenerations?: number[];
   tasks: EvidenceTask[];
   evidence: EvidenceRecord[];
@@ -425,7 +426,7 @@ export interface AuthSessionResponse {
 export interface AuthMeResponse {
   authMode: 'dev' | 'local' | 'oidc';
   identity: AuthIdentity | null;
-  authMethod?: 'session' | 'bearer';
+  authMethod?: 'session' | 'bearer' | 'pat' | 'oidc' | 'dev';
   user?: UserProfile | null;
   membership?: OrgMembership | null;
 }
@@ -506,6 +507,7 @@ export interface CapacitySnapshot {
   quotaPolicies: CapacityPolicy[];
   activeRuns: number;
   queuedRuns: number;
+  dailyTokensUsed?: number;
   activeLocks: Array<{
     lockKey: string;
     runId: string;

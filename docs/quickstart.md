@@ -1,4 +1,4 @@
-# Quickstart (10-Minute Local Loop)
+# Quickstart (v0.3.0, 10-Minute Local Loop)
 
 ## Prerequisites
 
@@ -113,9 +113,11 @@ For a real GitHub or GitLab repository, configure its Forge connection in the tr
 
 Configure the zero-secret LLM gateway in the trusted deployment environment with `OPENAI_UPSTREAM_URL`, `OPENAI_API_KEY`, and `ANTHROPIC_API_KEY`. The gateway routes requests upstream while task sandboxes receive gateway access rather than raw upstream LLM API keys.
 
+Set public default agent routing with `DEFAULT_AGENT_BACKEND=codex` and `DEFAULT_AGENT_MODEL=gpt-5-codex`; per-dispatch backend/model overrides remain available.
+
 ## Trigger Issue-to-OpenSpec authoring
 
-The local state store uses the 13-table PostgreSQL schema, including `issue_intakes` with `FORCE ROW LEVEL SECURITY`. Trigger the upstream `Issue -> Triage Card -> Grounded Draft OpenSpec PR -> 6 Offline Anti-Slop Gates -> Maintainer Merge -> Verified Code PR` loop with `enqueueSpecAuthoring: true` in the request body:
+The local state store uses the 32-table PostgreSQL 16 schema across 9 migrations (`0001`–`0009`), including `issue_intakes` with `FORCE ROW LEVEL SECURITY`. Trigger the upstream `Issue -> Triage Card -> Grounded Draft OpenSpec PR -> 6 Offline Anti-Slop Gates -> Maintainer Merge -> Verified Code PR` loop with `enqueueSpecAuthoring: true` in the request body:
 
 ```http
 POST /api/v1/projects/:id/issue-intakes/:issueNumber/author-spec

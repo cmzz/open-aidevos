@@ -58,6 +58,7 @@ interface AuthContextValue {
   clearSession: () => void;
   getAuthHeaders: (extra?: Record<string, string>) => Record<string, string>;
   refreshAuth: () => Promise<void>;
+  loginWithBearerToken: (token: string) => Promise<AuthMeResponse>;
   notifyUnauthorized: () => void;
   setupLocalAdmin: (input: SetupLocalAdminInput) => Promise<AuthSessionResponse>;
   loginLocal: (input: LoginLocalInput) => Promise<AuthSessionResponse>;
@@ -104,16 +105,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
     setLoading(true);
     try {
       const [healthResponse, statusResponse, meResponse] = await Promise.all([
-        fetch('/healthz', { credentials: 'same-origin' }).catch(() => null),
+        api.getHealth().catch(() => null),
         api.getAuthStatus().catch(() => null),
         api.getAuthMe().catch(() => null),
       ]);
 
       let detectedMode = 'dev';
-      if (healthResponse?.ok) {
-        const healthData = (await healthResponse.json()) as HealthInfo;
-        setHealth(healthData);
-        if (healthData.authMode) detectedMode = healthData.authMode;
+      if (healthResponse) {
+        setHealth(healthResponse);
+        if (healthResponse.authMode) detectedMode = healthResponse.authMode;
       }
 
       setAuthStatus(statusResponse);
@@ -141,6 +141,45 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
   useEffect(() => {
     void refreshAuth();
   }, [refreshAuth]);
+
+  const loginWithBearerToken = useCallback(
+    async (token: string): Promise<AuthMeResponse> => {
+      const trimmed = token.trim();
+      if (!trimmed) {
+        throw new Error('Bearer token is required');
+      }
+
+      const candidateApi = createApiClient(() => ({
+        authorization: `Bearer ${trimmed}`,
+      }));
+
+      try {
+        const meResponse = await candidateApi.getAuthMe();
+        if (!isVerifiedMeAuthenticated(meResponse.authMode, meResponse)) {
+          throw new Error('Bearer token did not resolve to a verified identity');
+        }
+
+        const identity = meResponse.identity;
+        setBearerToken(trimmed);
+        setAuth({
+          authMode: meResponse.authMode,
+          subject: identity?.subject ?? 'unauthenticated',
+          orgId: identity?.orgId,
+          roles: identity?.roles ?? [],
+          authenticated: true,
+        });
+        setUser(meResponse.user ?? null);
+        setMembershipRole(meResponse.membership?.role ?? null);
+        setRequiresLogin(false);
+        return meResponse;
+      } catch (error) {
+        setBearerToken('');
+        setRequiresLogin(true);
+        throw error;
+      }
+    },
+    [setBearerToken],
+  );
 
   const clearSession = useCallback(() => {
     tokenRef.current = '';
@@ -196,6 +235,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
         clearSession,
         getAuthHeaders,
         refreshAuth,
+        loginWithBearerToken,
         notifyUnauthorized,
         setupLocalAdmin,
         loginLocal,

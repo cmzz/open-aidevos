@@ -24,7 +24,7 @@ const GLOBAL_SHORTCUTS: ShortcutRow[] = [
 ];
 
 const INBOX_TRIAGE_SHORTCUTS: ShortcutRow[] = [
-  { keys: ['J', '/', 'K'], labelZh: '需求列表向下 / 向上切换', labelEn: 'Next / Previous Requirement' },
+  { keys: ['J', '/', 'K'], labelZh: '分诊列表向下 / 向上切换', labelEn: 'Next / Previous Triage Item' },
   { keys: ['A'], labelZh: '接受 / 派发当前分诊项', labelEn: 'Accept / Dispatch Current Triage Item' },
   { keys: ['X'], labelZh: '关闭当前分诊缺陷', labelEn: 'Close Current Triage Defect' },
 ];

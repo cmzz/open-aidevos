@@ -5,7 +5,7 @@
 ```text
 Repo-Native OpenSpec (openspec/changes/<id>/ in Source Git Repo @ source_sha)
   -> Git Sync / Webhook Discovery & Pre-Flight Linter
-  -> PostgreSQL State Machine (21 Tables + RLS)
+  -> PostgreSQL State Machine (32 Tables + RLS)
   -> Isolated Worker & Two-Phase Sandboxes
   -> Signed Evidence (head_sha + diff_sha)
   -> Exact-SHA PR/MR (GitHub / GHE / GitLab / Gitea)
@@ -30,18 +30,19 @@ OpenSpec artifacts cannot be authored accurately in isolation inside a web uploa
 
 ## 2. 21-Table PostgreSQL 16 Schema
 
-This release uses a 21-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`, defined across `packages/db/migrations/0001_initial.sql` through `0005_review_comments.sql`:
+The v0.2.0 milestone introduced a 21-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`, defined across `packages/db/migrations/0001_initial.sql` through `0005_review_comments.sql`:
 - The canonical 13-table delivery and intake foundation retains strict `FORCE ROW LEVEL SECURITY`, including `issue_intakes`, `quota_policies`, `resource_locks`, and generation-bound execution state.
 - `0004_accounts_and_settings.sql` adds `users`, `user_identities`, `org_memberships`, `sessions`, `api_tokens`, `org_settings`, and `tracker_connections`. Sessions and Personal Access Tokens store SHA-256 digests, tracker connections store secret references, and every organization-owned table retains forced RLS.
 - `0005_review_comments.sql` adds generation-bound, line-anchored `review_comments` and upgrades app-role grants after account migrations without weakening row-level security.
 - Exact evidence remains immutable: `artifacts_evidence` separates `head_sha` and `diff_sha`, while `audit_events` remains append-only.
 
-### Current 31-Table PostgreSQL 16 Schema
+### Current 32-Table PostgreSQL 16 Schema
 
-The current schema is **31-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`**, defined across `packages/db/migrations/0001_initial.sql` through `0008_delivery_plans.sql`:
+The current schema is **32-table PostgreSQL 16 schema**, defined across 9 migrations from `packages/db/migrations/0001_initial.sql` through `0009_oidc_pkce_states.sql`. It expands the prior **31-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`**, previously defined through `0008_delivery_plans.sql`:
 - `0006_product_topology.sql` adds Product Topology (`products`, `product_projects`, `product_repo_edges`) for multi-repo product ownership and contract edges.
 - `0007_requirement_delivery.sql` adds Immutable Requirement Delivery (`requirements`, `requirement_snapshots`, `requirement_confirmations`, `requirement_defects`, `requirement_comments`) with append-only snapshots and confirmations.
 - `0008_delivery_plans.sql` adds Cross-Repo Delivery Plans (`delivery_plans`, `delivery_plan_items`) for ordered, pinned multi-repo execution and immutable lineage.
+- `0009_oidc_pkce_states.sql` adds `oidc_pkce_states` for short-lived browser PKCE state without persisting OIDC tokens or client secrets.
 - Every organization-owned table, including the product, requirement, and delivery-plan tables, retains `FORCE ROW LEVEL SECURITY`; no schema path weakens organization isolation.
 
 ## 3. Multi-Spec -> Multi-PR Concurrency Model
@@ -51,7 +52,7 @@ The current schema is **31-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECU
 - **Merge Coordination**: Delegates final merge ordering to GitHub Merge Queues or GitLab Merge Trains. When rebase is required, trusted workers create `generation + 1`, re-run verification and approvals, and mark the superseded PR `stale`.
 - **Lease Fencing**: Workers claim tasks with `FOR UPDATE SKIP LOCKED` (60s lease, 15s heartbeat). Every heartbeat and completion validates `(org_id, run_id, task_id, generation, lease_epoch, lease_owner)` against DB clock.
 
-## 4. v0.2.0 Craft Engineering Console and Accounts
+## 4. v0.2.0 → v0.3.0 Craft Engineering Console and Accounts
 
 - The bilingual `zh-CN` / `en-US` Craft Engineering Console uses a 4-item primary delivery nav for `/inbox`, `/issues`, `/specs`, and `/runs`, a bespoke geometric `BrandMark`, and a full-page 9-section `/settings/*` System Settings Hub.
 - Enterprise Accounts provide `owner` / `maintainer` / `reviewer` / `viewer` RBAC, a Local Setup Wizard, HttpOnly Sessions, and `aid_pat_` Personal Access Tokens. Production behavior remains fail-closed in `AUTH_MODE=oidc`.

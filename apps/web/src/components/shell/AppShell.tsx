@@ -247,6 +247,10 @@ export function AppShell(): React.ReactElement {
     ).length,
   };
   const accountAuthMode = authStatus?.authMode ?? auth?.authMode;
+  const accountLabel =
+    user?.email ??
+    auth?.subject ??
+    (accountAuthMode === 'dev' ? 'dev-operator@local' : '');
   const authModeLabel =
     accountAuthMode === 'oidc'
       ? 'OIDC'
@@ -457,7 +461,7 @@ export function AppShell(): React.ReactElement {
                   >
                     <div className="px-2 py-1.5">
                       <div className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
-                        {user?.email ?? 'dev-operator@local'}
+                        {accountLabel}
                       </div>
                       <div className="text-[11px] text-[var(--text-muted)]">
                         {authModeLabel}

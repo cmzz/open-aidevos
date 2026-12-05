@@ -57,9 +57,6 @@ interface WorkspaceContextValue {
   sseConnected: boolean;
   runLiveStage: Record<string, string>;
   getRunLogs: (runId: string) => LiveLogEntry[];
-  settingsOpen: boolean;
-  setSettingsOpen: (open: boolean) => void;
-  settingsTab: SettingsNavigationTarget;
   openSettings: (tab?: SettingsNavigationTarget) => void;
   commandOpen: boolean;
   setCommandOpen: (open: boolean) => void;
@@ -107,8 +104,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
   const [sseConnected, setSseConnected] = useState(false);
   const [runLiveStage, setRunLiveStage] = useState<Record<string, string>>({});
   const [logsByRun, setLogsByRun] = useState<Record<string, LiveLogEntry[]>>({});
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsNavigationTarget>('general');
   const [commandOpen, setCommandOpen] = useState(false);
   const [defaultBackend, setDefaultBackend] = useState('');
   const [defaultModel, setDefaultModel] = useState('');
@@ -253,8 +248,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
   const getRunLogs = useCallback((runId: string): LiveLogEntry[] => logsByRun[runId] ?? [], [logsByRun]);
 
   const openSettings = useCallback((tab: SettingsNavigationTarget = 'general') => {
-    setSettingsTab(tab);
-    setSettingsOpen(false);
     navigate(resolveSettingsPath(tab));
   }, [navigate]);
 
@@ -273,9 +266,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         sseConnected,
         runLiveStage,
         getRunLogs,
-        settingsOpen,
-        setSettingsOpen,
-        settingsTab,
         openSettings,
         commandOpen,
         setCommandOpen,

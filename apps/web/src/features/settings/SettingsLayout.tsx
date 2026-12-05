@@ -63,7 +63,7 @@ const STATIC_BACKEND_CAPABILITIES: BackendCapability[] = [
     id: 'codex',
     label: 'Codex',
     supportsWireApi: true,
-    recommendedModels: ['auto/gpt-6.1-sol', 'auto/gpt-5.6-sol', 'gpt-5-codex'],
+    recommendedModels: ['gpt-5-codex', 'gpt-5', 'claude-sonnet-4-5'],
   },
   {
     id: 'claude-code',
@@ -75,19 +75,19 @@ const STATIC_BACKEND_CAPABILITIES: BackendCapability[] = [
     id: 'opencode',
     label: 'OpenCode',
     supportsWireApi: false,
-    recommendedModels: ['1zheai/mimo-v2.6-pro', '1zheai/mimo-v2.6-flash', 'zhipu/glm-4.5'],
+    recommendedModels: ['gpt-5-codex', 'gpt-5', 'claude-sonnet-4-5'],
   },
   {
     id: 'internal-cli',
     label: 'Internal CLI',
     supportsWireApi: false,
-    recommendedModels: ['auto/gpt-5.6-sol', 'claude-sonnet-4-5', '1zheai/mimo-v2.6-pro'],
+    recommendedModels: ['gpt-5', 'claude-sonnet-4-5', 'claude-haiku-4-5'],
   },
   {
     id: 'acp',
     label: 'ACP',
     supportsWireApi: false,
-    recommendedModels: ['auto/gpt-6.1-sol', 'claude-sonnet-4-5'],
+    recommendedModels: ['gpt-5', 'claude-sonnet-4-5'],
   },
   {
     id: 'demo',
@@ -102,7 +102,7 @@ const STATIC_RUNTIME_CAPABILITIES: RuntimeCapabilities = {
   wireApis: ['responses', 'chat'],
   defaults: {
     backend: 'codex',
-    model: 'auto/gpt-6.1-sol',
+    model: 'gpt-5-codex',
   },
   gateway: {
     configured: false,

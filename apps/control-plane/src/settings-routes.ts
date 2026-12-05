@@ -27,7 +27,7 @@ const CODER_BACKEND_NAMES = [
 const CODER_BACKEND_NAMES_SET = new Set<string>(CODER_BACKEND_NAMES);
 const WIRE_APIS = ['responses', 'chat'] as const;
 const DEFAULT_RUNTIME_BACKEND: CoderBackendName = 'codex';
-const DEFAULT_RUNTIME_MODEL = 'auto/gpt-6.1-sol';
+const DEFAULT_RUNTIME_MODEL = 'gpt-5-codex';
 const GATEWAY_HEALTH_TIMEOUT_MS = 2_000;
 
 export interface BackendCapability {
@@ -68,7 +68,7 @@ const BACKEND_CAPABILITY_DEFINITIONS: BackendCapability[] = [
     id: 'codex',
     label: 'Codex',
     supportsWireApi: true,
-    recommendedModels: ['auto/gpt-6.1-sol', 'auto/gpt-5.6-sol', 'gpt-5-codex'],
+    recommendedModels: ['gpt-5-codex', 'gpt-5', 'claude-sonnet-4-5'],
   },
   {
     id: 'claude-code',
@@ -80,19 +80,19 @@ const BACKEND_CAPABILITY_DEFINITIONS: BackendCapability[] = [
     id: 'opencode',
     label: 'OpenCode',
     supportsWireApi: false,
-    recommendedModels: ['1zheai/mimo-v2.6-pro', '1zheai/mimo-v2.6-flash', 'zhipu/glm-4.5'],
+    recommendedModels: ['gpt-5-codex', 'gpt-5', 'claude-sonnet-4-5'],
   },
   {
     id: 'internal-cli',
     label: 'Internal CLI',
     supportsWireApi: false,
-    recommendedModels: ['auto/gpt-5.6-sol', 'claude-sonnet-4-5', '1zheai/mimo-v2.6-pro'],
+    recommendedModels: ['gpt-5', 'claude-sonnet-4-5', 'claude-haiku-4-5'],
   },
   {
     id: 'acp',
     label: 'ACP',
     supportsWireApi: false,
-    recommendedModels: ['auto/gpt-6.1-sol', 'claude-sonnet-4-5'],
+    recommendedModels: ['gpt-5', 'claude-sonnet-4-5'],
   },
   {
     id: 'demo',
@@ -1167,9 +1167,13 @@ export function registerSettingsRoutes(
           `INSERT INTO org_settings (org_id, settings, updated_at)
            VALUES ($1, $2, now())
            ON CONFLICT (org_id) DO UPDATE
-             SET settings = jsonb_set(org_settings.settings, '{engineeringCapacityPolicy}', $2::jsonb, true),
+             SET settings = jsonb_set(org_settings.settings, '{engineeringCapacityPolicy}', $3::jsonb, true),
                  updated_at = now()`,
-          [orgId, JSON.stringify(policy)],
+          [
+            orgId,
+            JSON.stringify({ engineeringCapacityPolicy: policy }),
+            JSON.stringify(policy),
+          ],
         );
         return { policy };
       });
