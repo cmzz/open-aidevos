@@ -2,9 +2,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildAgentMissionPrompt,
+  buildGatewaySettings,
+  resolveGatewayEndpointForRoute,
   resolveAgentTimeoutSeconds,
   restorePreviousGenerationCandidate,
 } from './index.js';
@@ -61,10 +63,86 @@ function commitFiles(
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const directory of temporaryDirectories.splice(0)) {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+describe('gateway routing', () => {
+  const config = {
+    workerId: 'gateway-test-worker',
+    controlPlaneUrl: 'http://control-plane.test',
+    objectStoreRoot: '/tmp/aidevos-gateway-test-objects',
+    sandboxImage: 'node:test',
+    llmGatewayEndpoint: 'https://gateway.example/base/v1',
+    concurrency: 1,
+    leaseSeconds: 60,
+    heartbeatSeconds: 15,
+    pollIntervalMs: 1000,
+  };
+
+  it('resolves named OpenAI and Anthropic gateway routes', () => {
+    expect(
+      resolveGatewayEndpointForRoute(config.llmGatewayEndpoint, 'codex', '/routes/primary/'),
+    ).toBe('https://gateway.example/routes/primary/v1');
+    expect(
+      resolveGatewayEndpointForRoute(config.llmGatewayEndpoint, 'opencode', 'routes/secondary'),
+    ).toBe('https://gateway.example/routes/secondary/v1');
+    expect(
+      resolveGatewayEndpointForRoute(config.llmGatewayEndpoint, 'claude-code', '/routes/anthropic'),
+    ).toBe('https://gateway.example/routes/anthropic');
+  });
+
+  it('rejects route IDs containing path traversal', () => {
+    expect(() =>
+      resolveGatewayEndpointForRoute(config.llmGatewayEndpoint, 'codex', '../escape'),
+    ).toThrow('INVALID_GATEWAY_ROUTE');
+    expect(() =>
+      resolveGatewayEndpointForRoute(config.llmGatewayEndpoint, 'codex', 'team/escape'),
+    ).toThrow('INVALID_GATEWAY_ROUTE');
+    expect(() =>
+      resolveGatewayEndpointForRoute(undefined, 'codex', '../escape'),
+    ).toThrow('INVALID_GATEWAY_ROUTE');
+  });
+
+  it('honors per-task wire API and mounts the configured CA bundle', () => {
+    vi.stubEnv('CODEX_WIRE_API', 'chat');
+    vi.stubEnv('LLM_GATEWAY_CA_BUNDLE', '/etc/ssl/gateway-ca.pem');
+
+    const settings = buildGatewaySettings(
+      config,
+      'codex',
+      'auto/gpt-6.1-sol',
+      'coding-primary',
+      'primary',
+      'responses',
+    );
+    expect(settings.gatewayEndpoint).toBe('https://gateway.example/routes/primary/v1');
+    expect(settings.wireApi).toBe('responses');
+    expect(settings.gatewayEnv).toMatchObject({
+      NODE_EXTRA_CA_CERTS: '/etc/ssl/gateway-ca.pem',
+      SSL_CERT_FILE: '/etc/ssl/gateway-ca.pem',
+      REQUESTS_CA_BUNDLE: '/etc/ssl/gateway-ca.pem',
+    });
+
+    const fallback = buildGatewaySettings(
+      config,
+      'codex',
+      'auto/gpt-6.1-sol',
+      'coding-primary',
+      'primary',
+    );
+    expect(fallback.wireApi).toBe('chat');
+  });
+
+  it('fails closed for the unimplemented acp backend', () => {
+    expect(() => buildGatewaySettings(config, 'acp', 'auto/gpt-6.1-sol')).toThrow(
+      'UNSUPPORTED_CODER_BACKEND: acp backend is not implemented',
+    );
+  });
+});
+
 describe('resolveAgentTimeoutSeconds', () => {
   it('uses the environment value when it raises the task timeout floor', () => {
     expect(resolveAgentTimeoutSeconds(120, '600')).toBe(600);

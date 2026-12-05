@@ -366,6 +366,55 @@ function firstDefined(...values: unknown[]): unknown {
   return values.find((value) => value !== undefined);
 }
 
+function withAgentGatewayRouting<T extends { definition: { nodes: unknown[] } }>(
+  template: T,
+  routing: {
+    gatewayRoute?: string;
+    wireApi?: 'responses' | 'chat';
+    reviewerGatewayRoute?: string;
+  },
+): T {
+  const definition = template.definition;
+  const nodes = definition.nodes.map((node) => {
+    const record = node as Record<string, unknown>;
+    const isReviewerTask =
+      record.kind === 'agent' &&
+      (record.key === 'cross_review' || record.readOnly === true);
+    const gatewayRoute =
+      (isReviewerTask ? routing.reviewerGatewayRoute : routing.gatewayRoute) ||
+      routing.gatewayRoute;
+    return {
+      ...record,
+      ...(gatewayRoute ? { gatewayRoute } : {}),
+      ...(routing.wireApi ? { wireApi: routing.wireApi } : {}),
+    };
+  });
+  return {
+    ...template,
+    definition: { ...definition, nodes },
+  } as T;
+}
+
+function applyGatewayRoutingToTaskInputs(
+  tasks: Array<{ kind: string; nodeKey: string; input: Record<string, unknown> }>,
+  routing: {
+    gatewayRoute?: string;
+    wireApi?: 'responses' | 'chat';
+    reviewerGatewayRoute?: string;
+  },
+): void {
+  for (const task of tasks) {
+    if (task.kind !== 'agent') continue;
+    const isReviewerTask =
+      task.nodeKey === 'cross_review' || task.input.readOnly === true;
+    const gatewayRoute =
+      (isReviewerTask ? routing.reviewerGatewayRoute : routing.gatewayRoute) ||
+      routing.gatewayRoute;
+    if (gatewayRoute) task.input.gatewayRoute = gatewayRoute;
+    if (routing.wireApi) task.input.wireApi = routing.wireApi;
+  }
+}
+
 function normalizeLandingProofFiles(value: unknown): LandingProofFile[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value.map((file) => {
@@ -1143,7 +1192,24 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     ) {
       const identity = authenticated.identity;
       const isApprovalRoute =
-        /^\/api\/v1\/runs\/[^/]+\/(approve|reject|request-changes)(?:\?|$)/.test(url);
+        /^\/api\/v1\/runs\/[^/]+\/(approve|reject|request-changes)$/.test(requestPath);
+      const isReviewerMutationRoute =
+        (request.method === 'POST' &&
+          /^\/api\/v1\/runs\/[^/]+\/comments$/.test(requestPath)) ||
+        (request.method === 'POST' &&
+          /^\/api\/v1\/projects\/[^/]+\/issue-intakes\/[^/]+\/(clarify|revise-spec)$/.test(
+            requestPath,
+          )) ||
+        (request.method === 'POST' &&
+          /^\/api\/v1\/requirements\/[^/]+\/(?:snapshots\/[^/]+\/)?(?:confirm|preview-token|context-token)$/.test(
+            requestPath,
+          )) ||
+        (request.method === 'POST' &&
+          /^\/api\/v1\/requirements\/[^/]+\/comments$/.test(requestPath)) ||
+        (['PATCH', 'DELETE'].includes(request.method) &&
+          /^\/api\/v1\/requirements\/[^/]+\/comments\/[^/]+$/.test(requestPath)) ||
+        (['POST', 'PATCH'].includes(request.method) &&
+          /^\/api\/v1\/requirements\/[^/]+\/defects(?:\/[^/]+)?$/.test(requestPath));
       const isAdminRoute = url.startsWith('/api/v1/admin/');
       const isCapacityAdminRoute =
         (request.method === 'PUT' && requestPath === '/api/v1/capacity/policy') ||
@@ -1161,10 +1227,14 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       if (isApprovalRoute && !hasRequiredRole(identity, 'approver')) {
         return reply.code(403).send({ error: 'approver_role_required', message: 'Approver RBAC role required.' });
       }
+      if (isReviewerMutationRoute && !hasRequiredRole(identity, 'approver')) {
+        return reply.code(403).send({ error: 'approver_role_required', message: 'Approver RBAC role required.' });
+      }
       if (
         !isAdminRoute &&
         !isCapacityAdminRoute &&
         !isApprovalRoute &&
+        !isReviewerMutationRoute &&
         !hasRequiredRole(identity, 'operator')
       ) {
         return reply.code(403).send({ error: 'forbidden', message: 'Insufficient RBAC role.' });
@@ -1230,6 +1300,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     if (!identity) return null;
     if (hasRequiredRole(identity, 'org_admin')) return 'owner';
     if (hasRequiredRole(identity, 'operator')) return 'maintainer';
+    if (hasRequiredRole(identity, 'approver')) return 'reviewer';
     return identity.roles.length > 0 ? 'viewer' : null;
   }
 
@@ -2503,6 +2574,9 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       agentModel?: string;
       modelOverride?: string;
       reviewerModel?: string;
+      gatewayRoute?: string;
+      wireApi?: 'responses' | 'chat';
+      reviewerGatewayRoute?: string;
     }>(request.body);
 
     const project = await specStore.getProject(orgId, body.projectId);
@@ -2538,13 +2612,20 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
         (template.slug !== 'compose-demo' ? process.env.DEFAULT_AGENT_MODEL?.trim() : undefined) ||
         undefined;
       const effectiveReviewerModel = body.reviewerModel?.trim() || undefined;
+      const effectiveGatewayRoute = body.gatewayRoute?.trim() || undefined;
+      const effectiveReviewerGatewayRoute = body.reviewerGatewayRoute?.trim() || undefined;
+      const gatewayRouting = {
+        gatewayRoute: effectiveGatewayRoute,
+        wireApi: body.wireApi,
+        reviewerGatewayRoute: effectiveReviewerGatewayRoute,
+      };
       const created = await orchestrator.createRun({
         orgId,
         projectId: project.id,
         specId: spec.id,
         specChangeKey: spec.changeKey,
         specBundleSha: spec.bundleSha,
-        template,
+        template: withAgentGatewayRouting(template, gatewayRouting),
         requestKey: body.requestKey ?? `${spec.changeKey}:rev${spec.revision}:${template.slug}`,
         targetRef: body.targetRef ?? `refs/heads/${project.defaultBranch}`,
         baseSha: body.baseSha ?? spec.sourceSha,
@@ -2563,6 +2644,10 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
               }
             : undefined,
       });
+      if (created.created && !orchestrator.isPostgres) {
+        const detail = memScheduler.getRun(orgId, created.run.id);
+        if (detail) applyGatewayRoutingToTaskInputs(detail.tasks, gatewayRouting);
+      }
       if (created.created) {
         metrics.runsDispatched += 1;
         emitOrgEvent(orgId, 'run_created', { runId: created.run.id, specChangeKey: spec.changeKey });
@@ -2588,6 +2673,9 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
       agentModel?: string;
       modelOverride?: string;
       reviewerModel?: string;
+      gatewayRoute?: string;
+      wireApi?: 'responses' | 'chat';
+      reviewerGatewayRoute?: string;
     }>(request.body);
 
     const project = await specStore.getProject(orgId, body.projectId);
@@ -2641,13 +2729,20 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
         (template.slug !== 'compose-demo' ? process.env.DEFAULT_AGENT_MODEL?.trim() : undefined) ||
         undefined;
       const effectiveReviewerModel = body.reviewerModel?.trim() || undefined;
+      const effectiveGatewayRoute = body.gatewayRoute?.trim() || undefined;
+      const effectiveReviewerGatewayRoute = body.reviewerGatewayRoute?.trim() || undefined;
+      const gatewayRouting = {
+        gatewayRoute: effectiveGatewayRoute,
+        wireApi: body.wireApi,
+        reviewerGatewayRoute: effectiveReviewerGatewayRoute,
+      };
       const created = await orchestrator.createRun({
         orgId,
         projectId: project.id,
         specId: spec.id,
         specChangeKey: spec.changeKey,
         specBundleSha: spec.bundleSha,
-        template,
+        template: withAgentGatewayRouting(template, gatewayRouting),
         requestKey: `batch:${spec.changeKey}:rev${spec.revision}:${Date.now()}:${crypto.randomBytes(3).toString('hex')}`,
         targetRef: `refs/heads/${project.defaultBranch}`,
         baseSha: body.baseSha ?? spec.sourceSha,
@@ -2667,6 +2762,10 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
               }
             : undefined,
       });
+      if (created.created && !orchestrator.isPostgres) {
+        const detail = memScheduler.getRun(orgId, created.run.id);
+        if (detail) applyGatewayRoutingToTaskInputs(detail.tasks, gatewayRouting);
+      }
       metrics.runsDispatched += 1;
       dispatched.push(created.run);
       const list = waveRunsMap.get(waveIdx) ?? [];

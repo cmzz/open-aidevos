@@ -7,6 +7,12 @@ import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
 import { buildControlPlaneApp } from './app.js';
 import {
+  createAccountRepository,
+  generateSessionToken,
+  hashSessionToken,
+  serializeSessionCookie,
+} from './auth/accounts.js';
+import {
   registerCollaborationRoutes,
   type RegisterCollaborationRoutesDeps,
 } from './collaboration-routes.js';
@@ -47,7 +53,148 @@ function specRevision(
   };
 }
 
+function createOidcReviewerToken(): string {
+  const verificationKey = 'collaboration-rbac-test-secret';
+  const encode = (value: Record<string, unknown>): string =>
+    Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
+  const header = encode({ alg: 'HS256', typ: 'JWT' });
+  const payload = encode({
+    iss: 'https://issuer.example.test',
+    aud: 'control-plane',
+    sub: 'oidc-reviewer@example.test',
+    org_id: '00000000-0000-0000-0000-000000000001',
+    roles: ['approver'],
+    exp: Math.floor(Date.now() / 1000) + 300,
+  });
+  const signature = crypto
+    .createHmac('sha256', verificationKey)
+    .update(`${header}.${payload}`)
+    .digest('base64url');
+  return `${header}.${payload}.${signature}`;
+}
+
 describe('058a Human-AI Collaboration APIs', () => {
+  it('allows reviewer-scoped collaboration mutations in local and oidc modes', async () => {
+    const accountRepository = createAccountRepository();
+    const reviewer = await accountRepository.createMember({
+      orgId: '00000000-0000-0000-0000-000000000001',
+      email: 'local-reviewer@example.test',
+      displayName: 'Local Reviewer',
+      role: 'reviewer',
+      passwordHash: null,
+    });
+    const sessionToken = generateSessionToken();
+    await accountRepository.createSession({
+      userId: reviewer.user.id,
+      activeOrgId: reviewer.membership.orgId,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    });
+    const localCookie = serializeSessionCookie(sessionToken);
+    const oidcToken = createOidcReviewerToken();
+    const localObjectStoreRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'aidevos-rbac-local-'),
+    );
+    const oidcObjectStoreRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'aidevos-rbac-oidc-'),
+    );
+
+    const localApp = buildControlPlaneApp({
+      authMode: 'local',
+      accountRepository,
+      objectStoreRoot: localObjectStoreRoot,
+    });
+    const oidcApp = buildControlPlaneApp({
+      authMode: 'oidc',
+      oidcConfig: {
+        issuer: 'https://issuer.example.test',
+        audience: 'control-plane',
+        algorithm: 'HS256',
+        verificationKey: 'collaboration-rbac-test-secret',
+      },
+      objectStoreRoot: oidcObjectStoreRoot,
+    });
+
+    const headersByMode = [
+      { app: localApp, headers: { cookie: localCookie } },
+      { app: oidcApp, headers: { authorization: `Bearer ${oidcToken}` } },
+    ];
+    const reviewerRequests = [
+      {
+        method: 'POST' as const,
+        url: '/api/v1/runs/missing-run/comments',
+        payload: {
+          generation: 1,
+          filePath: 'src/review.ts',
+          lineNumber: 1,
+          body: 'Reviewer comment',
+        },
+      },
+      {
+        method: 'POST' as const,
+        url: '/api/v1/projects/missing-project/issue-intakes/missing-intake/clarify',
+        payload: { answers: [], body: 'Clarification' },
+      },
+      {
+        method: 'POST' as const,
+        url: '/api/v1/requirements/missing-requirement/snapshots/missing-snapshot/confirm',
+        payload: {},
+      },
+      {
+        method: 'POST' as const,
+        url: '/api/v1/requirements/missing-requirement/comments',
+        payload: { snapshotId: 'missing-snapshot', body: 'Requirement comment' },
+      },
+      {
+        method: 'POST' as const,
+        url: '/api/v1/requirements/missing-requirement/defects',
+        payload: { title: 'Requirement defect', body: 'Needs review' },
+      },
+    ];
+
+    try {
+      for (const { app, headers } of headersByMode) {
+        for (const request of reviewerRequests) {
+          const response = await app.inject({ ...request, headers });
+          expect(response.statusCode).not.toBe(403);
+        }
+
+        const product = await app.inject({
+          method: 'POST',
+          url: '/api/v1/products',
+          headers,
+          payload: { slug: 'reviewer-blocked-product', name: 'Reviewer Blocked Product' },
+        });
+        expect(product.statusCode).toBe(403);
+
+        const run = await app.inject({
+          method: 'POST',
+          url: '/api/v1/runs',
+          headers,
+          payload: {
+            projectId: 'missing-project',
+            specId: 'missing-spec',
+            templateSlug: 'standard-feature',
+          },
+        });
+        expect(run.statusCode).toBe(403);
+
+        const admin = await app.inject({
+          method: 'POST',
+          url: '/api/v1/admin/audit',
+          headers,
+          payload: {},
+        });
+        expect(admin.statusCode).toBe(403);
+        expect(admin.json().error).toBe('admin_role_required');
+      }
+    } finally {
+      await Promise.all([localApp.close(), oidcApp.close()]);
+      fs.rmSync(localObjectStoreRoot, { recursive: true, force: true });
+      fs.rmSync(oidcObjectStoreRoot, { recursive: true, force: true });
+    }
+  });
+
   it('supports topic, clarification, revision, files, comments, and g+1 review feedback', async () => {
     const tempRoot = fs.mkdtempSync(
       path.join(os.tmpdir(), 'aidevos-collaboration-api-'),
@@ -250,6 +397,9 @@ describe('058a Human-AI Collaboration APIs', () => {
           specId: createdSpec.id,
           templateSlug: 'standard-feature',
           requestKey: 'collaboration-request-changes',
+          gatewayRoute: '/routes/implement-primary',
+          wireApi: 'chat',
+          reviewerGatewayRoute: '/routes/reviewer-independent',
         },
       });
       expect(runResponse.statusCode).toBe(201);
@@ -312,6 +462,10 @@ describe('058a Human-AI Collaboration APIs', () => {
         })
       ).json().claimed;
       expect(firstClaim.task.nodeKey).toBe('implement');
+      expect(firstClaim.task.input).toMatchObject({
+        gatewayRoute: '/routes/implement-primary',
+        wireApi: 'chat',
+      });
       expect(firstClaim.previousFailureFeedback).toEqual([]);
       const completeResponse = await app.inject({
         method: 'POST',
@@ -395,6 +549,77 @@ describe('058a Human-AI Collaboration APIs', () => {
           ],
         }),
       );
+
+      const crossReviewRun = await app.inject({
+        method: 'POST',
+        url: '/api/v1/runs',
+        payload: {
+          projectId,
+          specId: createdSpec.id,
+          templateSlug: 'cross-model-hardening',
+          requestKey: 'collaboration-gateway-routing',
+          gatewayRoute: '/routes/implement-primary',
+          wireApi: 'responses',
+          reviewerGatewayRoute: '/routes/reviewer-independent',
+        },
+      });
+      expect(crossReviewRun.statusCode).toBe(201);
+      const crossReviewDetail = await app.inject({
+        method: 'GET',
+        url: `/api/v1/runs/${crossReviewRun.json().run.id}`,
+      });
+      const crossReviewTasks = crossReviewDetail.json().tasks as Array<{
+        nodeKey: string;
+        input: Record<string, unknown>;
+      }>;
+      expect(
+        crossReviewTasks.find((task) => task.nodeKey === 'implement')?.input,
+      ).toMatchObject({
+        gatewayRoute: '/routes/implement-primary',
+        wireApi: 'responses',
+      });
+      expect(
+        crossReviewTasks.find((task) => task.nodeKey === 'cross_review')?.input,
+      ).toMatchObject({
+        gatewayRoute: '/routes/reviewer-independent',
+        wireApi: 'responses',
+      });
+
+      const routedBatch = await app.inject({
+        method: 'POST',
+        url: '/api/v1/batches',
+        payload: {
+          projectId,
+          specIds: [createdSpec.id],
+          templateSlug: 'cross-model-hardening',
+          enforceWaveBarrier: false,
+          gatewayRoute: '/routes/batch-implement',
+          wireApi: 'chat',
+          reviewerGatewayRoute: '/routes/batch-reviewer',
+        },
+      });
+      expect(routedBatch.statusCode).toBe(201);
+      const batchRunId = routedBatch.json().runs[0].id as string;
+      const batchDetail = await app.inject({
+        method: 'GET',
+        url: `/api/v1/runs/${batchRunId}`,
+      });
+      const batchTasks = batchDetail.json().tasks as Array<{
+        nodeKey: string;
+        input: Record<string, unknown>;
+      }>;
+      expect(
+        batchTasks.find((task) => task.nodeKey === 'implement')?.input,
+      ).toMatchObject({
+        gatewayRoute: '/routes/batch-implement',
+        wireApi: 'chat',
+      });
+      expect(
+        batchTasks.find((task) => task.nodeKey === 'cross_review')?.input,
+      ).toMatchObject({
+        gatewayRoute: '/routes/batch-reviewer',
+        wireApi: 'chat',
+      });
 
       const rawSecret = await app.inject({
         method: 'POST',
