@@ -12,7 +12,9 @@ import {
   buildAgentMissionPrompt,
   buildGatewaySettings,
   createWorkerObjectStore,
+  extractAgentTokenUsage,
   materializeCandidateBundle,
+  parseHydrateRegistries,
   resolveGatewayEndpointForRoute,
   resolveAgentTimeoutSeconds,
   resolveWorkerSourceRepo,
@@ -389,12 +391,65 @@ describe('worker candidate object store and source mirror', () => {
     ).rejects.toThrow(/digest mismatch/i);
   });
 
-  it('prefers an on-disk source repo and falls back to a managed bare mirror', () => {
+  it('uses lease-scoped immutable candidate bundle keys', async () => {
+    const temporaryRoot = makeTemporaryDirectory();
+    const bundlePath = path.join(temporaryRoot, 'candidate.bundle');
+    const bundleBytes = Buffer.from('lease-fenced git bundle payload');
+    fs.writeFileSync(bundlePath, bundleBytes);
+    const store = createS3MockStore();
+    const bundleDigest = crypto.createHash('sha256').update(bundleBytes).digest('hex');
+
+    const uploaded = await uploadCandidateBundle(
+      store,
+      'run-1',
+      2,
+      bundlePath,
+      {
+        orgId: 'org-1',
+        taskId: 'task-7',
+        leaseEpoch: 9,
+      },
+    );
+
+    expect(uploaded.uri).toBe(
+      `s3://candidate-store/bundles/org-1/run-1/g2/task-7-e9-${bundleDigest.slice(0, 16)}.bundle`,
+    );
+  });
+
+  it('extracts structured and summary token usage deterministically', () => {
+    expect(
+      extractAgentTokenUsage(
+        '{"usage":{"inputTokens":120,"outputTokens":48}}',
+        '',
+      ),
+    ).toEqual({ inputTokens: 120, outputTokens: 48 });
+    expect(
+      extractAgentTokenUsage(
+        '',
+        'Input tokens: 25\nOutput tokens: 15\nTotal tokens: 40',
+      ),
+    ).toEqual({ totalTokens: 40, inputTokens: 25, outputTokens: 15 });
+    expect(extractAgentTokenUsage('no usage reported', '')).toBeUndefined();
+  });
+
+  it('parses explicit and default npm hydrate registries', () => {
+    expect(
+      parseHydrateRegistries(
+        'https://npm.internal, pypi=https://pypi.internal/simple, cargo=https://cargo.internal',
+      ),
+    ).toEqual([
+      { ecosystem: 'npm', url: 'https://npm.internal' },
+      { ecosystem: 'pypi', url: 'https://pypi.internal/simple' },
+      { ecosystem: 'cargo', url: 'https://cargo.internal' },
+    ]);
+  });
+
+  it('prefers an on-disk source repo and falls back to a managed bare mirror', async () => {
     const temporaryRoot = makeTemporaryDirectory();
     const localRepoPath = path.join(temporaryRoot, 'local-repo');
     fs.mkdirSync(localRepoPath, { recursive: true });
 
-    expect(
+    await expect(
       resolveWorkerSourceRepo({
         project: {
           forgeKind: 'github',
@@ -404,7 +459,7 @@ describe('worker candidate object store and source mirror', () => {
         },
         mirrorRoot: path.join(temporaryRoot, 'mirrors'),
       }),
-    ).toBe(localRepoPath);
+    ).resolves.toBe(localRepoPath);
 
     const mirrorDir = path.join(temporaryRoot, 'mirrors', 'github', 'acme', 'app.git');
     const syncManagedBareMirror = vi.fn(() => ({
@@ -412,7 +467,7 @@ describe('worker candidate object store and source mirror', () => {
       remoteUrl: 'https://github.com/acme/app.git',
       headSha: 'a'.repeat(40),
     }));
-    const sourceRepo = resolveWorkerSourceRepo({
+    const sourceRepo = await resolveWorkerSourceRepo({
       project: {
         forgeKind: 'github',
         forgeInstance: 'github.com',
@@ -435,5 +490,45 @@ describe('worker candidate object store and source mirror', () => {
       remoteUrlOverride: undefined,
     });
     expect(sourceRepo).not.toContain('clone-secret');
+  });
+
+  it('refreshes through the managed mirror when a local mirror lacks baseCommit', async () => {
+    const temporaryRoot = makeTemporaryDirectory();
+    const sourceRepo = path.join(temporaryRoot, 'source');
+    const staleRepo = path.join(temporaryRoot, 'stale');
+    const mirrorDir = path.join(temporaryRoot, 'mirrors', 'github', 'acme', 'app.git');
+    fs.mkdirSync(sourceRepo, { recursive: true });
+    fs.mkdirSync(staleRepo, { recursive: true });
+    runGit(sourceRepo, ['init']);
+    runGit(staleRepo, ['init']);
+    const baseCommit = commitFiles(sourceRepo, 'pinned base', {
+      'README.md': 'pinned base\n',
+    });
+    commitFiles(staleRepo, 'stale base', {
+      'README.md': 'stale base\n',
+    });
+    fs.mkdirSync(path.dirname(mirrorDir), { recursive: true });
+    runGit(sourceRepo, ['clone', '--bare', sourceRepo, mirrorDir]);
+    const syncManagedBareMirror = vi.fn(() => ({
+      mirrorDir,
+      remoteUrl: 'https://github.com/acme/app.git',
+      headSha: baseCommit,
+    }));
+
+    const resolved = await resolveWorkerSourceRepo({
+      project: {
+        forgeKind: 'github',
+        forgeInstance: 'github.com',
+        forgeRepoId: 'acme/app',
+        localRepoPath: staleRepo,
+      },
+      mirrorRoot: path.join(temporaryRoot, 'mirrors'),
+      baseCommit,
+      syncManagedBareMirror,
+    });
+
+    expect(resolved).toBe(mirrorDir);
+    expect(syncManagedBareMirror).toHaveBeenCalledTimes(1);
+    expect(runGit(mirrorDir, ['cat-file', '-e', `${baseCommit}^{commit}`])).toBe('');
   });
 });

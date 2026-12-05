@@ -157,6 +157,9 @@ importers:
       '@aidevos-open/evidence':
         specifier: workspace:*
         version: link:../../packages/evidence
+      '@aidevos-open/forge':
+        specifier: workspace:*
+        version: link:../../packages/forge
       '@aidevos-open/issue-intake':
         specifier: workspace:*
         version: link:../../packages/issue-intake

@@ -5,6 +5,23 @@ export interface SecretResolver {
   resolve(secretRef: string): Promise<string>;
 }
 
+function canonicalVaultPrefix(value: string): string {
+  const normalized = value
+    .trim()
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '')
+    .replace(/\/+/g, '/');
+  const segments = normalized.split('/');
+  if (
+    !normalized ||
+    /\s/.test(normalized) ||
+    segments.some((segment) => !segment || segment === '.' || segment === '..')
+  ) {
+    throw new Error(`Invalid VAULT_ALLOWED_PATH_PREFIXES entry: ${value}`);
+  }
+  return normalized;
+}
+
 /**
  * Resolves repo-scoped Forge credentials from secret references without leaking global tokens:
  * - `env://VAR_NAME` -> reads process.env[VAR_NAME]
@@ -64,6 +81,24 @@ export class DefaultSecretResolver implements SecretResolver {
       throw new Error(
         `Invalid vault secretRef (expected vault://<mount>/<path>[#<field>]): ${secretRef}`,
       );
+    }
+
+    const canonicalPath = `${mount}/${secretPath}`.replace(/\/+/g, '/');
+    const allowedPrefixesValue = this.env.VAULT_ALLOWED_PATH_PREFIXES;
+    if (allowedPrefixesValue !== undefined) {
+      const allowedPrefixes = allowedPrefixesValue
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean)
+        .map(canonicalVaultPrefix);
+      const pathAllowed = allowedPrefixes.some(
+        (prefix) => canonicalPath === prefix || canonicalPath.startsWith(`${prefix}/`),
+      );
+      if (!pathAllowed) {
+        throw new Error(
+          `Vault secret path is not allowed by VAULT_ALLOWED_PATH_PREFIXES: ${canonicalPath}`,
+        );
+      }
     }
 
     const vaultAddress = this.env.VAULT_ADDR?.trim().replace(/\/+$/, '');

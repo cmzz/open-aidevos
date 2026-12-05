@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type {
   CoderBackendName,
   ForgeKind,
+  RegistryRef,
   SandboxProvider,
 } from '@aidevos-open/contracts';
 import {
@@ -16,9 +16,8 @@ import {
   parseCrossModelReview,
 } from '@aidevos-open/coder';
 import {
+  createObjectStoreFromEnv,
   extractCanonicalGitDiff,
-  FileSystemObjectStore,
-  S3CompatibleObjectStore,
   type ObjectStore,
   type StoredObjectRef,
 } from '@aidevos-open/evidence';
@@ -131,6 +130,152 @@ export interface WorkerObjectStoreConfig {
   objectStoreRoot: string;
 }
 
+export interface AgentTokenUsage {
+  totalTokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
+function parseTokenCount(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  }
+  if (typeof value === 'string' && /^\d[\d,]*$/.test(value.trim())) {
+    const parsed = Number(value.trim().replace(/,/g, ''));
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function recordTokenUsage(
+  target: AgentTokenUsage,
+  values: Record<string, unknown>,
+): void {
+  const totalTokens = parseTokenCount(values.totalTokens ?? values.total_tokens);
+  const inputTokens = parseTokenCount(
+    values.inputTokens ??
+      values.input_tokens ??
+      values.promptTokens ??
+      values.prompt_tokens,
+  );
+  const outputTokens = parseTokenCount(
+    values.outputTokens ??
+      values.output_tokens ??
+      values.completionTokens ??
+      values.completion_tokens,
+  );
+  if (totalTokens !== undefined) target.totalTokens = totalTokens;
+  if (inputTokens !== undefined) target.inputTokens = inputTokens;
+  if (outputTokens !== undefined) target.outputTokens = outputTokens;
+}
+
+export function extractAgentTokenUsage(
+  stdout = '',
+  stderr = '',
+): AgentTokenUsage | undefined {
+  const usage: AgentTokenUsage = {};
+  const visit = (value: unknown, tokenContext = false, depth = 0): void => {
+    if (depth > 8 || value === null || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      for (const entry of value) visit(entry, tokenContext, depth + 1);
+      return;
+    }
+
+    const record = value as Record<string, unknown>;
+    const hasTokenFields = [
+      'totalTokens',
+      'total_tokens',
+      'inputTokens',
+      'input_tokens',
+      'promptTokens',
+      'prompt_tokens',
+      'outputTokens',
+      'output_tokens',
+      'completionTokens',
+      'completion_tokens',
+    ].some((key) => key in record);
+    if (tokenContext || hasTokenFields) recordTokenUsage(usage, record);
+    for (const [key, nested] of Object.entries(record)) {
+      const nestedTokenContext =
+        tokenContext ||
+        ['usage', 'tokenUsage', 'token_usage', 'tokens'].includes(key.toLowerCase());
+      visit(nested, nestedTokenContext, depth + 1);
+    }
+  };
+
+  for (const source of [stdout, stderr]) {
+    const trimmed = source.trim();
+    if (!trimmed) continue;
+    try {
+      visit(JSON.parse(trimmed));
+    } catch {
+      for (const line of trimmed.split('\n')) {
+        const rawLine = line.trim();
+        const candidate = rawLine.startsWith('{') || rawLine.startsWith('[')
+          ? rawLine
+          : rawLine.replace(/^[^[{]*([{[].*[}\]])\s*$/, '$1');
+        const isJsonLine = rawLine.startsWith('{') || rawLine.startsWith('[');
+        if (!candidate || (!isJsonLine && candidate === rawLine)) {
+          continue;
+        }
+        try {
+          visit(JSON.parse(candidate));
+        } catch {
+          // Continue to CLI summary parsing.
+        }
+      }
+    }
+
+    for (const line of trimmed.split('\n')) {
+      const normalized = line.toLowerCase().replace(/,/g, '');
+      const looksLikeTokenSummary =
+        /token|usage|prompt|input|output|completion/.test(normalized) ||
+        /\d+\s+(?:in|out)\b/.test(normalized);
+      if (!looksLikeTokenSummary) continue;
+      const totalMatch =
+        /(?:totaltokens|total_tokens|total tokens|tokens total|total)\s*[:=]?\s*(\d+)/i.exec(normalized) ??
+        /^tokens\s*[:=]?\s*(\d+)$/i.exec(normalized) ??
+        /(\d+)\s*total(?:\s+tokens)?/i.exec(normalized);
+      const inputMatch =
+        /(?:inputtokens|input_tokens|prompttokens|prompt_tokens|input tokens|prompt tokens|input|prompt)\s*[:=]?\s*(\d+)/i.exec(normalized) ??
+        /(\d+)\s*(?:input|prompt)(?:\s+tokens)?/i.exec(normalized);
+      const outputMatch =
+        /(?:outputtokens|output_tokens|completiontokens|completion_tokens|output tokens|completion tokens|output|completion)\s*[:=]?\s*(\d+)/i.exec(normalized) ??
+        /(\d+)\s*(?:output|completion)(?:\s+tokens)?/i.exec(normalized);
+      recordTokenUsage(usage, {
+        totalTokens: totalMatch?.[1],
+        inputTokens: inputMatch?.[1],
+        outputTokens: outputMatch?.[1],
+      });
+    }
+  }
+
+  return Object.keys(usage).length > 0 ? usage : undefined;
+}
+
+export function parseHydrateRegistries(
+  configured = process.env.HYDRATE_REGISTRIES,
+): RegistryRef[] {
+  return (configured ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const match = /^(npm|pypi|maven|go|cargo)\s*[=:]\s*(.+)$/i.exec(entry);
+      const ecosystem = (match?.[1]?.toLowerCase() ?? 'npm') as RegistryRef['ecosystem'];
+      const url = (match?.[2] ?? entry).trim();
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          throw new Error('unsupported protocol');
+        }
+      } catch {
+        throw new Error(`Invalid HYDRATE_REGISTRIES entry: ${entry}`);
+      }
+      return { ecosystem, url };
+    });
+}
+
 export interface WorkerSourceRepoInput {
   project: {
     forgeKind?: string;
@@ -143,28 +288,20 @@ export interface WorkerSourceRepoInput {
   token?: string;
   remoteUrlOverride?: string;
   syncManagedBareMirror?: ManagedBareMirrorSync;
+  baseCommit?: string;
 }
 
 export function createWorkerObjectStore(
   config: WorkerObjectStoreConfig,
   env: NodeJS.ProcessEnv = process.env,
-): S3CompatibleObjectStore | FileSystemObjectStore {
-  const endpoint = env.OBJECT_STORE_ENDPOINT?.trim();
-  const bucket = env.OBJECT_STORE_BUCKET?.trim();
-  const accessKeyId = env.OBJECT_STORE_ACCESS_KEY?.trim();
-  const secretAccessKey = env.OBJECT_STORE_SECRET_KEY?.trim();
+): ObjectStore {
+  return createObjectStoreFromEnv(config.objectStoreRoot, env);
+}
 
-  if (endpoint && bucket && accessKeyId && secretAccessKey) {
-    return new S3CompatibleObjectStore({
-      endpoint,
-      bucket,
-      region: env.OBJECT_STORE_REGION?.trim() || 'us-east-1',
-      accessKeyId,
-      secretAccessKey,
-    });
-  }
-
-  return new FileSystemObjectStore(config.objectStoreRoot);
+export interface CandidateBundleLeaseScope {
+  orgId: string;
+  taskId: string;
+  leaseEpoch: number;
 }
 
 export async function uploadCandidateBundle(
@@ -172,6 +309,7 @@ export async function uploadCandidateBundle(
   runId: string,
   generation: number,
   bundlePath: string,
+  leaseScope?: CandidateBundleLeaseScope,
 ): Promise<StoredObjectRef> {
   if (!runId.trim()) {
     throw new Error('Candidate bundle upload requires runId');
@@ -185,8 +323,11 @@ export async function uploadCandidateBundle(
     .createHash('sha256')
     .update(bundleBytes)
     .digest('hex');
+  const bundleKey = leaseScope
+    ? buildLeaseScopedBundleKey(runId, generation, bundleDigest, leaseScope)
+    : `bundles/${runId}-g${generation}.bundle`;
   const stored = await store.putBytes(
-    `bundles/${runId}-g${generation}.bundle`,
+    bundleKey,
     bundleBytes,
   );
   if (stored.sha256 !== bundleDigest || stored.sizeBytes !== bundleBytes.byteLength) {
@@ -200,6 +341,27 @@ export async function uploadCandidateBundle(
     sha256: bundleDigest,
     sizeBytes: bundleBytes.byteLength,
   };
+}
+
+function buildLeaseScopedBundleKey(
+  runId: string,
+  generation: number,
+  bundleDigest: string,
+  leaseScope: CandidateBundleLeaseScope,
+): string {
+  for (const [name, value] of Object.entries({
+    orgId: leaseScope.orgId,
+    runId,
+    taskId: leaseScope.taskId,
+  })) {
+    if (!value.trim() || !/^[A-Za-z0-9._-]+$/.test(value)) {
+      throw new Error(`Candidate bundle upload requires a safe ${name}`);
+    }
+  }
+  if (!Number.isInteger(leaseScope.leaseEpoch) || leaseScope.leaseEpoch < 1) {
+    throw new Error('Candidate bundle upload requires a positive integer leaseEpoch');
+  }
+  return `bundles/${leaseScope.orgId}/${runId}/g${generation}/${leaseScope.taskId}-e${leaseScope.leaseEpoch}-${bundleDigest.slice(0, 16)}.bundle`;
 }
 
 export async function materializeCandidateBundle(
@@ -236,16 +398,9 @@ function resolveForgeKind(value: string | undefined): ForgeKind {
   throw new Error(`Unsupported worker source forge kind: ${value ?? 'missing'}`);
 }
 
-function loadManagedBareMirrorSync(): ManagedBareMirrorSync {
-  const require = createRequire(import.meta.url);
+async function loadManagedBareMirrorSync(): Promise<ManagedBareMirrorSync> {
   const candidates = [
     '@aidevos-open/forge',
-    fileURLToPath(
-      new URL(
-        '../../../node_modules/.pnpm/node_modules/@aidevos-open/forge/dist/index.js',
-        import.meta.url,
-      ),
-    ),
     fileURLToPath(
       new URL('../../../packages/forge/dist/index.js', import.meta.url),
     ),
@@ -253,7 +408,7 @@ function loadManagedBareMirrorSync(): ManagedBareMirrorSync {
 
   for (const candidate of candidates) {
     try {
-      const forgeModule = require(candidate) as {
+      const forgeModule = (await import(candidate)) as {
         syncManagedBareMirror?: ManagedBareMirrorSync;
       };
       if (forgeModule.syncManagedBareMirror) {
@@ -266,11 +421,31 @@ function loadManagedBareMirrorSync(): ManagedBareMirrorSync {
   throw new Error('Managed bare mirror sync is unavailable (fail-closed)');
 }
 
-export function resolveWorkerSourceRepo(
+function repositoryContainsCommit(repository: string, baseCommit: string): boolean {
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(baseCommit)) {
+    return false;
+  }
+  try {
+    execFileSync(
+      'git',
+      ['-c', 'safe.directory=*', '-C', repository, 'cat-file', '-e', `${baseCommit}^{commit}`],
+      { stdio: ['ignore', 'ignore', 'ignore'] },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveWorkerSourceRepo(
   input: WorkerSourceRepoInput,
-): string {
+): Promise<string> {
   const localRepoPath = input.project?.localRepoPath;
-  if (localRepoPath && fs.existsSync(localRepoPath)) {
+  if (
+    localRepoPath &&
+    fs.existsSync(localRepoPath) &&
+    (!input.baseCommit || repositoryContainsCommit(localRepoPath, input.baseCommit))
+  ) {
     return localRepoPath;
   }
 
@@ -285,7 +460,7 @@ export function resolveWorkerSourceRepo(
   }
 
   const syncManagedBareMirror =
-    input.syncManagedBareMirror ?? loadManagedBareMirrorSync();
+    input.syncManagedBareMirror ?? (await loadManagedBareMirrorSync());
   const syncedMirror = syncManagedBareMirror({
     mirrorRoot: input.mirrorRoot,
     forgeKind: resolveForgeKind(project.forgeKind),
@@ -295,6 +470,11 @@ export function resolveWorkerSourceRepo(
     token: input.token,
     remoteUrlOverride: input.remoteUrlOverride,
   });
+  if (input.baseCommit && !repositoryContainsCommit(syncedMirror.mirrorDir, input.baseCommit)) {
+    throw new Error(
+      `Managed mirror ${syncedMirror.mirrorDir} does not contain baseCommit ${input.baseCommit} after refresh`,
+    );
+  }
   return syncedMirror.mirrorDir;
 }
 
@@ -367,6 +547,7 @@ export interface ClaimedPayload {
 
 export interface AgentImplementationResult {
   stdout?: string;
+  stderr?: string;
   triageReport?: unknown;
 }
 
@@ -978,11 +1159,13 @@ export async function runWorkerOnce(options: {
   const hbTimer = setInterval(() => void sendHeartbeat(), config.heartbeatSeconds * 1000);
   const scratchDir = makeScratchDir(config);
   const objectStore = createWorkerObjectStore(config, process.env);
+  const hydrateRegistries = parseHydrateRegistries(process.env.HYDRATE_REGISTRIES);
 
-  const resolveSourceRepo = () =>
+  const resolveSourceRepo = async () =>
     resolveWorkerSourceRepo({
       project,
       mirrorRoot: config.mirrorRoot,
+      baseCommit: run.baseSha,
       token: project?.forgeKind
         ? process.env[`${project.forgeKind.toUpperCase()}_TOKEN`]
         : undefined,
@@ -1016,7 +1199,7 @@ export async function runWorkerOnce(options: {
       assertSupportedCoderBackend(task.input.implementerBackend);
       if (task.input.role === 'investigate') {
         task.input.readOnly = true;
-        const sourceRepo = resolveSourceRepo();
+        const sourceRepo = await resolveSourceRepo();
 
         const workdir = path.join(scratchDir, 'worktree');
         execFileSync(
@@ -1053,7 +1236,7 @@ export async function runWorkerOnce(options: {
             },
             source: { digest: run.baseSha, uri: `file://${workdir}` },
             toolchain: { imageDigest: config.sandboxImage, language: 'node' },
-            registries: [],
+            registries: hydrateRegistries,
             deadline: new Date(Date.now() + 300_000).toISOString(),
           });
           makeTreeMode(workdir, false);
@@ -1069,6 +1252,8 @@ export async function runWorkerOnce(options: {
           reservedChangeKey: run.specChangeKey,
         });
         let agentOutput = '';
+        let agentStdout = '';
+        let agentStderr = '';
 
         await emitWorkerLog(config, claimed, 'agent_started');
         if (options.agentHandler) {
@@ -1082,11 +1267,13 @@ export async function runWorkerOnce(options: {
             role: 'investigate',
             issueSnapshot,
           });
-          agentOutput =
+          agentStdout =
             handlerResult?.stdout ??
             (handlerResult?.triageReport === undefined
               ? ''
               : JSON.stringify(handlerResult.triageReport));
+          agentStderr = handlerResult?.stderr ?? '';
+          agentOutput = agentStdout;
         } else {
           const backend: CoderBackendName = task.input.backend ?? 'demo';
           const resolvedModel =
@@ -1094,8 +1281,8 @@ export async function runWorkerOnce(options: {
             (backend === 'claude-code'
               ? process.env.CLAUDE_MODEL ?? 'claude-sonnet-4-5'
               : backend === 'opencode'
-                ? process.env.OPENCODE_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol'
-                : process.env.CODEX_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol');
+                ? process.env.OPENCODE_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'gpt-5-codex'
+                : process.env.CODEX_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'gpt-5-codex');
           const cliBackend = resolveCliBackend(backend);
           const gateway = buildGatewaySettings(
             config,
@@ -1162,7 +1349,9 @@ export async function runWorkerOnce(options: {
               `Investigate sandbox failed (exit=${agentRes.exitCode}, timedOut=${agentRes.timedOut}): ${agentRes.stdout.slice(0, 400)}`,
             );
           }
-          agentOutput = agentRes.stdout;
+          agentStdout = agentRes.stdout;
+          agentStderr = agentRes.stderr;
+          agentOutput = agentStdout;
         }
 
         const triageReport = parseTriageReportOutput(agentOutput, run.baseSha);
@@ -1187,6 +1376,7 @@ export async function runWorkerOnce(options: {
             headSha: run.baseSha,
             diffSha: emptyDiff.diffSha,
             unifiedDiff: emptyDiff.unifiedDiff,
+            tokenUsage: extractAgentTokenUsage(agentStdout, agentStderr),
             output: {
               triageReport,
               changedFiles: [],
@@ -1216,7 +1406,8 @@ export async function runWorkerOnce(options: {
 
         const reviewerBackend: CoderBackendName = task.input.backend ?? 'codex';
         const implementerBackend: CoderBackendName = task.input.implementerBackend ?? 'claude-code';
-        const reviewerModel = resolveReviewerModel(task.input, process.env) ?? 'auto/gpt-5.6-sol';
+        const reviewerModel =
+          resolveReviewerModel(task.input, process.env) ?? 'claude-sonnet-4-5';
         const implementerModel =
           task.input.implementerModel?.trim() ||
           process.env.DEFAULT_AGENT_MODEL?.trim() ||
@@ -1311,6 +1502,7 @@ export async function runWorkerOnce(options: {
             failureCode: gate.passed ? undefined : gate.reason,
             headSha: run.headSha,
             diffSha: run.diffSha ?? undefined,
+            tokenUsage: extractAgentTokenUsage(res.stdout, res.stderr),
             output: {
               crossModelReview: report,
               gate,
@@ -1322,7 +1514,7 @@ export async function runWorkerOnce(options: {
       }
 
       // Standard implementation agent task
-      const sourceRepo = resolveSourceRepo();
+      const sourceRepo = await resolveSourceRepo();
 
       const workdir = path.join(scratchDir, 'worktree');
       execFileSync(
@@ -1399,7 +1591,7 @@ export async function runWorkerOnce(options: {
           },
           source: { digest: run.baseSha, uri: `file://${workdir}` },
           toolchain: { imageDigest: config.sandboxImage, language: 'node' },
-          registries: [],
+          registries: hydrateRegistries,
           deadline: new Date(Date.now() + 300_000).toISOString(),
         });
         if (authorSpecDirectory) {
@@ -1432,9 +1624,11 @@ export async function runWorkerOnce(options: {
           });
 
       await emitWorkerLog(config, claimed, 'agent_started');
+      let agentStdout = '';
+      let agentStderr = '';
       if (options.agentHandler) {
         // Explicit test harness injection only
-        await options.agentHandler({
+        const handlerResult = await options.agentHandler({
           workdir,
           specChangeKey: run.specChangeKey,
           baseSha: run.baseSha,
@@ -1444,6 +1638,8 @@ export async function runWorkerOnce(options: {
           role: task.input.role === 'author_spec' ? 'author_spec' : undefined,
           issueSnapshot,
         });
+        agentStdout = handlerResult?.stdout ?? '';
+        agentStderr = handlerResult?.stderr ?? '';
       } else {
         // Phase 2: Execute Coding CLI inside isolated gateway-only container (zero DB/Docker/Forge secrets)
         const backend: CoderBackendName = task.input.backend ?? 'demo';
@@ -1452,8 +1648,8 @@ export async function runWorkerOnce(options: {
           (backend === 'claude-code'
             ? process.env.CLAUDE_MODEL ?? 'claude-sonnet-4-5'
             : backend === 'opencode'
-              ? process.env.OPENCODE_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol'
-              : process.env.CODEX_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol');
+              ? process.env.OPENCODE_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'gpt-5-codex'
+              : process.env.CODEX_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'gpt-5-codex');
         const cliBackend = resolveCliBackend(backend);
         const gateway = buildGatewaySettings(
           config,
@@ -1537,6 +1733,8 @@ export async function runWorkerOnce(options: {
             `Agent sandbox failed (exit=${agentRes.exitCode}, timedOut=${agentRes.timedOut}): ${agentRes.stdout.slice(0, 400)}`,
           );
         }
+        agentStdout = agentRes.stdout;
+        agentStderr = agentRes.stderr;
       }
 
       // Strip scratch artifacts BEFORE committing so junk never enters the candidate commit
@@ -1589,6 +1787,11 @@ export async function runWorkerOnce(options: {
         run.id,
         run.generation,
         bundle.bundlePath,
+        {
+          orgId: run.orgId,
+          taskId: task.id,
+          leaseEpoch: task.leaseEpoch,
+        },
       );
       if (uploadedBundle.sha256 !== bundle.bundleDigest) {
         throw new Error('Uploaded candidate bundle digest mismatch');
@@ -1610,6 +1813,7 @@ export async function runWorkerOnce(options: {
           unifiedDiff: diff.unifiedDiff,
           bundleDigest: uploadedBundle.sha256,
           bundleUri: uploadedBundle.uri,
+          tokenUsage: extractAgentTokenUsage(agentStdout, agentStderr),
           output: {
             changedFiles: bundle.changedFiles,
             backend: task.input.backend ?? 'demo',
@@ -1623,7 +1827,7 @@ export async function runWorkerOnce(options: {
 
     if (task.kind === 'script') {
       if (task.input.role === 'repro') {
-        const sourceRepo = resolveSourceRepo();
+        const sourceRepo = await resolveSourceRepo();
 
         const reproDir = path.join(scratchDir, 'repro');
         execFileSync(
@@ -1992,7 +2196,7 @@ export async function runWorkerOnce(options: {
         },
         source: { digest: verifiedDiff.diffSha, uri: `file://${verifyDir}` },
         toolchain: { imageDigest: config.sandboxImage, language: 'node' },
-        registries: [],
+        registries: hydrateRegistries,
         deadline: new Date(Date.now() + 300_000).toISOString(),
       });
 

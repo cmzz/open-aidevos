@@ -2,9 +2,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildControlPlaneApp } from './app.js';
 import { DagSchedulerEngine } from '@aidevos-open/orchestration';
+import { GitHubForgeAdapter } from '@aidevos-open/forge';
 
 describe('live worker logs', () => {
   it('authenticates ingestion, bounds history, and isolates organizations', async () => {
@@ -95,6 +96,77 @@ describe('live worker logs', () => {
 });
 
 describe('@aidevos-open/control-plane API & repo-native OpenSpec sync', () => {
+  it('fails closed when an explicit forge secret reference cannot be resolved', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-cp-secret-'));
+    const secretResolver = {
+      resolve: vi.fn().mockRejectedValue(new Error('vault unavailable')),
+    };
+    const readRef = vi
+      .spyOn(GitHubForgeAdapter.prototype, 'readRef')
+      .mockImplementation(async function (
+        this: GitHubForgeAdapter,
+        repo: Parameters<GitHubForgeAdapter['readRef']>[0],
+      ) {
+        const tokenResolver = (
+          this as unknown as {
+            tokenResolver: (repo: unknown) => Promise<string>;
+          }
+        ).tokenResolver;
+        await tokenResolver(repo);
+        return 'a'.repeat(40);
+      });
+    vi.stubEnv('GITHUB_TOKEN', 'global-token-must-not-be-used');
+    const app = buildControlPlaneApp({
+      authMode: 'dev',
+      objectStoreRoot: path.join(tmpDir, 'objects'),
+      secretResolver,
+    });
+
+    try {
+      const project = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/projects',
+          payload: {
+            forgeKind: 'github',
+            forgeInstance: 'github.com',
+            forgeRepoId: 'acme/secrets',
+            forgeSecretRef: 'vault://secret/forge/acme#token',
+          },
+        })
+      ).json();
+      const response = await app.inject({
+        method: 'POST',
+        url: `/api/v1/projects/${project.id}/issue-intakes/42/triage`,
+        payload: {
+          enqueueSpecAuthoring: true,
+          metadata: {
+            issueSnapshot: {
+              issueNumber: '42',
+              title: 'Issue 42',
+              issueUrl: 'https://github.com/acme/secrets/issues/42',
+              body: 'Need a fix',
+              labels: [],
+              comments: [],
+            },
+          },
+        },
+      });
+
+      expect(response.statusCode).toBe(412);
+      expect(response.json().error).toBe('MISSING_BASE_SHA');
+      expect(secretResolver.resolve).toHaveBeenCalledWith(
+        'vault://secret/forge/acme#token',
+      );
+      expect(readRef).toHaveBeenCalledTimes(1);
+    } finally {
+      readRef.mockRestore();
+      vi.unstubAllEnvs();
+      await app.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('exposes healthz with all 4 enterprise forges and enforces OIDC in production mode', async () => {
     const app = buildControlPlaneApp({ authMode: 'oidc' });
     const health = await app.inject({ method: 'GET', url: '/healthz' });
@@ -625,6 +697,8 @@ describe('@aidevos-open/control-plane API & repo-native OpenSpec sync', () => {
       const claim1 = (await app.inject({ method: 'POST', url: '/api/v1/worker/claim', payload: { workerId: 'w1' } })).json().claimed;
       expect(claim1.task.nodeKey).toBe('implement');
       expect(claim1.previousFailureFeedback).toEqual([]);
+      expect(claim1.candidateBundleUri).toBeNull();
+      expect(claim1.candidateBundleDigest).toBeNull();
 
       await app.inject({
         method: 'POST',
@@ -639,6 +713,8 @@ describe('@aidevos-open/control-plane API & repo-native OpenSpec sync', () => {
           status: 'succeeded',
           headSha: 'b'.repeat(40),
           diffSha: 'c'.repeat(64),
+          bundleDigest: 'd'.repeat(64),
+          bundleUri: 's3://candidate-store/bundles/org/run/g1/task-e1-candidate.bundle',
           unifiedDiff: 'diff --git a/app/billing.py b/app/billing.py\n@@ -1 +1 @@\n-x=1\n+x=2\n',
         },
       });
@@ -647,6 +723,10 @@ describe('@aidevos-open/control-plane API & repo-native OpenSpec sync', () => {
       const claimVerify = (await app.inject({ method: 'POST', url: '/api/v1/worker/claim', payload: { workerId: 'w1' } })).json().claimed;
       expect(claimVerify.task.nodeKey).toBe('verify');
       expect(claimVerify.task.input.commands).toEqual(['pytest -q tests/test_billing.py']);
+      expect(claimVerify.candidateBundleUri).toBe(
+        's3://candidate-store/bundles/org/run/g1/task-e1-candidate.bundle',
+      );
+      expect(claimVerify.candidateBundleDigest).toBe('d'.repeat(64));
 
       // Verifier fails -> triggers failure_loop to g2 AND persists failed verification log
       const failRes = await app.inject({
@@ -678,6 +758,10 @@ describe('@aidevos-open/control-plane API & repo-native OpenSpec sync', () => {
       const claim2 = (await app.inject({ method: 'POST', url: '/api/v1/worker/claim', payload: { workerId: 'w1' } })).json().claimed;
       expect(claim2.run.generation).toBe(2);
       expect(claim2.task.nodeKey).toBe('implement');
+      expect(claim2.candidateBundleUri).toBe(
+        's3://candidate-store/bundles/org/run/g1/task-e1-candidate.bundle',
+      );
+      expect(claim2.candidateBundleDigest).toBe('d'.repeat(64));
       expect(claim2.previousFailureFeedback).toHaveLength(1);
       expect(claim2.previousFailureFeedback[0]).toMatchObject({
         generation: 1,
