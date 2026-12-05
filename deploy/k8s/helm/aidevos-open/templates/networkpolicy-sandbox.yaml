@@ -57,3 +57,61 @@ spec:
           port: 443
         - protocol: TCP
           port: 4199
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-sandbox-hydrate-mirrors-only
+  labels:
+    app.kubernetes.io/name: aidevos-open
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    aidevos.io/role: hydrate
+spec:
+  podSelector:
+    matchLabels:
+      aidevos.io/role: hydrate
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{ if and .Values.networkPolicy.hydrateMirrorNamespace .Values.networkPolicy.hydrateMirrorPodSelector }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.hydrateMirrorNamespace | quote }}
+          podSelector:
+            matchLabels:
+{{ toYaml .Values.networkPolicy.hydrateMirrorPodSelector | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 4873
+        - protocol: TCP
+          port: 8080
+    {{ end }}
+    {{ range .Values.networkPolicy.hydrateMirrorCidrs }}
+    - to:
+        - ipBlock:
+            cidr: {{ . | quote }}
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 4873
+        - protocol: TCP
+          port: 8080
+    {{ end }}

@@ -15,6 +15,7 @@ const controlPlaneDeploymentPath = resolve(
   'templates/control-plane-deployment.yaml',
 );
 const workerDeploymentPath = resolve(chartDirectory, 'templates/worker-deployment.yaml');
+const migrationJobPath = resolve(chartDirectory, 'templates/migration-job.yaml');
 const providerPath = resolve(root, 'packages/sandbox/src/k8s-provider.ts');
 
 function assert(condition, message) {
@@ -126,16 +127,20 @@ function assertUniqueManifests(documents) {
 
 function assertNetworkPolicyEgressIsolation(documents) {
   const policies = documents.filter((document) => documentKind(document) === 'NetworkPolicy');
-  assert(policies.length === 2, 'rendering must contain exactly two sandbox NetworkPolicies');
+  assert(policies.length === 3, 'rendering must contain exactly three sandbox NetworkPolicies');
 
   const verifierPolicy = policies.find((document) =>
     /aidevos\.io\/role:\s*verifier/.test(document),
   );
   const agentPolicy = policies.find((document) => /aidevos\.io\/role:\s*agent/.test(document));
+  const hydratePolicy = policies.find((document) =>
+    /aidevos\.io\/role:\s*hydrate/.test(document),
+  );
   assert(verifierPolicy, 'verifier NetworkPolicy is missing');
   assert(agentPolicy, 'agent NetworkPolicy is missing');
+  assert(hydratePolicy, 'hydrate NetworkPolicy is missing');
 
-  for (const policy of [verifierPolicy, agentPolicy]) {
+  for (const policy of [verifierPolicy, agentPolicy, hydratePolicy]) {
     expectContains(policy, 'policyTypes:', 'sandbox NetworkPolicy');
     expectContains(policy, '- Ingress', 'sandbox NetworkPolicy');
     expectContains(policy, '- Egress', 'sandbox NetworkPolicy');
@@ -150,6 +155,27 @@ function assertNetworkPolicyEgressIsolation(documents) {
   expectContains(agentPolicy, 'kubernetes.io/metadata.name: kube-system', 'agent NetworkPolicy');
   expectContains(agentPolicy, 'podSelector:', 'agent NetworkPolicy');
   expectContains(agentPolicy, 'port: 443', 'agent NetworkPolicy');
+  expectContains(hydratePolicy, 'sandbox-hydrate-mirrors-only', 'hydrate NetworkPolicy');
+  expectContains(hydratePolicy, 'kubernetes.io/metadata.name: kube-system', 'hydrate NetworkPolicy');
+  expectContains(hydratePolicy, 'port: 53', 'hydrate NetworkPolicy');
+  expectContains(
+    hydratePolicy,
+    'kubernetes.io/metadata.name: {{ .Values.networkPolicy.hydrateMirrorNamespace | quote }}',
+    'hydrate NetworkPolicy',
+  );
+  expectContains(
+    hydratePolicy,
+    '{{ toYaml .Values.networkPolicy.hydrateMirrorPodSelector | nindent 14 }}',
+    'hydrate NetworkPolicy',
+  );
+  expectContains(
+    hydratePolicy,
+    '{{ range .Values.networkPolicy.hydrateMirrorCidrs }}',
+    'hydrate NetworkPolicy',
+  );
+  for (const port of ['443', '4873', '8080']) {
+    expectContains(hydratePolicy, `port: ${port}`, 'hydrate NetworkPolicy');
+  }
 }
 
 function assertNoRawSecretLiterals(documents) {
@@ -219,8 +245,14 @@ function verifyProviderInvariants(providerSource) {
     'rejectUnauthorized: true',
     'caBundleConfigMap',
     "manifest.metadata.labels['aidevos-open.phase'] = 'hydrate'",
+    "manifest.metadata.labels['aidevos.io/role'] = 'hydrate'",
+    "manifest.spec.template.metadata.labels['aidevos.io/role'] = 'hydrate'",
     'pnpm install --frozen-lockfile --ignore-scripts',
     'npm ci --ignore-scripts',
+    'SERVICE_ACCOUNT_TOKEN_TTL_MS',
+    'const cacheExpired = Date.now() >= this.serviceAccountTokenExpiresAt;',
+    'if (response.status !== 401 || this.staticBearerToken !== undefined)',
+    'return await send(true);',
   ];
 
   for (const fragment of requiredFragments) {
@@ -268,17 +300,74 @@ function verifyChartInputs() {
   const chart = read(chartPath);
   const values = read(valuesPath);
   const kindValues = read(kindValuesPath);
+  const controlPlane = read(controlPlaneDeploymentPath);
+  const worker = read(workerDeploymentPath);
+  const migration = read(migrationJobPath);
 
-  assert(parseVersion(chart, 'Chart.yaml') === '0.3.0', 'Chart.yaml version must be 0.3.0');
+  assert(parseVersion(chart, 'Chart.yaml') === '0.3.1', 'Chart.yaml version must be 0.3.1');
+  expectContains(chart, 'appVersion: "0.3.1"', 'Chart.yaml appVersion');
   assert(
     readWorkerValue(values, 'sandboxImage', 'values.yaml') ===
-      'ghcr.io/cmzz/open-aidevos-sandbox-node:0.3.0',
-    'values.yaml worker.sandboxImage must be ghcr.io/cmzz/open-aidevos-sandbox-node:0.3.0',
+      'ghcr.io/cmzz/open-aidevos-sandbox-node-codex:0.3.1',
+    'values.yaml worker.sandboxImage must be ghcr.io/cmzz/open-aidevos-sandbox-node-codex:0.3.1',
   );
   assert(
     readWorkerValue(kindValues, 'sandboxImage', 'values-kind.yaml') === 'node:22-alpine',
     'values-kind.yaml worker.sandboxImage must be node:22-alpine',
   );
+
+  for (const expected of [
+    'image: ghcr.io/cmzz/open-aidevos-control-plane:0.3.1',
+    'image: ghcr.io/cmzz/open-aidevos-worker:0.3.1',
+    'enableContainerHydrate: true',
+    'hydrateRegistries:',
+    'attestationKeyId: "prod-v1"',
+    'existingClaim: "aidevos-open-objects"',
+    'allowEphemeralMultiReplica: false',
+    'postgresMigrationSecretName: "aidevos-open-pg-migrator"',
+  ]) {
+    expectContains(values, expected, 'values.yaml production defaults');
+  }
+
+  expectContains(migration, 'name: {{ .Values.secrets.postgresMigrationSecretName }}', 'migration Job');
+  assert(
+    !migration.includes('{{ .Values.secrets.postgresSecretName }}'),
+    'migration Job must not use the runtime PostgreSQL secret',
+  );
+  expectContains(worker, 'name: ENABLE_CONTAINER_HYDRATE', 'worker hydration settings');
+  expectContains(worker, 'name: HYDRATE_REGISTRIES', 'worker hydration settings');
+  expectContains(
+    worker,
+    'join "," .Values.worker.hydrateRegistries | quote',
+    'worker hydration settings',
+  );
+  expectContains(controlPlane, 'name: ATTESTATION_KEY_ID', 'control-plane attestation settings');
+  expectContains(
+    controlPlane,
+    'value: {{ .Values.controlPlane.attestationKeyId | quote }}',
+    'control-plane attestation settings',
+  );
+  expectContains(controlPlane, 'ATTESTATION_PRIVATE_KEY_PEM', 'control-plane attestation settings');
+  expectContains(controlPlane, 'key: private_key_pem', 'control-plane attestation settings');
+
+  for (const deployment of [controlPlane, worker]) {
+    expectContains(
+      deployment,
+      'objectStore.mode must be filesystem or s3',
+      'object store mode validation',
+    );
+    expectContains(deployment, 'objectStore.filesystem.existingClaim', 'shared object storage');
+    expectContains(
+      deployment,
+      'claimName: {{ .Values.objectStore.filesystem.existingClaim }}',
+      'shared object storage',
+    );
+    expectContains(
+      deployment,
+      'objectStore.filesystem.allowEphemeralMultiReplica',
+      'shared object storage',
+    );
+  }
 }
 
 function commandAvailable(command) {
@@ -329,7 +418,7 @@ function runSelfCheck() {
       read(controlPlaneDeploymentPath),
       read(workerDeploymentPath),
       read(networkPolicyPath),
-      read(resolve(chartDirectory, 'templates/migration-job.yaml')),
+      read(migrationJobPath),
       read(resolve(chartDirectory, 'templates/workspace-pvc.yaml')),
       read(resolve(chartDirectory, 'templates/ingress.yaml')),
     ].join('\n---\n');

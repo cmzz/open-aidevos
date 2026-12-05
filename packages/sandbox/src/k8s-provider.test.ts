@@ -4,13 +4,14 @@ import type { AddressInfo } from 'node:net';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   buildKubernetesSandboxJobManifest,
   createCaAwareHttpsFetch,
   K8sHttpApiTransport,
   KubernetesJobSandboxProvider,
   readServiceAccountCaCert,
+  SERVICE_ACCOUNT_TOKEN_TTL_MS,
 } from './k8s-provider.js';
 
 type ManifestInput = Parameters<typeof buildKubernetesSandboxJobManifest>[0];
@@ -269,6 +270,75 @@ describe('054 KubernetesJobSandboxProvider hardening', () => {
     }
   });
 
+  it('reloads a rotated ServiceAccount token after the cache TTL', async () => {
+    const temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'aidevos--k8s-rotation-'));
+    const tokenPath = path.join(temporaryDirectory, 'token');
+    const authorizations: string[] = [];
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+
+    try {
+      await writeFile(tokenPath, 'initial-token\n', 'utf8');
+      const transport = new K8sHttpApiTransport({
+        apiServerUrl: 'https://kubernetes.test',
+        serviceAccountTokenPath: tokenPath,
+        fetchImpl: async (_input, init) => {
+          const headers = init?.headers as Record<string, string> | undefined;
+          authorizations.push(headers?.authorization ?? '');
+          return jsonResponse({ items: [] });
+        },
+      });
+
+      await transport.listJobs('aidevos-open', 'aidevos-open.managed=true');
+      await writeFile(tokenPath, 'rotated-token\n', 'utf8');
+      nowSpy.mockReturnValue(1_000 + SERVICE_ACCOUNT_TOKEN_TTL_MS);
+      await transport.listJobs('aidevos-open', 'aidevos-open.managed=true');
+
+      expect(authorizations).toEqual([
+        'Bearer initial-token',
+        'Bearer rotated-token',
+      ]);
+    } finally {
+      nowSpy.mockRestore();
+      await rm(temporaryDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it('retries HTTP 401 once after forcing a ServiceAccount token reload', async () => {
+    const temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'aidevos--k8s-401-'));
+    const tokenPath = path.join(temporaryDirectory, 'token');
+    const authorizations: string[] = [];
+    let requestCount = 0;
+
+    try {
+      await writeFile(tokenPath, 'stale-token\n', 'utf8');
+      const transport = new K8sHttpApiTransport({
+        apiServerUrl: 'https://kubernetes.test',
+        serviceAccountTokenPath: tokenPath,
+        fetchImpl: async (_input, init) => {
+          requestCount += 1;
+          const headers = init?.headers as Record<string, string> | undefined;
+          authorizations.push(headers?.authorization ?? '');
+          if (requestCount === 1) {
+            await writeFile(tokenPath, 'fresh-token\n', 'utf8');
+            return new Response('unauthorized', { status: 401 });
+          }
+          return jsonResponse({ items: [] });
+        },
+      });
+
+      await expect(
+        transport.listJobs('aidevos-open', 'aidevos-open.managed=true'),
+      ).resolves.toEqual([]);
+      expect(requestCount).toBe(2);
+      expect(authorizations).toEqual([
+        'Bearer stale-token',
+        'Bearer fresh-token',
+      ]);
+    } finally {
+      await rm(temporaryDirectory, { recursive: true, force: true });
+    }
+  });
+
   it('reports DeadlineExceeded as timedOut and returns terminated exitCode', async () => {
     const transport = new K8sHttpApiTransport({
       apiServerUrl: 'https://kubernetes.test',
@@ -519,6 +589,8 @@ describe('073 Kubernetes CA and hydrate support', () => {
 
     const manifest = manifests[0];
     expect(manifest?.metadata.labels['aidevos-open.phase']).toBe('hydrate');
+    expect(manifest?.metadata.labels['aidevos.io/role']).toBe('hydrate');
+    expect(manifest?.spec.template.metadata.labels['aidevos.io/role']).toBe('hydrate');
     expect(manifest?.spec.template.spec.containers[0]?.volumeMounts?.[0]).toMatchObject({
       readOnly: false,
       subPath: 'team/run-1',

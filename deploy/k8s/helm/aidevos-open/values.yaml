@@ -1,6 +1,6 @@
 controlPlane:
   replicas: 2
-  image: ghcr.io/cmzz/open-aidevos-control-plane:0.3.0
+  image: ghcr.io/cmzz/open-aidevos-control-plane:0.3.1
   port: 4100
   authMode: oidc
   oidcIssuer: "https://sso.corp.internal"
@@ -25,11 +25,14 @@ controlPlane:
     tokenKey: token
   # hmac | kms
   attestationMode: kms
+  attestationKeyId: "prod-v1"
 
 worker:
   replicas: 4
-  image: ghcr.io/cmzz/open-aidevos-worker:0.3.0
-  sandboxImage: "ghcr.io/cmzz/open-aidevos-sandbox-node:0.3.0"
+  image: ghcr.io/cmzz/open-aidevos-worker:0.3.1
+  sandboxImage: "ghcr.io/cmzz/open-aidevos-sandbox-node-codex:0.3.1"
+  enableContainerHydrate: true
+  hydrateRegistries: []
   concurrencyPerWorker: 5
   sandboxProvider: kubernetes
   runtimeClassName: kata
@@ -64,6 +67,8 @@ objectStore:
   mode: filesystem
   filesystem:
     root: /var/lib/aidevos/objects
+    existingClaim: "aidevos-open-objects"
+    allowEphemeralMultiReplica: false
   s3:
     endpoint: ""
     region: us-east-1
@@ -83,8 +88,13 @@ networkPolicy:
   gatewayNamespace: "llm-gateway"
   gatewayPodSelector:
     app.kubernetes.io/component: llm-gateway
+  hydrateMirrorNamespace: "package-mirrors"
+  hydrateMirrorPodSelector:
+    app.kubernetes.io/component: package-mirror
+  hydrateMirrorCidrs: []
 
 secrets:
   postgresSecretName: "aidevos-open-pg-app"
+  postgresMigrationSecretName: "aidevos-open-pg-migrator"
   workerAuthSecretName: "aidevos-open-worker-auth"
   attestationSecretName: "aidevos-open-attestation"

@@ -19,6 +19,7 @@ export const IN_CLUSTER_SERVICE_ACCOUNT_TOKEN_PATH =
   '/var/run/secrets/kubernetes.io/serviceaccount/token';
 export const IN_CLUSTER_SERVICE_ACCOUNT_CA_PATH =
   '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt';
+export const SERVICE_ACCOUNT_TOKEN_TTL_MS = 60_000;
 
 const ATTEMPT_KEY_ANNOTATION = 'aidevos-open.attempt_key';
 
@@ -432,8 +433,10 @@ export class KubernetesJobSandboxProvider implements SandboxProvider {
         .slice(0, 12)}`;
       manifest.metadata.labels['app.kubernetes.io/component'] = 'sandbox-hydrate';
       manifest.metadata.labels['aidevos-open.phase'] = 'hydrate';
+      manifest.metadata.labels['aidevos.io/role'] = 'hydrate';
       manifest.spec.template.metadata.labels['app.kubernetes.io/component'] = 'sandbox-hydrate';
       manifest.spec.template.metadata.labels['aidevos-open.phase'] = 'hydrate';
+      manifest.spec.template.metadata.labels['aidevos.io/role'] = 'hydrate';
       const hydrateContainer = manifest.spec.template.spec.containers[0];
       if (!hydrateContainer) throw new Error('Hydrate Job manifest is missing its sandbox container');
       hydrateContainer.command = [
@@ -649,14 +652,17 @@ function terminatedExitCode(containerStatuses: K8sContainerStatus[] = []): numbe
 
 /**
  * Production Kubernetes Batch/v1 & Core/v1 REST transport.
- * Uses an explicit bearer token when supplied and otherwise loads the
- * in-cluster ServiceAccount token automatically.
+ * Uses an explicit bearer token when supplied and otherwise reloads the
+ * projected in-cluster ServiceAccount token before it expires or after HTTP 401.
  */
 export class K8sHttpApiTransport implements K8sTransport {
   private readonly apiServerUrl: string;
-  private readonly bearerToken: string;
+  private readonly staticBearerToken?: string;
+  private readonly serviceAccountTokenPath: string;
   private readonly pollIntervalMs: number;
   private readonly fetchImpl: typeof fetch;
+  private serviceAccountToken = '';
+  private serviceAccountTokenExpiresAt = 0;
 
   constructor(options: K8sHttpApiTransportOptions = {}) {
     const host = process.env.KUBERNETES_SERVICE_HOST;
@@ -666,12 +672,9 @@ export class K8sHttpApiTransport implements K8sTransport {
       process.env.K8S_API_SERVER ??
       (host ? `https://${host}:${port}` : 'https://kubernetes.default.svc')
     ).replace(/\/+$/, '');
-    this.bearerToken =
-      options.bearerToken ??
-      process.env.K8S_BEARER_TOKEN ??
-      readServiceAccountToken(
-        options.serviceAccountTokenPath ?? IN_CLUSTER_SERVICE_ACCOUNT_TOKEN_PATH,
-      );
+    this.staticBearerToken = options.bearerToken ?? process.env.K8S_BEARER_TOKEN;
+    this.serviceAccountTokenPath =
+      options.serviceAccountTokenPath ?? IN_CLUSTER_SERVICE_ACCOUNT_TOKEN_PATH;
     this.pollIntervalMs = options.pollIntervalMs ?? 1500;
     const useCaAwareFetch = options.fetchImpl === undefined && this.apiServerUrl.startsWith('https://');
     const caCertPem = useCaAwareFetch
@@ -687,20 +690,49 @@ export class K8sHttpApiTransport implements K8sTransport {
         : fetch);
   }
 
-  private headers(): Record<string, string> {
+  private async headers(forceServiceAccountTokenReload = false): Promise<Record<string, string>> {
+    const bearerToken =
+      this.staticBearerToken ?? this.currentServiceAccountToken(forceServiceAccountTokenReload);
     return {
       accept: 'application/json',
       'content-type': 'application/json',
-      ...(this.bearerToken ? { authorization: `Bearer ${this.bearerToken}` } : {}),
+      ...(bearerToken ? { authorization: `Bearer ${bearerToken}` } : {}),
     };
   }
 
+  private currentServiceAccountToken(forceReload: boolean): string {
+    const cacheExpired = Date.now() >= this.serviceAccountTokenExpiresAt;
+    if (!forceReload && !cacheExpired && this.serviceAccountToken) {
+      return this.serviceAccountToken;
+    }
+
+    this.serviceAccountToken = readServiceAccountToken(this.serviceAccountTokenPath);
+    this.serviceAccountTokenExpiresAt = this.serviceAccountToken
+      ? Date.now() + SERVICE_ACCOUNT_TOKEN_TTL_MS
+      : 0;
+    return this.serviceAccountToken;
+  }
+
+  private async request(url: string, init: RequestInit = {}): Promise<Response> {
+    const send = async (forceServiceAccountTokenReload: boolean): Promise<Response> =>
+      await this.fetchImpl(url, {
+        ...init,
+        headers: await this.headers(forceServiceAccountTokenReload),
+      });
+
+    const response = await send(false);
+    if (response.status !== 401 || this.staticBearerToken !== undefined) {
+      return response;
+    }
+
+    return await send(true);
+  }
+
   async createJob(namespace: string, manifest: K8sJobManifest): Promise<{ jobName: string }> {
-    const response = await this.fetchImpl(
+    const response = await this.request(
       `${this.apiServerUrl}/apis/batch/v1/namespaces/${encodeURIComponent(namespace)}/jobs`,
       {
         method: 'POST',
-        headers: this.headers(),
         body: JSON.stringify(manifest),
       },
     );
@@ -720,11 +752,10 @@ export class K8sHttpApiTransport implements K8sTransport {
     const name = encodeURIComponent(jobName);
 
     for (let attempt = 0; attempt < 600; attempt += 1) {
-      const response = await this.fetchImpl(
+      const response = await this.request(
         `${this.apiServerUrl}/apis/batch/v1/namespaces/${ns}/jobs/${name}`,
         {
           method: 'GET',
-          headers: this.headers(),
         },
       );
       if (!response.ok) {
@@ -750,9 +781,9 @@ export class K8sHttpApiTransport implements K8sTransport {
 
       let logs = '';
       let podStatus: K8sPodStatus = {};
-      const podsResponse = await this.fetchImpl(
+      const podsResponse = await this.request(
         `${this.apiServerUrl}/api/v1/namespaces/${ns}/pods?labelSelector=${encodeURIComponent(`job-name=${jobName}`)}`,
-        { method: 'GET', headers: this.headers() },
+        { method: 'GET' },
       );
       if (podsResponse.ok) {
         const pods = (await podsResponse.json()) as {
@@ -767,9 +798,9 @@ export class K8sHttpApiTransport implements K8sTransport {
         podStatus = pod?.status ?? {};
         const podName = pod?.metadata?.name;
         if (podName) {
-          const logResponse = await this.fetchImpl(
+          const logResponse = await this.request(
             `${this.apiServerUrl}/api/v1/namespaces/${ns}/pods/${encodeURIComponent(podName)}/log`,
-            { method: 'GET', headers: this.headers() },
+            { method: 'GET' },
           );
           if (logResponse.ok) logs = await logResponse.text();
         }
@@ -799,9 +830,9 @@ export class K8sHttpApiTransport implements K8sTransport {
     namespace: string,
     labelSelector: string,
   ): Promise<Array<{ jobName: string; attemptKey: string }>> {
-    const response = await this.fetchImpl(
+    const response = await this.request(
       `${this.apiServerUrl}/apis/batch/v1/namespaces/${encodeURIComponent(namespace)}/jobs?labelSelector=${encodeURIComponent(labelSelector)}`,
-      { method: 'GET', headers: this.headers() },
+      { method: 'GET' },
     );
     if (!response.ok) return [];
 
@@ -822,9 +853,9 @@ export class K8sHttpApiTransport implements K8sTransport {
   }
 
   async deleteJob(namespace: string, jobName: string): Promise<void> {
-    await this.fetchImpl(
+    await this.request(
       `${this.apiServerUrl}/apis/batch/v1/namespaces/${encodeURIComponent(namespace)}/jobs/${encodeURIComponent(jobName)}?propagationPolicy=Background`,
-      { method: 'DELETE', headers: this.headers() },
+      { method: 'DELETE' },
     );
   }
 }
