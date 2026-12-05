@@ -16,10 +16,10 @@
    - `ALTER TABLE delivery_plan_items ADD COLUMN IF NOT EXISTS spec_run_id uuid REFERENCES runs(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS published_head_sha text, ADD COLUMN IF NOT EXISTS published_review_url text;`
    - `ALTER TABLE delivery_plans ALTER COLUMN initiated_by_user_id DROP NOT NULL;`
    - `ALTER TABLE delivery_plans ADD COLUMN IF NOT EXISTS initiated_by_subject text;`
-   - `CREATE TABLE IF NOT EXISTS daily_token_usage (org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE, usage_day date NOT NULL, tokens_used bigint NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (org_id, usage_day));`
-   - Enable `ALTER TABLE daily_token_usage ENABLE ROW LEVEL SECURITY;`, `ALTER TABLE daily_token_usage FORCE ROW LEVEL SECURITY;`, and create `org_isolation_daily_token_usage` policy using `org_id = current_setting('app.org_id', true)::uuid`.
+   - `CREATE TABLE IF NOT EXISTS daily_token_usage (org_id uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE, usage_day date NOT NULL, tokens_used bigint NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (org_id, usage_day));`
+   - Enable `ALTER TABLE daily_token_usage ENABLE ROW LEVEL SECURITY;`, `ALTER TABLE daily_token_usage FORCE ROW LEVEL SECURITY;`, create `org_isolation_daily_token_usage` policy using `org_id = NULLIF(current_setting('app.org_id', true), '')::uuid`, and include a conditional `DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aidevos_app') THEN GRANT SELECT, INSERT, UPDATE, DELETE ON daily_token_usage TO aidevos_app; END IF; END $$;` block matching `0009_oidc_pkce_states.sql`.
 3. **Update Schema Test (`packages/db/src/schema.test.ts`)**:
-   - Update `packages/db/src/schema.test.ts` to assert 33 domain tables across migrations `0001_initial.sql` through `0010_v031_hardening.sql`, including `FORCE ROW LEVEL SECURITY` on `daily_token_usage` and the new columns on `oidc_pkce_states`, `delivery_plan_items`, and `delivery_plans`.
+   - Update `packages/db/src/schema.test.ts` to assert 33 domain tables across migrations `0001_initial.sql` through `0010_v031_hardening.sql`, including `FORCE ROW LEVEL SECURITY` and `GRANT SELECT, INSERT, UPDATE, DELETE ON daily_token_usage TO aidevos_app` (using `.toContain(...)` or properly escaped regexes for parentheses).
 
 ## Target Paths
 - `packages/db/migrations/0010_v031_hardening.sql`
