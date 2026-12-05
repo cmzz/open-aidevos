@@ -1570,6 +1570,7 @@ export async function runWorkerOnce(options: {
           candidateBundlePath,
           candidateBundleDigest: claimed.candidateBundleDigest,
         });
+        makeTreeMode(workdir, true);
       }
 
       if (authorSpecDirectory) {

@@ -187,7 +187,7 @@ describe('documentation guards', () => {
     const productionValues = read('deploy/k8s/helm/aidevos-open/values.yaml');
     expect(
       productionValues.match(
-        /sandboxImage:\s*["']?ghcr\.io\/cmzz\/open-aidevos-sandbox-node:0\.3\.0["']?/g,
+        /sandboxImage:\s*["']?ghcr\.io\/cmzz\/open-aidevos-sandbox-node-codex:0\.3\.1["']?/g,
       ),
     ).toHaveLength(1);
 
@@ -420,13 +420,13 @@ describe('documentation guards', () => {
     ]);
 
     const chart = read('deploy/k8s/helm/aidevos-open/Chart.yaml');
-    expectAllToContain(chart, ['version: 0.3.0', 'appVersion: "0.3.0"']);
+    expectAllToContain(chart, ['version: 0.3.1', 'appVersion: "0.3.1"']);
 
     const productionValues = read('deploy/k8s/helm/aidevos-open/values.yaml');
     expectAllToContain(productionValues, [
-      'ghcr.io/cmzz/open-aidevos-control-plane:0.3.0',
-      'ghcr.io/cmzz/open-aidevos-worker:0.3.0',
-      'sandboxImage: "ghcr.io/cmzz/open-aidevos-sandbox-node:0.3.0"',
+      'ghcr.io/cmzz/open-aidevos-control-plane:0.3.1',
+      'ghcr.io/cmzz/open-aidevos-worker:0.3.1',
+      'sandboxImage: "ghcr.io/cmzz/open-aidevos-sandbox-node-codex:0.3.1"',
     ]);
 
     const kindValues = read('deploy/k8s/helm/aidevos-open/values-kind.yaml');
@@ -454,6 +454,7 @@ describe('documentation guards', () => {
     const sourceFiles = [
       ...listTypeScriptSourceFiles('apps/control-plane/src'),
       ...listTypeScriptSourceFiles('apps/web/src'),
+      ...listTypeScriptSourceFiles('apps/worker/src'),
     ];
     expect(sourceFiles.length).toBeGreaterThan(0);
     for (const path of sourceFiles) {
