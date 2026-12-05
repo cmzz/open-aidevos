@@ -1,5 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createRetryingFetchClient,
   type ForgeHttpClient,
@@ -7,7 +12,9 @@ import {
   GiteaForgeAdapter,
   GitHubForgeAdapter,
   GitLabForgeAdapter,
+  pushCandidateBundleBytesExact,
   pushCandidateBundleExact,
+  pushCandidateBundleFromStoreExact,
   resolveGitHubApiBase,
   resolveGitLabApiBase,
 } from './index.js';
@@ -1775,5 +1782,171 @@ describe('Forge production hardening', () => {
     expect(requests).toEqual([
       'https://gitlab.corp.internal/api/v4/projects/platform%2Fcore/members/all/77',
     ]);
+  });
+});
+
+describe('candidate bundle object-store transport', () => {
+  function git(cwd: string, args: string[]): string {
+    return execFileSync(
+      'git',
+      [
+        '-c',
+        'safe.directory=*',
+        '-c',
+        'core.hooksPath=/dev/null',
+        '-c',
+        'user.name=aidevos-open-test',
+        '-c',
+        'user.email=test@aidevos-open.local',
+        ...args,
+      ],
+      {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    ).trim();
+  }
+
+  function createBundleFixture(rootDir: string) {
+    const sourceDir = path.join(rootDir, 'source');
+    const remoteDir = path.join(rootDir, 'remote.git');
+    fs.mkdirSync(sourceDir, { recursive: true });
+    git(sourceDir, ['init', '-b', 'main']);
+    fs.writeFileSync(path.join(sourceDir, 'README.md'), 'candidate\n');
+    git(sourceDir, ['add', '-A']);
+    git(sourceDir, ['commit', '--no-gpg-sign', '-m', 'candidate']);
+    const headSha = git(sourceDir, ['rev-parse', 'HEAD']);
+    const bundlePath = path.join(rootDir, 'candidate.bundle');
+    git(sourceDir, ['bundle', 'create', bundlePath, 'HEAD']);
+    git(rootDir, ['init', '--bare', remoteDir]);
+    const bundleBytes = fs.readFileSync(bundlePath);
+    const bundleDigest = crypto.createHash('sha256').update(bundleBytes).digest('hex');
+    return { sourceDir, remoteDir, bundlePath, bundleBytes, bundleDigest, headSha };
+  }
+
+  it('pushes resolved bytes only after exact digest and HEAD verification', async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-forge-bundle-'));
+    try {
+      const fixture = createBundleFixture(rootDir);
+      const remoteRef = 'refs/heads/ai-delivery/org/run/g1';
+      const resolver = vi.fn(async () => fixture.bundleBytes);
+
+      await pushCandidateBundleFromStoreExact({
+        bundleUri: 's3://candidate-store/bundles/run-g1.bundle',
+        remoteUrl: fixture.remoteDir,
+        remoteRef,
+        expectedRemoteSha: null,
+        expectedHeadSha: fixture.headSha,
+        expectedBundleDigest: fixture.bundleDigest,
+        bundleResolver: resolver,
+      });
+
+      expect(resolver).toHaveBeenCalledWith(
+        's3://candidate-store/bundles/run-g1.bundle',
+        fixture.bundleDigest,
+      );
+      expect(git(rootDir, ['--git-dir', fixture.remoteDir, 'rev-parse', remoteRef])).toBe(
+        fixture.headSha,
+      );
+
+      expect(() =>
+        pushCandidateBundleBytesExact({
+          bundleBytes: fixture.bundleBytes,
+          remoteUrl: fixture.remoteDir,
+          remoteRef: 'refs/heads/ai-delivery/org/run/bad-digest',
+          expectedRemoteSha: null,
+          expectedHeadSha: fixture.headSha,
+          expectedBundleDigest: '0'.repeat(64),
+        }),
+      ).toThrow(/bundle digest mismatch/i);
+
+      expect(() =>
+        pushCandidateBundleBytesExact({
+          bundleBytes: fixture.bundleBytes,
+          remoteUrl: fixture.remoteDir,
+          remoteRef: 'refs/heads/ai-delivery/org/run/bad-head',
+          expectedRemoteSha: null,
+          expectedHeadSha: 'b'.repeat(40),
+          expectedBundleDigest: fixture.bundleDigest,
+        }),
+      ).toThrow(/bundle HEAD mismatch/i);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed for non-file bundles without a resolver', async () => {
+    await expect(
+      pushCandidateBundleFromStoreExact({
+        bundleUri: 's3://candidate-store/bundles/run-g1.bundle',
+        remoteUrl: '/tmp/unused-remote.git',
+        remoteRef: 'refs/heads/ai-delivery/org/run/g1',
+        expectedRemoteSha: null,
+        expectedHeadSha: 'a'.repeat(40),
+        expectedBundleDigest: '0'.repeat(64),
+      }),
+    ).rejects.toThrow(/bundle resolver missing/i);
+  });
+
+  it('uses an s3 bundle resolver in GitHubForgeAdapter.pushExact', async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-forge-adapter-'));
+    try {
+      const fixture = createBundleFixture(rootDir);
+      const gitConfigPath = path.join(rootDir, 'gitconfig');
+      fs.writeFileSync(
+        gitConfigPath,
+        [
+          `[url "${pathToFileURL(fixture.remoteDir).href}"]`,
+          '    insteadOf = https://github.com/acme/app.git',
+          '',
+        ].join('\n'),
+      );
+      vi.stubEnv('GIT_CONFIG_GLOBAL', gitConfigPath);
+      vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+
+      const resolver = vi.fn(async () => fixture.bundleBytes);
+      const http: ForgeHttpClient = {
+        request: async () => ({ status: 404, json: null }),
+      };
+      const adapter = new GitHubForgeAdapter(
+        'github',
+        async () => 'unused-token',
+        http,
+        resolver,
+      );
+
+      await adapter.pushExact({
+        repo: { forgeKind: 'github', instance: 'github.com', id: 'acme/app' },
+        ref: 'refs/heads/ai-delivery/acme/run/g1',
+        expected: null,
+        head: fixture.headSha,
+        candidate: {
+          digest: fixture.bundleDigest,
+          uri: 's3://candidate-store/bundles/run-g1.bundle',
+        },
+        credential: {
+          handleId: 'credential-1',
+          scope: 'push',
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          token: 'forge-token',
+        },
+      });
+
+      expect(resolver).toHaveBeenCalledWith(
+        's3://candidate-store/bundles/run-g1.bundle',
+        fixture.bundleDigest,
+      );
+      expect(
+        git(rootDir, [
+          '--git-dir',
+          fixture.remoteDir,
+          'rev-parse',
+          'refs/heads/ai-delivery/acme/run/g1',
+        ]),
+      ).toBe(fixture.headSha);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
   });
 });

@@ -1,14 +1,27 @@
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { CoderBackendName, SandboxProvider } from '@aidevos-open/contracts';
+import { fileURLToPath } from 'node:url';
+import type {
+  CoderBackendName,
+  ForgeKind,
+  SandboxProvider,
+} from '@aidevos-open/contracts';
 import {
   buildFreshContextCliPlan,
   evaluateCrossModelGate,
   parseCrossModelReview,
 } from '@aidevos-open/coder';
-import { extractCanonicalGitDiff } from '@aidevos-open/evidence';
+import {
+  extractCanonicalGitDiff,
+  FileSystemObjectStore,
+  S3CompatibleObjectStore,
+  type ObjectStore,
+  type StoredObjectRef,
+} from '@aidevos-open/evidence';
 import { buildGatewayRuntimeEnv } from '@aidevos-open/llm-gateway';
 import { DEFAULT_HEARTBEAT_SECONDS, DEFAULT_LEASE_SECONDS } from '@aidevos-open/orchestration';
 import {
@@ -70,6 +83,7 @@ export interface WorkerRuntimeConfig {
   controlPlaneUrl: string;
   workerAuthToken?: string;
   objectStoreRoot: string;
+  mirrorRoot?: string;
   workspaceRoot?: string;
   sandboxProviderKind?: 'docker' | 'kubernetes' | 'kata';
   sandboxImage: string;
@@ -98,6 +112,191 @@ export type SpecAuthoringMissionInput = Omit<
 > & {
   previousFailureFeedback?: PreviousFailureFeedback[];
 };
+
+export type ManagedBareMirrorSync = (input: {
+  mirrorRoot: string;
+  forgeKind: ForgeKind;
+  forgeInstance: string;
+  forgeRepoId: string;
+  defaultBranch?: string;
+  token?: string;
+  remoteUrlOverride?: string;
+}) => {
+  mirrorDir: string;
+  remoteUrl: string;
+  headSha: string;
+};
+
+export interface WorkerObjectStoreConfig {
+  objectStoreRoot: string;
+}
+
+export interface WorkerSourceRepoInput {
+  project: {
+    forgeKind?: string;
+    forgeInstance?: string;
+    forgeRepoId?: string;
+    localRepoPath?: string;
+  } | null;
+  mirrorRoot?: string;
+  defaultBranch?: string;
+  token?: string;
+  remoteUrlOverride?: string;
+  syncManagedBareMirror?: ManagedBareMirrorSync;
+}
+
+export function createWorkerObjectStore(
+  config: WorkerObjectStoreConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): S3CompatibleObjectStore | FileSystemObjectStore {
+  const endpoint = env.OBJECT_STORE_ENDPOINT?.trim();
+  const bucket = env.OBJECT_STORE_BUCKET?.trim();
+  const accessKeyId = env.OBJECT_STORE_ACCESS_KEY?.trim();
+  const secretAccessKey = env.OBJECT_STORE_SECRET_KEY?.trim();
+
+  if (endpoint && bucket && accessKeyId && secretAccessKey) {
+    return new S3CompatibleObjectStore({
+      endpoint,
+      bucket,
+      region: env.OBJECT_STORE_REGION?.trim() || 'us-east-1',
+      accessKeyId,
+      secretAccessKey,
+    });
+  }
+
+  return new FileSystemObjectStore(config.objectStoreRoot);
+}
+
+export async function uploadCandidateBundle(
+  store: ObjectStore,
+  runId: string,
+  generation: number,
+  bundlePath: string,
+): Promise<StoredObjectRef> {
+  if (!runId.trim()) {
+    throw new Error('Candidate bundle upload requires runId');
+  }
+  if (!Number.isInteger(generation) || generation < 1) {
+    throw new Error('Candidate bundle upload requires a positive integer generation');
+  }
+
+  const bundleBytes = fs.readFileSync(bundlePath);
+  const bundleDigest = crypto
+    .createHash('sha256')
+    .update(bundleBytes)
+    .digest('hex');
+  const stored = await store.putBytes(
+    `bundles/${runId}-g${generation}.bundle`,
+    bundleBytes,
+  );
+  if (stored.sha256 !== bundleDigest || stored.sizeBytes !== bundleBytes.byteLength) {
+    throw new Error(
+      `Candidate bundle upload verification failed for ${stored.uri}`,
+    );
+  }
+
+  return {
+    uri: stored.uri,
+    sha256: bundleDigest,
+    sizeBytes: bundleBytes.byteLength,
+  };
+}
+
+export async function materializeCandidateBundle(
+  store: ObjectStore,
+  bundleUri: string,
+  bundleDigest: string,
+  targetPath: string,
+): Promise<void> {
+  const bundleBytes = await store.getBytes(bundleUri, bundleDigest);
+  const actualDigest = crypto
+    .createHash('sha256')
+    .update(bundleBytes)
+    .digest('hex');
+  if (actualDigest !== bundleDigest) {
+    throw new Error(
+      `Candidate bundle digest mismatch for ${bundleUri}: expected ${bundleDigest}, got ${actualDigest}`,
+    );
+  }
+
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.writeFileSync(targetPath, bundleBytes, { mode: 0o600 });
+  fs.chmodSync(targetPath, 0o600);
+}
+
+function resolveForgeKind(value: string | undefined): ForgeKind {
+  if (
+    value === 'github' ||
+    value === 'ghe' ||
+    value === 'gitlab' ||
+    value === 'gitea'
+  ) {
+    return value;
+  }
+  throw new Error(`Unsupported worker source forge kind: ${value ?? 'missing'}`);
+}
+
+function loadManagedBareMirrorSync(): ManagedBareMirrorSync {
+  const require = createRequire(import.meta.url);
+  const candidates = [
+    '@aidevos-open/forge',
+    fileURLToPath(
+      new URL(
+        '../../../node_modules/.pnpm/node_modules/@aidevos-open/forge/dist/index.js',
+        import.meta.url,
+      ),
+    ),
+    fileURLToPath(
+      new URL('../../../packages/forge/dist/index.js', import.meta.url),
+    ),
+  ];
+
+  for (const candidate of candidates) {
+    try {
+      const forgeModule = require(candidate) as {
+        syncManagedBareMirror?: ManagedBareMirrorSync;
+      };
+      if (forgeModule.syncManagedBareMirror) {
+        return forgeModule.syncManagedBareMirror;
+      }
+    } catch {
+    }
+  }
+
+  throw new Error('Managed bare mirror sync is unavailable (fail-closed)');
+}
+
+export function resolveWorkerSourceRepo(
+  input: WorkerSourceRepoInput,
+): string {
+  const localRepoPath = input.project?.localRepoPath;
+  if (localRepoPath && fs.existsSync(localRepoPath)) {
+    return localRepoPath;
+  }
+
+  const project = input.project;
+  if (!project?.forgeKind || !project.forgeInstance || !project.forgeRepoId) {
+    throw new Error(
+      'Project localRepoPath is unavailable and managed mirror coordinates are incomplete',
+    );
+  }
+  if (!input.mirrorRoot) {
+    throw new Error('mirrorRoot is required for worker managed mirror sync');
+  }
+
+  const syncManagedBareMirror =
+    input.syncManagedBareMirror ?? loadManagedBareMirrorSync();
+  const syncedMirror = syncManagedBareMirror({
+    mirrorRoot: input.mirrorRoot,
+    forgeKind: resolveForgeKind(project.forgeKind),
+    forgeInstance: project.forgeInstance,
+    forgeRepoId: project.forgeRepoId,
+    defaultBranch: input.defaultBranch,
+    token: input.token,
+    remoteUrlOverride: input.remoteUrlOverride,
+  });
+  return syncedMirror.mirrorDir;
+}
 
 export interface ClaimedPayload {
   run: {
@@ -159,6 +358,7 @@ export interface ClaimedPayload {
     localRepoPath?: string;
   } | null;
   candidateBundleUri: string | null;
+  candidateBundleDigest?: string;
   previousFailureFeedback?: PreviousFailureFeedback[];
   issueSnapshot?: unknown;
   triageReport?: unknown;
@@ -384,6 +584,9 @@ export function buildSpecAuthoringMissionPrompt(input: SpecAuthoringMissionInput
 export const buildAuthorSpecMissionPrompt = buildSpecAuthoringMissionPrompt;
 
 export function loadWorkerConfig(): WorkerRuntimeConfig {
+  const objectStoreRoot = path.resolve(
+    process.env.OBJECT_STORE_ROOT ?? './.local-objects',
+  );
   const providerEnv = process.env.SANDBOX_PROVIDER;
   const sandboxProviderKind =
     providerEnv === 'kubernetes' || providerEnv === 'kata' ? providerEnv : 'docker';
@@ -391,7 +594,10 @@ export function loadWorkerConfig(): WorkerRuntimeConfig {
     workerId: process.env.WORKER_ID ?? `worker-${process.pid}`,
     controlPlaneUrl: process.env.CONTROL_PLANE_URL ?? 'http://127.0.0.1:4100',
     workerAuthToken: process.env.WORKER_AUTH_TOKEN,
-    objectStoreRoot: path.resolve(process.env.OBJECT_STORE_ROOT ?? './.local-objects'),
+    objectStoreRoot,
+    mirrorRoot: path.resolve(
+      process.env.MIRROR_ROOT ?? path.join(objectStoreRoot, 'mirrors'),
+    ),
     workspaceRoot: process.env.SANDBOX_WORKSPACE_ROOT
       ? path.resolve(process.env.SANDBOX_WORKSPACE_ROOT)
       : undefined,
@@ -474,32 +680,49 @@ export function restorePreviousGenerationCandidate(input: {
   runId: string;
   generation: number;
   baseSha: string;
+  candidateBundlePath?: string;
+  candidateBundleDigest?: string;
 }): boolean {
   if (input.generation <= 1) return false;
 
-  const bundlesDir = path.join(input.objectStoreRoot, 'bundles');
-  if (!fs.existsSync(bundlesDir)) return false;
+  let bundlePath = input.candidateBundlePath;
+  if (!bundlePath) {
+    const bundlesDir = path.join(input.objectStoreRoot, 'bundles');
+    if (!fs.existsSync(bundlesDir)) return false;
 
-  const bundlePrefix = `${input.runId}-g${input.generation - 1}-e`;
-  const bundleSuffix = '.bundle';
-  const previousBundles = fs
-    .readdirSync(bundlesDir, { withFileTypes: true })
-    .flatMap((entry) => {
-      if (!entry.isFile() || !entry.name.startsWith(bundlePrefix) || !entry.name.endsWith(bundleSuffix)) {
-        return [];
-      }
+    const bundlePrefix = `${input.runId}-g${input.generation - 1}-e`;
+    const bundleSuffix = '.bundle';
+    const previousBundles = fs
+      .readdirSync(bundlesDir, { withFileTypes: true })
+      .flatMap((entry) => {
+        if (!entry.isFile() || !entry.name.startsWith(bundlePrefix) || !entry.name.endsWith(bundleSuffix)) {
+          return [];
+        }
 
-      const leaseEpochText = entry.name.slice(bundlePrefix.length, -bundleSuffix.length);
-      if (!/^\d+$/.test(leaseEpochText)) return [];
+        const leaseEpochText = entry.name.slice(bundlePrefix.length, -bundleSuffix.length);
+        if (!/^\d+$/.test(leaseEpochText)) return [];
 
-      return [{ fileName: entry.name, leaseEpoch: Number(leaseEpochText) }];
-    })
-    .sort((left, right) => right.leaseEpoch - left.leaseEpoch);
+        return [{ fileName: entry.name, leaseEpoch: Number(leaseEpochText) }];
+      })
+      .sort((left, right) => right.leaseEpoch - left.leaseEpoch);
 
-  const previousBundle = previousBundles[0];
-  if (!previousBundle) return false;
+    const previousBundle = previousBundles[0];
+    if (!previousBundle) return false;
+    bundlePath = path.join(bundlesDir, previousBundle.fileName);
+  }
 
-  const bundlePath = path.join(bundlesDir, previousBundle.fileName);
+  if (input.candidateBundleDigest) {
+    const actualDigest = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(bundlePath))
+      .digest('hex');
+    if (actualDigest !== input.candidateBundleDigest) {
+      throw new Error(
+        `Previous candidate bundle digest mismatch: expected ${input.candidateBundleDigest}, got ${actualDigest}`,
+      );
+    }
+  }
+
   runGit(input.workdir, ['fetch', bundlePath, 'HEAD']);
   try {
     runGit(input.workdir, ['merge-base', '--is-ancestor', input.baseSha, 'FETCH_HEAD']);
@@ -703,6 +926,7 @@ export async function runWorkerOnce(options: {
   config: WorkerRuntimeConfig;
   sandboxProvider: SandboxProvider;
   agentHandler?: AgentImplementationHook;
+  syncManagedBareMirror?: ManagedBareMirrorSync;
 }): Promise<{ processed: boolean; nodeKey?: string; status?: 'succeeded' | 'failed' }> {
   const { config, sandboxProvider } = options;
 
@@ -753,6 +977,38 @@ export async function runWorkerOnce(options: {
   await sendHeartbeat();
   const hbTimer = setInterval(() => void sendHeartbeat(), config.heartbeatSeconds * 1000);
   const scratchDir = makeScratchDir(config);
+  const objectStore = createWorkerObjectStore(config, process.env);
+
+  const resolveSourceRepo = () =>
+    resolveWorkerSourceRepo({
+      project,
+      mirrorRoot: config.mirrorRoot,
+      token: project?.forgeKind
+        ? process.env[`${project.forgeKind.toUpperCase()}_TOKEN`]
+        : undefined,
+      syncManagedBareMirror: options.syncManagedBareMirror,
+    });
+
+  const resolveCandidateBundlePath = async (targetPath: string) => {
+    if (!candidateBundleUri) {
+      throw new Error('Missing candidate bundle URI');
+    }
+    if (claimed.candidateBundleDigest) {
+      await materializeCandidateBundle(
+        objectStore,
+        candidateBundleUri,
+        claimed.candidateBundleDigest,
+        targetPath,
+      );
+      return targetPath;
+    }
+    if (candidateBundleUri.startsWith('file://')) {
+      return path.resolve(candidateBundleUri.slice('file://'.length));
+    }
+    throw new Error(
+      `Missing candidate bundle digest for non-file URI (fail-closed): ${candidateBundleUri}`,
+    );
+  };
 
   try {
     if (task.kind === 'agent') {
@@ -760,10 +1016,7 @@ export async function runWorkerOnce(options: {
       assertSupportedCoderBackend(task.input.implementerBackend);
       if (task.input.role === 'investigate') {
         task.input.readOnly = true;
-        const sourceRepo = project?.localRepoPath;
-        if (!sourceRepo || !fs.existsSync(sourceRepo)) {
-          throw new Error('Project localRepoPath missing for investigate checkout');
-        }
+        const sourceRepo = resolveSourceRepo();
 
         const workdir = path.join(scratchDir, 'worktree');
         execFileSync(
@@ -948,10 +1201,12 @@ export async function runWorkerOnce(options: {
 
       // Read-only cross-model review runs against the checked-out candidate bundle
       if (isReadOnlyReview) {
-        if (!candidateBundleUri || !candidateBundleUri.startsWith('file://') || !run.headSha) {
+        if (!candidateBundleUri || !run.headSha) {
           throw new Error('Missing candidate bundle URI or headSha for cross_review');
         }
-        const bundlePath = path.resolve(candidateBundleUri.slice('file://'.length));
+        const bundlePath = await resolveCandidateBundlePath(
+          path.join(scratchDir, 'cross-review.bundle'),
+        );
         const reviewDir = path.join(scratchDir, 'review');
         execFileSync('git', ['-c', 'core.hooksPath=/dev/null', 'clone', bundlePath, reviewDir], {
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -1067,10 +1322,7 @@ export async function runWorkerOnce(options: {
       }
 
       // Standard implementation agent task
-      const sourceRepo = project?.localRepoPath;
-      if (!sourceRepo || !fs.existsSync(sourceRepo)) {
-        throw new Error('Project localRepoPath missing for worker checkout');
-      }
+      const sourceRepo = resolveSourceRepo();
 
       const workdir = path.join(scratchDir, 'worktree');
       execFileSync(
@@ -1096,18 +1348,37 @@ export async function runWorkerOnce(options: {
         makeTreeMode(workdir, true);
       }
 
-      const reworkBaseRestored =
+      const shouldRestorePreviousCandidate =
         run.generation > 1 &&
         claimed.previousFailureFeedback !== undefined &&
-        claimed.previousFailureFeedback.length > 0
-          ? restorePreviousGenerationCandidate({
-              workdir,
-              objectStoreRoot: config.objectStoreRoot,
-              runId: run.id,
-              generation: run.generation,
-              baseSha: run.baseSha,
-            })
-          : false;
+        claimed.previousFailureFeedback.length > 0;
+      let reworkBaseRestored = false;
+      if (shouldRestorePreviousCandidate) {
+        let candidateBundlePath: string | undefined;
+        if (candidateBundleUri && claimed.candidateBundleDigest) {
+          candidateBundlePath = await resolveCandidateBundlePath(
+            path.join(scratchDir, 'previous-candidate.bundle'),
+          );
+        } else if (candidateBundleUri?.startsWith('file://')) {
+          candidateBundlePath = path.resolve(
+            candidateBundleUri.slice('file://'.length),
+          );
+        } else if (objectStore.kind === 's3') {
+          throw new Error(
+            'Previous candidate bundle URI and digest are required for S3 rework restoration',
+          );
+        }
+
+        reworkBaseRestored = restorePreviousGenerationCandidate({
+          workdir,
+          objectStoreRoot: config.objectStoreRoot,
+          runId: run.id,
+          generation: run.generation,
+          baseSha: run.baseSha,
+          candidateBundlePath,
+          candidateBundleDigest: claimed.candidateBundleDigest,
+        });
+      }
 
       if (authorSpecDirectory) {
         makeTreeMode(authorSpecDirectory, true);
@@ -1292,11 +1563,14 @@ export async function runWorkerOnce(options: {
         ]);
       }
 
-      const bundlePath = path.join(
-        config.objectStoreRoot,
-        'bundles',
-        `${run.id}-g${run.generation}-e${task.leaseEpoch}.bundle`,
-      );
+      const bundlePath =
+        objectStore.kind === 'filesystem'
+          ? path.join(
+              config.objectStoreRoot,
+              'bundles',
+              `${run.id}-g${run.generation}-e${task.leaseEpoch}.bundle`,
+            )
+          : path.join(scratchDir, 'candidate.bundle');
       const bundle = exportCleanCandidateBundle({
         workdir,
         baseSha: run.baseSha,
@@ -1309,6 +1583,16 @@ export async function runWorkerOnce(options: {
       });
 
       if (leaseLost) return { processed: true, nodeKey: task.nodeKey, status: 'failed' };
+
+      const uploadedBundle = await uploadCandidateBundle(
+        objectStore,
+        run.id,
+        run.generation,
+        bundle.bundlePath,
+      );
+      if (uploadedBundle.sha256 !== bundle.bundleDigest) {
+        throw new Error('Uploaded candidate bundle digest mismatch');
+      }
 
       await fetch(`${config.controlPlaneUrl}/api/v1/worker/complete`, {
         method: 'POST',
@@ -1324,8 +1608,8 @@ export async function runWorkerOnce(options: {
           headSha: bundle.headSha,
           diffSha: diff.diffSha,
           unifiedDiff: diff.unifiedDiff,
-          bundleDigest: bundle.bundleDigest,
-          bundleUri: `file://${bundle.bundlePath}`,
+          bundleDigest: uploadedBundle.sha256,
+          bundleUri: uploadedBundle.uri,
           output: {
             changedFiles: bundle.changedFiles,
             backend: task.input.backend ?? 'demo',
@@ -1339,10 +1623,7 @@ export async function runWorkerOnce(options: {
 
     if (task.kind === 'script') {
       if (task.input.role === 'repro') {
-        const sourceRepo = project?.localRepoPath;
-        if (!sourceRepo || !fs.existsSync(sourceRepo)) {
-          throw new Error('Project localRepoPath missing for repro checkout');
-        }
+        const sourceRepo = resolveSourceRepo();
 
         const reproDir = path.join(scratchDir, 'repro');
         execFileSync(
@@ -1438,11 +1719,13 @@ export async function runWorkerOnce(options: {
       }
 
       if (task.input.role === 'lint_spec') {
-        if (!candidateBundleUri || !candidateBundleUri.startsWith('file://') || !run.headSha) {
+        if (!candidateBundleUri || !run.headSha) {
           throw new Error('Missing candidate bundle URI or headSha for lint_spec');
         }
 
-        const bundlePath = path.resolve(candidateBundleUri.slice('file://'.length));
+        const bundlePath = await resolveCandidateBundlePath(
+          path.join(scratchDir, 'lint-spec.bundle'),
+        );
         const verifyDir = path.join(scratchDir, 'verify');
         execFileSync(
           'git',
@@ -1580,10 +1863,12 @@ export async function runWorkerOnce(options: {
         };
       }
 
-      if (!candidateBundleUri || !candidateBundleUri.startsWith('file://') || !run.headSha) {
+      if (!candidateBundleUri || !run.headSha) {
         throw new Error('Missing candidate bundle URI or headSha for verification');
       }
-      const bundlePath = path.resolve(candidateBundleUri.slice('file://'.length));
+      const bundlePath = await resolveCandidateBundlePath(
+        path.join(scratchDir, 'verification.bundle'),
+      );
       const verifyDir = path.join(scratchDir, 'verify');
       execFileSync('git', ['-c', 'safe.directory=*', '-c', 'core.hooksPath=/dev/null', 'clone', bundlePath, verifyDir], {
         stdio: ['ignore', 'pipe', 'pipe'],

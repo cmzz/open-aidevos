@@ -23,7 +23,10 @@ import type {
   SetIssueLabelsInput,
   UpsertIssueCommentInput,
 } from '@aidevos-open/contracts';
-import { pushCandidateBundleExact } from './git-push.js';
+import {
+  pushCandidateBundleFromStoreExact,
+  type CandidateBundleResolver,
+} from './git-push.js';
 
 export interface ForgeHttpRequest {
   url: string;
@@ -883,6 +886,7 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
     kind: 'github' | 'ghe',
     tokenResolver: (repo: RepoRef) => Promise<string>,
     http: ForgeHttpClient = defaultFetchClient,
+    private readonly bundleResolver?: CandidateBundleResolver,
   ) {
     this.kind = kind;
     this.tokenResolver = tokenResolver;
@@ -954,12 +958,14 @@ export class GitHubForgeAdapter implements GitForgeAdapter {
     const host = /^https?:\/\//.test(input.repo.instance)
       ? input.repo.instance.replace(/\/+$/, '')
       : `https://${input.repo.instance.replace(/\/+$/, '')}`;
-    pushCandidateBundleExact({
+    await pushCandidateBundleFromStoreExact({
       bundleUri: input.candidate.uri,
       remoteUrl: `${host}/${input.repo.id}.git`,
       remoteRef: input.ref,
       expectedRemoteSha: current,
       expectedHeadSha: input.head,
+      expectedBundleDigest: input.candidate.digest,
+      bundleResolver: this.bundleResolver,
       username: 'x-access-token',
       token: input.credential.token,
     });
@@ -1349,6 +1355,7 @@ export class GitLabForgeAdapter implements GitForgeAdapter {
   constructor(
     tokenResolver: (repo: RepoRef) => Promise<string>,
     http: ForgeHttpClient = defaultFetchClient,
+    private readonly bundleResolver?: CandidateBundleResolver,
   ) {
     this.tokenResolver = tokenResolver;
     this.http = http;
@@ -1416,12 +1423,14 @@ export class GitLabForgeAdapter implements GitForgeAdapter {
     const host = /^https?:\/\//.test(input.repo.instance)
       ? input.repo.instance.replace(/\/+$/, '')
       : `https://${input.repo.instance.replace(/\/+$/, '')}`;
-    pushCandidateBundleExact({
+    await pushCandidateBundleFromStoreExact({
       bundleUri: input.candidate.uri,
       remoteUrl: `${host}/${input.repo.id}.git`,
       remoteRef: input.ref,
       expectedRemoteSha: current,
       expectedHeadSha: input.head,
+      expectedBundleDigest: input.candidate.digest,
+      bundleResolver: this.bundleResolver,
       username: 'oauth2',
       token: input.credential.token,
     });
@@ -1788,6 +1797,7 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
   constructor(
     tokenResolver: (repo: RepoRef) => Promise<string>,
     http: ForgeHttpClient = defaultFetchClient,
+    private readonly bundleResolver?: CandidateBundleResolver,
   ) {
     this.tokenResolver = tokenResolver;
     this.http = http;
@@ -1848,12 +1858,14 @@ export class GiteaForgeAdapter implements GitForgeAdapter {
     const host = /^https?:\/\//.test(input.repo.instance)
       ? input.repo.instance.replace(/\/+$/, '')
       : `http://${input.repo.instance.replace(/\/+$/, '')}`;
-    pushCandidateBundleExact({
+    await pushCandidateBundleFromStoreExact({
       bundleUri: input.candidate.uri,
       remoteUrl: `${host}/${input.repo.id}.git`,
       remoteRef: input.ref,
       expectedRemoteSha: current,
       expectedHeadSha: input.head,
+      expectedBundleDigest: input.candidate.digest,
+      bundleResolver: this.bundleResolver,
       username: process.env.GITEA_USERNAME ?? input.repo.id.split('/')[0] ?? 'demo',
       token: input.credential.token,
     });
