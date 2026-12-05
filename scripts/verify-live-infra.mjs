@@ -1,5 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createDbPool, PgOrchestrationRepository, runMigrations, withOrgTransaction } from '../packages/db/dist/index.js';
 import { DockerSandboxProvider, reapOrphanSandboxes } from '../packages/sandbox/dist/index.js';
 
@@ -7,6 +10,21 @@ const PG_CONTAINER = `aidevos-open-live-pg-${Date.now()}`;
 const PG_PORT = 55499;
 const ADMIN_URL = `postgres://aidevos:aidevos@127.0.0.1:${PG_PORT}/aidevos_open`;
 const APP_URL = `postgres://aidevos_app:aidevos_app@127.0.0.1:${PG_PORT}/aidevos_open`;
+const MIGRATIONS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../packages/db/migrations');
+const expectedMigrations = fs.readdirSync(MIGRATIONS_DIR)
+  .filter((file) => file.endsWith('.sql'))
+  .sort()
+  .map((file) => file.replace(/\.sql$/, ''));
+const requiredMigrations = [
+  '0001_initial',
+  '0002_runtime_hardening',
+  '0003_issue_intake',
+  '0004_accounts_and_settings',
+  '0005_review_comments',
+  '0006_product_topology',
+  '0007_requirement_delivery',
+  '0008_delivery_plans',
+];
 
 function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
@@ -58,20 +76,20 @@ async function main() {
       CREATE ROLE aidevos_app LOGIN PASSWORD 'aidevos_app' NOSUPERUSER NOBYPASSRLS;
     `);
 
-    // 2. Apply all five migrations & verify idempotency
+    // 2. Apply all discovered migrations & verify idempotency.
+    assert(
+      requiredMigrations.every((version) => expectedMigrations.includes(version)),
+      `Migration discovery must include ${requiredMigrations.join(', ')}`,
+    );
     const applied1 = await runMigrations(adminPool);
     assert(
-      applied1.length === 5 &&
-        applied1[0] === '0001_initial' &&
-        applied1[1] === '0002_runtime_hardening' &&
-        applied1[2] === '0003_issue_intake' &&
-        applied1[3] === '0004_accounts_and_settings' &&
-        applied1[4] === '0005_review_comments',
-      `Expected all five migrations applied, got ${applied1}`,
+      applied1.length === expectedMigrations.length &&
+        applied1.every((version, index) => version === expectedMigrations[index]),
+      `Expected discovered migrations ${expectedMigrations}, got ${applied1}`,
     );
     const applied2 = await runMigrations(adminPool);
     assert(applied2.length === 0, 'Second migration pass must be idempotent no-op');
-    console.log('[live-verify] PASS: All five migrations and app-role grants applied cleanly & idempotently');
+    console.log('[live-verify] PASS: All discovered migrations and app-role grants applied cleanly & idempotently');
 
     // 3. Use the non-superuser role without BYPASSRLS to prove true RLS isolation
     appPool = createDbPool(APP_URL);
@@ -117,7 +135,42 @@ async function main() {
     assert(visibleToA.length === 1 && visibleToA[0] === projA, `RLS leak! Org A saw ${visibleToA}`);
     console.log('[live-verify] PASS: PostgreSQL RLS strictly isolates Org A vs Org B under NOBYPASSRLS role');
 
-    // 4. Verify issue_intakes RLS isolation under the NOBYPASSRLS app role
+    // 4. Verify product topology RLS isolation under the NOBYPASSRLS app role.
+    const productA = crypto.randomUUID();
+    const productB = crypto.randomUUID();
+    await withOrgTransaction(appPool, orgA, async (c) => {
+      await c.query(
+        `INSERT INTO products (org_id, id, slug, name)
+         VALUES ($1,$2,'product-a','Product A')`,
+        [orgA, productA],
+      );
+    });
+    await withOrgTransaction(appPool, orgB, async (c) => {
+      await c.query(
+        `INSERT INTO products (org_id, id, slug, name)
+         VALUES ($1,$2,'product-b','Product B')`,
+        [orgB, productB],
+      );
+    });
+    const visibleProductsToA = await withOrgTransaction(appPool, orgA, async (c) => {
+      const res = await c.query(`SELECT id FROM products`);
+      return res.rows.map((row) => row.id);
+    });
+    const visibleProductsToB = await withOrgTransaction(appPool, orgB, async (c) => {
+      const res = await c.query(`SELECT id FROM products`);
+      return res.rows.map((row) => row.id);
+    });
+    assert(
+      visibleProductsToA.length === 1 && visibleProductsToA[0] === productA,
+      `Product RLS leak! Org A saw ${visibleProductsToA}`,
+    );
+    assert(
+      visibleProductsToB.length === 1 && visibleProductsToB[0] === productB,
+      `Product RLS leak! Org B saw ${visibleProductsToB}`,
+    );
+    console.log('[live-verify] PASS: Product topology RLS strictly isolates Org A vs Org B under NOBYPASSRLS role');
+
+    // 5. Verify issue_intakes RLS isolation under the NOBYPASSRLS app role
     const issueA = crypto.randomUUID();
     const issueB = crypto.randomUUID();
     await withOrgTransaction(appPool, orgA, async (c) => {
@@ -146,7 +199,7 @@ async function main() {
     );
     console.log('[live-verify] PASS: issue_intakes RLS isolates Org A vs Org B under NOBYPASSRLS role');
 
-    // 5. Human review comments use forced org RLS and app-role upgrade grants
+    // 6. Human review comments use forced org RLS and app-role upgrade grants
     const reviewMeta = await adminPool.query(
       `SELECT relrowsecurity, relforcerowsecurity
        FROM pg_class
@@ -187,7 +240,7 @@ async function main() {
     );
     console.log('[live-verify] PASS: review_comments FORCE RLS and aidevos_app grants verified');
 
-    // 6. Account and PAT tables must enforce the same strict organization boundary
+    // 7. Account and PAT tables must enforce the same strict organization boundary
     const userA = crypto.randomUUID();
     const userB = crypto.randomUUID();
     await adminPool.query(
@@ -235,7 +288,7 @@ async function main() {
     );
     console.log('[live-verify] PASS: org_memberships and api_tokens RLS isolate organizations under NOBYPASSRLS role');
 
-    // 7. Append-only audit trigger check
+    // 8. Append-only audit trigger check
     await repo.appendAuditEvent({
       orgId: orgA,
       eventType: 'live_test_event',
@@ -252,7 +305,7 @@ async function main() {
     assert(mutationRejected, 'audit_events DELETE must be rejected by append-only trigger');
     console.log('[live-verify] PASS: Append-only trigger blocks audit_events mutation');
 
-    // 8. Real PgOrchestrationRepository run + FOR UPDATE SKIP LOCKED claim + lease fencing
+    // 9. Real PgOrchestrationRepository run + FOR UPDATE SKIP LOCKED claim + lease fencing
     const specId = crypto.randomUUID();
     const tplId = crypto.randomUUID();
     const runId = crypto.randomUUID();
@@ -334,7 +387,7 @@ async function main() {
     assert(staleRenew === false, 'Stale epoch lease renewal must be rejected');
     console.log('[live-verify] PASS: PgOrchestrationRepository claim + fenced lease renewal verified on Postgres 16');
 
-    // 9. Real DockerSandboxProvider hardened container (--network=none, uid=10001, zero secrets, 0 leaks)
+    // 10. Real DockerSandboxProvider hardened container (--network=none, uid=10001, zero secrets, 0 leaks)
     const workerId = `live-verify-${Date.now()}`;
     const docker = new DockerSandboxProvider({ workerId });
     const handle = await docker.start({

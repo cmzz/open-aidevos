@@ -15,6 +15,15 @@ Compile many deterministic `OpenSpec` contracts into verified, SHA-bound pull re
 - **Multi-Upstream LLM Gateway and Multi-CLI hardening**: `/routes/<routeId>/v1/*` with `codex`, `claude-code`, `opencode`, and `internal-cli`.
 - **Unified Helm Chart `0.2.0` & `verify:k8s-smoke`**: aligned `node:22-alpine` sandbox images, isolated Kubernetes network policy, and reproducible `kind` dry-run verification.
 
+## Current Schema (v0.3.0 Parity)
+
+The current **31-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`** is defined across 8 migrations, `0001_initial.sql` through `0008_delivery_plans.sql`.
+
+- `0006_product_topology.sql` adds Product Topology (`products`, `product_projects`, `product_repo_edges`).
+- `0007_requirement_delivery.sql` adds Immutable Requirement Delivery (`requirements`, `requirement_snapshots`, `requirement_confirmations`, `requirement_defects`, `requirement_comments`).
+- `0008_delivery_plans.sql` adds Cross-Repo Delivery Plans (`delivery_plans`, `delivery_plan_items`).
+- All product, requirement, and delivery-plan rows remain protected by strict organization-level `FORCE ROW LEVEL SECURITY`.
+
 ## Product tour
 
 ![Spec Intake](docs/assets/screen1-spec-intake.png)
