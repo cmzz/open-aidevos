@@ -89,6 +89,7 @@ export class PersistentRunLogStore {
   private readonly cache = new Map<string, CachedRunLogs>();
   private readonly objectUris = new Map<string, string>();
   private readonly pendingWrites = new Map<string, Promise<void>>();
+  private lastChunkTimestamp = 0;
 
   constructor(objectStore: ObjectStore, options: PersistentRunLogStoreOptions = {}) {
     this.objectStore = objectStore;
@@ -119,6 +120,9 @@ export class PersistentRunLogStore {
       if (this.pendingWrites.get(key) === write) {
         this.pendingWrites.delete(key);
       }
+    }
+    if (this.supportsChunkListing()) {
+      return (this.cache.get(key)?.entries ?? []).map((entry) => ({ ...entry }));
     }
     return this.getEntries(orgId, runId);
   }
@@ -152,15 +156,36 @@ export class PersistentRunLogStore {
     incoming: RunLogEntry[],
   ): Promise<void> {
     const key = cacheKey(orgId, runId);
-    const current = this.boundEntries(await this.readPersisted(orgId, runId));
-    const entries = [...current.entries, ...incoming.map((entry) => ({ ...entry }))];
-    const bounded = this.boundEntries(entries);
-    const objectKey = `${chunkPrefix(orgId, runId)}${Date.now()}-${crypto.randomBytes(4).toString('hex')}.json`;
+    const timestamp = Math.max(Date.now(), this.lastChunkTimestamp + 1);
+    this.lastChunkTimestamp = timestamp;
+    const objectKey = `${chunkPrefix(orgId, runId)}${timestamp}-${crypto.randomBytes(4).toString('hex')}.json`;
     const ref = await this.objectStore.putJson(objectKey, incoming.map((entry) => ({ ...entry })));
+    if (this.supportsChunkListing()) {
+      const cached = this.cache.get(key);
+      const bounded = this.boundEntries([
+        ...(cached?.entries ?? []),
+        ...incoming.map((entry) => ({ ...entry })),
+      ]);
+      this.objectUris.set(key, ref.uri);
+      this.cache.set(key, bounded);
+      this.evictCache();
+      return;
+    }
+    const current = this.boundEntries(await this.readPersisted(orgId, runId));
+    const bounded = this.boundEntries([
+      ...current.entries,
+      ...incoming.map((entry) => ({ ...entry })),
+    ]);
     await this.objectStore.putJson(logKey(orgId, runId), bounded.entries);
     this.objectUris.set(key, ref.uri);
     this.cache.set(key, bounded);
     this.evictCache();
+  }
+
+  private supportsChunkListing(): boolean {
+    const store = this.objectStore as ObjectStore & { listKeys?: (prefix: string) => Promise<string[]> };
+    if (typeof store.listKeys === 'function') return true;
+    return this.objectStore.kind === 'filesystem' && typeof (this.objectStore as unknown as { root?: unknown }).root === 'string';
   }
 
   private boundEntries(entries: RunLogEntry[]): CachedRunLogs {

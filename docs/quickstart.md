@@ -1,4 +1,4 @@
-# Quickstart (v0.3.0, 10-Minute Local Loop)
+# Quickstart (v0.3.1, 10-Minute Local Loop)
 
 ## Prerequisites
 
@@ -117,7 +117,7 @@ Set public default agent routing with `DEFAULT_AGENT_BACKEND=codex` and `DEFAULT
 
 ## Trigger Issue-to-OpenSpec authoring
 
-The local state store uses the 32-table PostgreSQL 16 schema across 9 migrations (`0001`–`0009`), including `issue_intakes` with `FORCE ROW LEVEL SECURITY`. Trigger the upstream `Issue -> Triage Card -> Grounded Draft OpenSpec PR -> 6 Offline Anti-Slop Gates -> Maintainer Merge -> Verified Code PR` loop with `enqueueSpecAuthoring: true` in the request body:
+The local state store uses the 33-table PostgreSQL 16 schema across 10 migrations (`0001`–`0010`), including `issue_intakes` with `FORCE ROW LEVEL SECURITY`. Migration `0010_v031_hardening.sql` adds durable `daily_token_usage`, `oidc_pkce_states.browser_binding_hash`, durable delivery plan pins, and nullable `delivery_plans.initiated_by_user_id`. Historical v0.3.0 used the 32-table PostgreSQL 16 schema across 9 migrations (`0001`–`0009`). Trigger the upstream `Issue -> Triage Card -> Grounded Draft OpenSpec PR -> 6 Offline Anti-Slop Gates -> Maintainer Merge -> Verified Code PR` loop with `enqueueSpecAuthoring: true` in the request body:
 
 ```http
 POST /api/v1/projects/:id/issue-intakes/:issueNumber/author-spec

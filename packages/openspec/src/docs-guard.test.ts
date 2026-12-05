@@ -416,7 +416,7 @@ describe('documentation guards', () => {
       'INSTALL_CLAUDE_CLI=false',
       'INSTALL_OPENCODE_CLI=false',
       'docker compose --profile sandbox-build build sandbox-image',
-      'docker pull ghcr.io/cmzz/open-aidevos-sandbox-node:0.3.0',
+      'docker pull ghcr.io/cmzz/open-aidevos-sandbox-node:0.3.1',
     ]);
 
     const chart = read('deploy/k8s/helm/aidevos-open/Chart.yaml');
@@ -434,10 +434,14 @@ describe('documentation guards', () => {
     expect(kindValues).not.toContain('open-aidevos-sandbox-node');
   });
 
-  it('guards v0.3.0 onboarding parity and public model source defaults', () => {
+  it('guards v0.3.1 onboarding parity and public model source defaults', () => {
     for (const path of ['README.md', 'docs/architecture.md', 'docs/quickstart.md']) {
       const documentation = read(path);
       expectAllToContain(documentation, [
+        'v0.3.1',
+        '33-table PostgreSQL 16 schema',
+        '10 migrations',
+        '0010_v031_hardening.sql',
         'v0.3.0',
         '32-table PostgreSQL 16 schema',
         '9 migrations',
