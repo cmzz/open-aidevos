@@ -14,6 +14,7 @@ import {
   type DispatchSpecAuthoringItemInput,
 } from './delivery-plan-orchestrator.js';
 import { registerDeliveryPlanRoutes } from './delivery-plan-routes.js';
+import { enrichSpecAuthoringClaimContext } from './spec-authoring-lifecycle.js';
 import type { IssueIntakeRepository } from './issue-intake-store.js';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
@@ -289,7 +290,10 @@ describe('DeliveryPlanOrchestrator', () => {
       snapshotSha: 'a'.repeat(64),
       planId: created.plan.id,
       planItemId: created.items[0]?.id,
+      requirementSnapshotBody: 'Recovery behavior',
     });
+    expect(result?.items[0]?.specRunId).toBe(`run-${created.items[0]?.id}`);
+    expect(result?.items[0]?.implRunId).toBeNull();
 
     const replay = await harness.orchestrator.dispatchReadyWaveItems(
       ORG_ID,
@@ -326,10 +330,31 @@ describe('DeliveryPlanOrchestrator', () => {
         (item) => item.id === downstream.id,
       )?.state,
     ).toBe('pending_upstream');
+    expect((await harness.deliveryPlanRepository.getPlan(ORG_ID, created.plan.id))?.items[0]?.state).toBe('spec_pr_open');
 
-    const merged = await harness.orchestrator.handleRunLifecycleEvent({
+    const specMerged = await harness.orchestrator.handleRunLifecycleEvent({
       orgId: ORG_ID,
       runId: `run-${upstream.id}`,
+      kind: 'pr_merged',
+      specId: 'spec-1',
+      implRunId: 'impl-1',
+      actor: USER_ID,
+    });
+    expect(specMerged.plans[0]?.plan.state).toBe('running');
+    expect(specMerged.plans[0]?.items[0]).toMatchObject({
+      state: 'impl_running', specId: 'spec-1', implRunId: 'impl-1',
+    });
+    expect(specMerged.plans[0]?.dispatchedItemIds).toEqual([]);
+
+    const freshOrchestrator = new DeliveryPlanOrchestrator({
+      deliveryPlanRepository: harness.deliveryPlanRepository,
+      requirementRepository: createRequirementRepository(),
+      issueIntakeRepository: harness.issueIntakeRepository,
+      dispatchSpecAuthoringItem: harness.dispatchSpecAuthoringItem,
+    });
+    const merged = await freshOrchestrator.handleRunLifecycleEvent({
+      orgId: ORG_ID,
+      runId: 'impl-1',
       kind: 'pr_merged',
       headSha: '1'.repeat(40),
       reviewUrl: 'https://forge.example/pr/1',
@@ -358,10 +383,14 @@ describe('DeliveryPlanOrchestrator', () => {
     );
     const upstream = itemByRole(created.items, 'api-contract');
     const downstream = itemByRole(created.items, 'backend');
+    await harness.orchestrator.handleRunLifecycleEvent({
+      orgId: ORG_ID, runId: `run-${upstream.id}`, kind: 'spec_pr_merged',
+      implRunId: 'impl-2', actor: USER_ID,
+    });
 
     const advanced = await harness.orchestrator.handleRunLifecycleEvent({
       orgId: ORG_ID,
-      runId: `run-${upstream.id}`,
+      runId: 'impl-2',
       kind: 'pr_attested',
       headSha: '2'.repeat(40),
       reviewUrl: 'https://forge.example/pr/2',
@@ -430,10 +459,14 @@ describe('DeliveryPlanOrchestrator', () => {
       USER_ID,
     );
     const item = created.items[0]!;
+    await harness.orchestrator.handleRunLifecycleEvent({
+      orgId: ORG_ID, runId: `run-${item.id}`, kind: 'spec_pr_merged',
+      implRunId: 'impl-3', actor: USER_ID,
+    });
 
     const result = await harness.orchestrator.handleRunLifecycleEvent({
       orgId: ORG_ID,
-      runId: `run-${item.id}`,
+      runId: 'impl-3',
       kind: 'pr_merged',
       headSha: '3'.repeat(40),
       reviewUrl: 'https://forge.example/pr/3',
@@ -442,6 +475,49 @@ describe('DeliveryPlanOrchestrator', () => {
 
     expect(result.plans[0]?.plan.state).toBe('completed');
     expect(result.plans[0]?.items[0]?.state).toBe('merged');
+  });
+
+  it('blocks a downstream wave when an implementation merge has no durable SHA', async () => {
+    const harness = createOrchestratorHarness();
+    const created = await harness.createPlan();
+    await harness.orchestrator.dispatchReadyWaveItems(ORG_ID, created.plan.id, USER_ID);
+    const upstream = itemByRole(created.items, 'api-contract');
+    await harness.orchestrator.handleRunLifecycleEvent({
+      orgId: ORG_ID, runId: `run-${upstream.id}`, kind: 'spec_pr_merged',
+      implRunId: 'impl-missing-sha', actor: USER_ID,
+    });
+    const merged = await harness.orchestrator.handleRunLifecycleEvent({
+      orgId: ORG_ID, runId: 'impl-missing-sha', kind: 'pr_merged', actor: USER_ID,
+    });
+    expect(merged.plans[0]?.dispatchedItemIds).toEqual([]);
+    expect(itemByRole(merged.plans[0]!.items, 'backend').state).toBe('pending_upstream');
+  });
+
+  it('marks a failed run and its plan partial_failed', async () => {
+    const harness = createOrchestratorHarness();
+    const created = await harness.createPlan();
+    await harness.orchestrator.dispatchReadyWaveItems(ORG_ID, created.plan.id, USER_ID);
+    const upstream = itemByRole(created.items, 'api-contract');
+    const failed = await harness.orchestrator.handleRunLifecycleEvent({
+      orgId: ORG_ID, runId: `run-${upstream.id}`, kind: 'failed', actor: USER_ID,
+    });
+    expect(failed.plans[0]?.plan.state).toBe('partial_failed');
+    expect(failed.plans[0]?.items[0]?.state).toBe('failed');
+  });
+
+  it('forwards requirement body and pinned upstream refs into authoring context', async () => {
+    const harness = createOrchestratorHarness();
+    const created = await harness.createPlan();
+    await harness.orchestrator.dispatchReadyWaveItems(ORG_ID, created.plan.id, USER_ID);
+    const intake = harness.issueIntakeRepository.rows[0]!;
+    intake.metadata.requirementSnapshotBody = '# Requirement\nRecover checkout';
+    intake.metadata.pinnedUpstreamRefs = [{ headSha: 'a'.repeat(40) }];
+    const context = enrichSpecAuthoringClaimContext({
+      claimed: { run: { specChangeKey: 'delivery-change' } },
+      intake, evidence: [], existingChangeKeys: [],
+    });
+    expect(context.issueSnapshot.body).toBe('# Requirement\nRecover checkout');
+    expect(context.pinnedUpstreamRefs).toEqual([{ headSha: 'a'.repeat(40) }]);
   });
 });
 

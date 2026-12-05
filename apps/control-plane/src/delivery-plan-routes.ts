@@ -18,6 +18,7 @@ export interface DeliveryPlanRouteDeps {
   resolveOrgId: (request: FastifyRequest) => string;
   resolveRole: (request: FastifyRequest) => DeliveryPlanAccessRole | null;
   resolveUserId: (request: FastifyRequest) => string | null;
+  resolveActor?: (request: FastifyRequest) => string;
 }
 
 const ROLE_RANK: Record<DeliveryPlanAccessRole, number> = {
@@ -27,7 +28,9 @@ const ROLE_RANK: Record<DeliveryPlanAccessRole, number> = {
   owner: 3,
 };
 
-const FALLBACK_USER_ID = '00000000-0000-0000-0000-000000000001';
+function actorForRequest(request: FastifyRequest, deps: DeliveryPlanRouteDeps): string {
+  return deps.resolveActor?.(request) ?? deps.resolveUserId(request) ?? request.id;
+}
 
 function requireRole(
   request: FastifyRequest,
@@ -135,7 +138,8 @@ export function registerDeliveryPlanRoutes(
       for (const pid of wave) waveByProject.set(pid, idx + 1);
     });
 
-    const actorUserId = deps.resolveUserId(request) ?? FALLBACK_USER_ID;
+    const actorUserId = deps.resolveUserId(request);
+    const actor = actorForRequest(request, deps);
     const created = await deps.deliveryPlanRepository.createPlan({
       orgId,
       productId,
@@ -144,6 +148,7 @@ export function registerDeliveryPlanRoutes(
       snapshotSha: snapshot.snapshotSha,
       unlockMode,
       initiatedByUserId: actorUserId,
+      initiatedBySubject: actor,
       items: selectedMembers.map((member) => ({
         projectId: member.projectId,
         repoRole: member.repoRole,
@@ -154,7 +159,7 @@ export function registerDeliveryPlanRoutes(
       })),
     });
     const dispatched = deps.orchestrator
-      ? await deps.orchestrator.dispatchReadyWaveItems(orgId, created.plan.id, actorUserId, {
+      ? await deps.orchestrator.dispatchReadyWaveItems(orgId, created.plan.id, actor, {
           requirementSlug: requirement.slug,
           requirementVersionLabel: snapshot.versionLabel,
         })
@@ -179,11 +184,11 @@ export function registerDeliveryPlanRoutes(
         });
       }
       const orgId = deps.resolveOrgId(request);
-      const actorUserId = deps.resolveUserId(request) ?? FALLBACK_USER_ID;
+      const actor = actorForRequest(request, deps);
       const advanced = await deps.orchestrator.advancePlan(
         orgId,
         request.params.planId,
-        actorUserId,
+        actor,
       );
       if (!advanced) {
         return reply.code(404).send({
@@ -235,7 +240,8 @@ export function registerDeliveryPlanRoutes(
       const requestedProjectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
       const targetMember =
         topology.members.find((m) => m.projectId === requestedProjectId) ?? topology.members[0]!;
-      const actorUserId = deps.resolveUserId(request) ?? FALLBACK_USER_ID;
+      const actorUserId = deps.resolveUserId(request);
+      const actor = actorForRequest(request, deps);
 
       const created = await deps.deliveryPlanRepository.createPlan({
         orgId,
@@ -245,6 +251,7 @@ export function registerDeliveryPlanRoutes(
         snapshotSha: snapshot.snapshotSha,
         unlockMode: 'on_pr_merged',
         initiatedByUserId: actorUserId,
+        initiatedBySubject: actor,
         items: [
           {
             projectId: targetMember.projectId,
@@ -259,12 +266,13 @@ export function registerDeliveryPlanRoutes(
         ? await deps.orchestrator.dispatchReadyWaveItems(
             orgId,
             created.plan.id,
-            actorUserId,
+            actor,
             {
               requirementSlug: requirement.slug,
               requirementVersionLabel: snapshot.versionLabel,
               defectId: defect.id,
               defectTitle: defect.title,
+              defectDescription: defect.description,
             },
           )
         : null;
@@ -286,7 +294,7 @@ export function registerDeliveryPlanRoutes(
               })
             : defect;
 
-      await deps.requirementRepository.createComment({
+      if (actorUserId) await deps.requirementRepository.createComment({
         orgId,
         requirementId: requirement.id,
         targetKind: 'defect',

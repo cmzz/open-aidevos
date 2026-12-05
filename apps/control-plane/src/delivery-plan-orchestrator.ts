@@ -14,6 +14,7 @@ export interface DeliveryPlanDispatchContext {
   requirementVersionLabel?: string | null;
   defectId?: string;
   defectTitle?: string;
+  defectDescription?: string;
 }
 
 export interface DispatchSpecAuthoringItemInput {
@@ -44,7 +45,9 @@ export interface DeliveryPlanDispatchResult {
 export interface DeliveryPlanRunLifecycleEvent {
   orgId: string;
   runId: string;
-  kind: 'pr_attested' | 'pr_merged' | 'failed';
+  kind: 'spec_pr_published' | 'spec_pr_merged' | 'pr_attested' | 'pr_merged' | 'failed';
+  specId?: string;
+  implRunId?: string;
   headSha?: string;
   reviewUrl?: string | null;
   actor: string;
@@ -126,8 +129,6 @@ function calculatePlanState(items: DeliveryPlanItem[]): DeliveryPlanState {
 }
 
 export class DeliveryPlanOrchestrator {
-  private readonly lifecycleRefs = new Map<string, UpstreamPin>();
-
   constructor(private readonly deps: DeliveryPlanOrchestratorDeps) {}
 
   async dispatchReadyWaveItems(
@@ -176,6 +177,16 @@ export class DeliveryPlanOrchestrator {
         const title = context?.defectId
           ? `${context.defectTitle ?? 'Defect bugfix'} [${requirementSlug} ${versionLabel} / ${item.repoRole}]`
           : `${requirementSlug} ${versionLabel} / ${item.repoRole}`;
+        const markdown = snapshot as typeof snapshot & {
+          prdMarkdown?: string;
+          solutionMarkdown?: string;
+        };
+        const requirementSnapshotBody = [
+          markdown.prdMarkdown,
+          markdown.solutionMarkdown,
+          snapshot.changeSummary,
+          context?.defectDescription,
+        ].filter((part): part is string => typeof part === 'string' && part.trim().length > 0).join('\n\n');
         const intake = await this.deps.issueIntakeRepository.upsertIntake({
           orgId,
           id: crypto.randomUUID(),
@@ -198,6 +209,7 @@ export class DeliveryPlanOrchestrator {
             planId: loaded.plan.id,
             planItemId: item.id,
             pinnedUpstreamRefs: clonePins(item.pinnedUpstreamRefs),
+            requirementSnapshotBody,
             requirementSlug,
             requirementVersionLabel: versionLabel,
             repoRole: item.repoRole,
@@ -218,7 +230,7 @@ export class DeliveryPlanOrchestrator {
           orgId,
           itemId: item.id,
           issueIntakeId: intake.id,
-          implRunId: dispatchResult?.runId ?? null,
+          specRunId: dispatchResult?.runId ?? null,
         });
         if (!updated) {
           throw new Error(`Delivery plan item disappeared: ${item.id}`);
@@ -266,27 +278,36 @@ export class DeliveryPlanOrchestrator {
       return { affectedItemIds: [], plans: [] };
     }
 
-    const nextState =
-      event.kind === 'pr_attested'
-        ? 'pr_open'
-        : event.kind === 'pr_merged'
-          ? 'merged'
-          : 'failed';
     const planIds = new Set<string>();
     for (const item of items) {
-      if (event.headSha) {
-        this.lifecycleRefs.set(`${event.orgId}:${item.id}`, {
-          upstreamItemId: item.id,
-          upstreamProjectId: item.projectId,
-          repoRole: item.repoRole,
-          headSha: event.headSha,
-          reviewUrl: event.reviewUrl ?? null,
-        });
-      }
+      const isSpecEvent = event.kind.startsWith('spec_pr_') ||
+        (item.specRunId === event.runId && item.implRunId !== event.runId);
+      const nextState = event.kind === 'failed'
+        ? 'failed'
+        : isSpecEvent
+          ? event.kind === 'spec_pr_merged' || event.kind === 'pr_merged'
+            ? event.implRunId ? 'impl_running' : 'spec_ready'
+            : 'spec_pr_open'
+          : event.kind === 'pr_merged' ? 'merged' : 'pr_open';
       await this.deps.deliveryPlanRepository.updatePlanItem({
         orgId: event.orgId,
         itemId: item.id,
         state: nextState,
+        ...(isSpecEvent && (event.kind === 'spec_pr_merged' || event.kind === 'pr_merged')
+          ? {
+              ...(event.specId ? { specId: event.specId } : {}),
+              ...(event.implRunId ? { implRunId: event.implRunId } : {}),
+              ...(event.implRunId && event.implRunId !== item.implRunId
+                ? { publishedHeadSha: null, publishedReviewUrl: null }
+                : {}),
+            }
+          : {}),
+        ...(!isSpecEvent && event.kind !== 'failed'
+          ? {
+              ...(event.headSha ? { publishedHeadSha: event.headSha } : {}),
+              ...(event.reviewUrl !== undefined ? { publishedReviewUrl: event.reviewUrl } : {}),
+            }
+          : {}),
       });
       planIds.add(item.planId);
     }
@@ -317,18 +338,18 @@ export class DeliveryPlanOrchestrator {
       const satisfied =
         dependencies.length === item.dependsOnItemIds.length &&
         dependencies.every((dependency) =>
-          isDependencySatisfied(dependency, loaded.plan.unlockMode),
+          isDependencySatisfied(dependency, loaded.plan.unlockMode) &&
+          dependency.publishedHeadSha !== null,
         );
       if (!satisfied) continue;
 
       const pins = dependencies.map((dependency) => {
-        const known = this.lifecycleRefs.get(`${orgId}:${dependency.id}`);
         return {
           upstreamItemId: dependency.id,
           upstreamProjectId: dependency.projectId,
           repoRole: dependency.repoRole,
-          headSha: known?.headSha ?? null,
-          reviewUrl: known?.reviewUrl ?? null,
+          headSha: dependency.publishedHeadSha,
+          reviewUrl: dependency.publishedReviewUrl,
         };
       });
       const updated = await this.deps.deliveryPlanRepository.updatePlanItem({
