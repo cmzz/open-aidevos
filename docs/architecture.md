@@ -5,7 +5,7 @@
 ```text
 Repo-Native OpenSpec (openspec/changes/<id>/ in Source Git Repo @ source_sha)
   -> Git Sync / Webhook Discovery & Pre-Flight Linter
-  -> PostgreSQL State Machine (32 Tables + RLS)
+  -> PostgreSQL State Machine (33 Tables + RLS)
   -> Isolated Worker & Two-Phase Sandboxes
   -> Signed Evidence (head_sha + diff_sha)
   -> Exact-SHA PR/MR (GitHub / GHE / GitLab / Gitea)
@@ -36,13 +36,14 @@ The v0.2.0 milestone introduced a 21-table PostgreSQL 16 schema with `FORCE ROW 
 - `0005_review_comments.sql` adds generation-bound, line-anchored `review_comments` and upgrades app-role grants after account migrations without weakening row-level security.
 - Exact evidence remains immutable: `artifacts_evidence` separates `head_sha` and `diff_sha`, while `audit_events` remains append-only.
 
-### Current 32-Table PostgreSQL 16 Schema
+### Current 33-Table PostgreSQL 16 Schema (v0.3.1)
 
-The current schema is **32-table PostgreSQL 16 schema**, defined across 9 migrations from `packages/db/migrations/0001_initial.sql` through `0009_oidc_pkce_states.sql`. It expands the prior **31-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`**, previously defined through `0008_delivery_plans.sql`:
+The current schema is **33-table PostgreSQL 16 schema**, defined across 10 migrations from `packages/db/migrations/0001_initial.sql` through `0010_v031_hardening.sql`. It expands the prior **32-table PostgreSQL 16 schema with `FORCE ROW LEVEL SECURITY`**, which used 9 migrations through `0009_oidc_pkce_states.sql` in v0.3.0; the earlier **31-table PostgreSQL 16 schema** ended at `0008_delivery_plans.sql`:
 - `0006_product_topology.sql` adds Product Topology (`products`, `product_projects`, `product_repo_edges`) for multi-repo product ownership and contract edges.
 - `0007_requirement_delivery.sql` adds Immutable Requirement Delivery (`requirements`, `requirement_snapshots`, `requirement_confirmations`, `requirement_defects`, `requirement_comments`) with append-only snapshots and confirmations.
 - `0008_delivery_plans.sql` adds Cross-Repo Delivery Plans (`delivery_plans`, `delivery_plan_items`) for ordered, pinned multi-repo execution and immutable lineage.
 - `0009_oidc_pkce_states.sql` adds `oidc_pkce_states` for short-lived browser PKCE state without persisting OIDC tokens or client secrets.
+- `0010_v031_hardening.sql` adds durable `daily_token_usage`, `oidc_pkce_states.browser_binding_hash`, durable delivery plan pins, and nullable `delivery_plans.initiated_by_user_id`.
 - Every organization-owned table, including the product, requirement, and delivery-plan tables, retains `FORCE ROW LEVEL SECURITY`; no schema path weakens organization isolation.
 
 ## 3. Multi-Spec -> Multi-PR Concurrency Model

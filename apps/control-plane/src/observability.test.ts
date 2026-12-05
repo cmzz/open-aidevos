@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Pool } from 'pg';
 import { FileSystemObjectStore } from '@aidevos-open/evidence';
 import { buildControlPlaneApp } from './app.js';
@@ -35,10 +35,8 @@ describe('observability', () => {
         })),
       );
 
-      const persistedPath = path.join(objectRoot, 'logs', 'org-1', 'run-1.json');
-      expect(fs.existsSync(persistedPath)).toBe(true);
-      const persisted = JSON.parse(fs.readFileSync(persistedPath, 'utf8')) as unknown[];
-      expect(persisted).toHaveLength(200);
+      const chunkDir = path.join(objectRoot, 'logs', 'org-1', 'run-1', 'chunks');
+      expect(fs.readdirSync(chunkDir).filter((name) => name.endsWith('.json'))).toHaveLength(1);
 
       const coldStore = new PersistentRunLogStore(new FileSystemObjectStore(objectRoot));
       const recovered = await coldStore.getEntries('org-1', 'run-1');
@@ -71,6 +69,30 @@ describe('observability', () => {
       ]);
       const entries = await new PersistentRunLogStore(new FileSystemObjectStore(root)).getEntries('org-1', 'run-1');
       expect(entries).toEqual(expect.arrayContaining([{ replica: 'a', sequence: 1 }, { replica: 'b', sequence: 2 }]));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('writes one chunk per append without scanning or rewriting persisted logs', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-run-logs-appends-'));
+    try {
+      const objectStore = new FileSystemObjectStore(path.join(tmpDir, 'objects'));
+      const putJson = vi.spyOn(objectStore, 'putJson');
+      const getJson = vi.spyOn(objectStore, 'getJson');
+      const runLogs = new PersistentRunLogStore(objectStore);
+      for (let sequence = 0; sequence < 250; sequence += 1) {
+        await runLogs.append('org-1', 'run-1', { sequence });
+      }
+
+      expect(putJson).toHaveBeenCalledTimes(250);
+      expect(putJson.mock.calls.every(([key]) => key.startsWith('logs/org-1/run-1/chunks/'))).toBe(true);
+      expect(getJson).not.toHaveBeenCalled();
+      const replica = new PersistentRunLogStore(new FileSystemObjectStore(path.join(tmpDir, 'objects')));
+      const recovered = await replica.getEntries('org-1', 'run-1');
+      expect(recovered).toHaveLength(200);
+      expect(recovered[0]).toEqual({ sequence: 50 });
+      expect(recovered.at(-1)).toEqual({ sequence: 249 });
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

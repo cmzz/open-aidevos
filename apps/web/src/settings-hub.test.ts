@@ -234,7 +234,7 @@ describe('runtime capabilities and routing preset discovery', () => {
       'model-shared',
       'model-alternative',
     ]);
-    expect(resolveRecommendedModels(undefined, 'codex')).toContain('auto/gpt-6.1-sol');
+    expect(resolveRecommendedModels(undefined, 'codex')).toContain('gpt-5-codex');
     expect(deriveGatewayRouteSelection(capabilities.gateway.routes, '')).toBe('default');
     expect(deriveGatewayRouteSelection(capabilities.gateway.routes, 'primary')).toBe('route');
     expect(deriveGatewayRouteSelection(capabilities.gateway.routes, 'custom-route')).toBe('custom');

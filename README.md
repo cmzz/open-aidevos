@@ -1,4 +1,4 @@
-# aidevos-open v0.3.0
+# aidevos-open v0.3.1
 
 **Open-source enterprise AI-native R&D delivery engine**
 
@@ -15,14 +15,15 @@ Compile many deterministic `OpenSpec` contracts into verified, SHA-bound pull re
 - **Multi-Upstream LLM Gateway and Multi-CLI hardening**: `/routes/<routeId>/v1/*` with `codex`, `claude-code`, `opencode`, and `internal-cli`.
 - **Unified Helm Chart `0.2.0` & `verify:k8s-smoke`**: aligned `node:22-alpine` sandbox images, isolated Kubernetes network policy, and reproducible `kind` dry-run verification.
 
-## Current Schema (v0.3.0)
+## Current Schema (v0.3.1)
 
-The current **32-table PostgreSQL 16 schema** is defined across 9 migrations, `0001_initial.sql` through `0009_oidc_pkce_states.sql`. This expands the prior **31-table PostgreSQL 16 schema** while preserving `FORCE ROW LEVEL SECURITY` for every organization-owned table.
+The current **33-table PostgreSQL 16 schema** is defined across 10 migrations, `0001_initial.sql` through `0010_v031_hardening.sql`. This expands the prior **32-table PostgreSQL 16 schema**, which used 9 migrations through `0009_oidc_pkce_states.sql` in v0.3.0; the earlier **31-table PostgreSQL 16 schema** ended at `0008_delivery_plans.sql`. Every organization-owned table preserves `FORCE ROW LEVEL SECURITY`.
 
 - `0006_product_topology.sql` adds Product Topology (`products`, `product_projects`, `product_repo_edges`).
 - `0007_requirement_delivery.sql` adds Immutable Requirement Delivery (`requirements`, `requirement_snapshots`, `requirement_confirmations`, `requirement_defects`, `requirement_comments`).
 - `0008_delivery_plans.sql` adds Cross-Repo Delivery Plans (`delivery_plans`, `delivery_plan_items`).
 - `0009_oidc_pkce_states.sql` adds the short-lived `oidc_pkce_states` browser PKCE table without storing OIDC tokens or client secrets.
+- `0010_v031_hardening.sql` adds durable `daily_token_usage`, `oidc_pkce_states.browser_binding_hash`, durable delivery plan pins, and nullable `delivery_plans.initiated_by_user_id`.
 - All product, requirement, and delivery-plan rows remain protected by strict organization-level `FORCE ROW LEVEL SECURITY`.
 
 ## Product tour
@@ -91,7 +92,7 @@ See the complete walkthrough in [docs/quickstart.md](docs/quickstart.md) and the
 
 Coder execution supports `codex`, `claude-code`, `opencode`, `internal-cli`, and `demo`. Select a backend and model per dispatch (including the Screen 2 Backend/Model override); traffic goes through the zero-secret LLM Gateway. Agents receive gateway access only, while independent verifiers run offline with `--network=none` against a read-only candidate bundle.
 
-The v0.1.0 foundation established a canonical 13-table schema with strict organization-level `FORCE ROW LEVEL SECURITY`, including `issue_intakes` and `runs.run_kind` mutual-exclusion constraints. Jira/Linear read-only connectors feed investigation without granting tracker write access, and `aidevos intakes <projectId>` exposes the resulting intake queue from the CLI. v0.2.0 added the account, settings, and line-anchored review model, while v0.3.0 completes the current 32-table / 9-migration PostgreSQL state store documented in the architecture.
+The v0.1.0 foundation established a canonical 13-table schema with strict organization-level `FORCE ROW LEVEL SECURITY`, including `issue_intakes` and `runs.run_kind` mutual-exclusion constraints. Jira/Linear read-only connectors feed investigation without granting tracker write access, and `aidevos intakes <projectId>` exposes the resulting intake queue from the CLI. v0.2.0 added the account, settings, and line-anchored review model. v0.3.0 established the prior 32-table / 9-migration PostgreSQL state store; v0.3.1 adds the current hardening migration documented in the architecture.
 
 ```text
 Repo-native OpenSpec -> control plane and scheduler -> isolated worker sandboxes -> canonical SHA evidence and attestation -> exact-SHA Forge PR/MR
