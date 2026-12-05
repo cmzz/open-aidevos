@@ -1,0 +1,8 @@
+# Tasks for Change 075b
+
+- [ ] 1. Fix PostgreSQL `$3::int` parameter typing in `packages/db/src/orchestration-repo.ts`, add `packages/db/migrations/0010_v031_hardening.sql` (with FORCE RLS on `daily_token_usage`), and update `packages/db/src/delivery-plan-repo.ts` and `packages/db/src/schema.test.ts`.
+- [ ] 2. Harden OIDC PKCE with `HttpOnly SameSite=Lax` cookie binding nonce hash, `email_verified === true` check, `provider: oidcConfig.issuer`, complete `/api/v1/auth/me` payload in `oidc` mode, dual-role `approver` retention, canonical SoD identity, and `OIDC_TOKEN_ENDPOINT` check in `server.ts` / `app.ts` / `auth/accounts.ts` / `auth/oidc.ts`.
+- [ ] 3. Restore `maintainer` (`operator`) access on `isReviewerMutationRoute` (including defect attachment/comment routes, keeping `/approve`/`/reject` strict `approver`) and remove `resolveActor(request)` from `/api/v1/worker/complete` `spec_pr_published` in `apps/control-plane/src/app.ts`.
+- [ ] 4. Separate `specRunId` vs `implRunId` lifecycle, durable upstream pins, failure propagation, non-empty `product_requirement` `issueSnapshot`/`pinnedUpstreamRefs`, and nullable `initiatedByUserId` across `delivery-plan-orchestrator.ts`, `delivery-plan-routes.ts`, `spec-authoring-lifecycle.ts`, and `app.ts`.
+- [ ] 5. Make `TrustedEvidenceAndPublisher` fail closed on PG intent write failure and retryable on final write failure in `publisher-service.ts`, and make `PersistentRunLogStore` and `TokenBudgetTracker` multi-replica safe in `observability.ts` and `app.ts`.
+- [ ] 6. Add/update unit tests across `packages/db` and `apps/control-plane` and verify with `pnpm build`, `pnpm typecheck`, `pnpm --filter @aidevos-open/db test`, and `pnpm --filter @aidevos-open/control-plane test`.
