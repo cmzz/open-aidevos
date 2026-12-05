@@ -32,6 +32,13 @@ function expectContains(content, expected, label) {
   assert(content.includes(expected), `${label} must contain ${JSON.stringify(expected)}`);
 }
 
+function expectContainsEither(content, expectedValues, label) {
+  assert(
+    expectedValues.some((expected) => content.includes(expected)),
+    `${label} must contain one of ${expectedValues.map((expected) => JSON.stringify(expected)).join(', ')}`,
+  );
+}
+
 function parseVersion(content, label) {
   const match = /^version:\s*["']?([^"'\s]+)["']?\s*$/m.exec(content);
   assert(match, `${label} must declare a version`);
@@ -158,24 +165,44 @@ function assertNetworkPolicyEgressIsolation(documents) {
   expectContains(hydratePolicy, 'sandbox-hydrate-mirrors-only', 'hydrate NetworkPolicy');
   expectContains(hydratePolicy, 'kubernetes.io/metadata.name: kube-system', 'hydrate NetworkPolicy');
   expectContains(hydratePolicy, 'port: 53', 'hydrate NetworkPolicy');
-  expectContains(
+  expectContains(hydratePolicy, 'egress:', 'hydrate NetworkPolicy');
+  expectContains(hydratePolicy, '- to:', 'hydrate NetworkPolicy');
+  expectContainsEither(
     hydratePolicy,
-    'kubernetes.io/metadata.name: {{ .Values.networkPolicy.hydrateMirrorNamespace | quote }}',
+    [
+      'kubernetes.io/metadata.name: "package-mirrors"',
+      'kubernetes.io/metadata.name: {{ .Values.networkPolicy.hydrateMirrorNamespace | quote }}',
+    ],
     'hydrate NetworkPolicy',
   );
-  expectContains(
+  expectContainsEither(
     hydratePolicy,
-    '{{ toYaml .Values.networkPolicy.hydrateMirrorPodSelector | nindent 14 }}',
-    'hydrate NetworkPolicy',
-  );
-  expectContains(
-    hydratePolicy,
-    '{{ range .Values.networkPolicy.hydrateMirrorCidrs }}',
+    [
+      'app.kubernetes.io/component: package-mirror',
+      '{{ toYaml .Values.networkPolicy.hydrateMirrorPodSelector | nindent 14 }}',
+    ],
     'hydrate NetworkPolicy',
   );
   for (const port of ['443', '4873', '8080']) {
     expectContains(hydratePolicy, `port: ${port}`, 'hydrate NetworkPolicy');
   }
+
+  const networkPolicyTemplate = read(networkPolicyPath);
+  expectContains(
+    networkPolicyTemplate,
+    'kubernetes.io/metadata.name: {{ .Values.networkPolicy.hydrateMirrorNamespace | quote }}',
+    'hydrate NetworkPolicy template',
+  );
+  expectContains(
+    networkPolicyTemplate,
+    '{{ toYaml .Values.networkPolicy.hydrateMirrorPodSelector | nindent 14 }}',
+    'hydrate NetworkPolicy template',
+  );
+  expectContains(
+    networkPolicyTemplate,
+    '{{ range .Values.networkPolicy.hydrateMirrorCidrs }}',
+    'hydrate NetworkPolicy template',
+  );
 }
 
 function assertNoRawSecretLiterals(documents) {
