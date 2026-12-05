@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { Pool } from 'pg';
 import { FileSystemObjectStore } from '@aidevos-open/evidence';
 import { buildControlPlaneApp } from './app.js';
 import {
@@ -331,5 +332,42 @@ describe('observability', () => {
       await app.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('uses the durable daily_token_usage tokens_used column', async () => {
+    const queries: string[] = [];
+    const client = {
+      async query(sql: string) {
+        queries.push(sql);
+        if (sql.startsWith('SELECT tokens_used')) {
+          return { rows: [{ tokens_used: '42' }] };
+        }
+        return { rows: [] };
+      },
+      release() {},
+    };
+    const pool = {
+      async connect() {
+        return client;
+      },
+    } as unknown as Pool;
+    const tracker = new TokenBudgetTracker({
+      now: () => new Date('2026-12-05T12:00:00.000Z'),
+      pgPool: pool,
+    });
+
+    await tracker.recordUsageDurable('org-1', 5);
+    await expect(tracker.getDailyUsageDurable('org-1')).resolves.toBe(42);
+
+    expect(queries).toContainEqual(expect.stringContaining(
+      'INSERT INTO daily_token_usage (org_id, usage_day, tokens_used, updated_at)',
+    ));
+    expect(queries).toContainEqual(expect.stringContaining(
+      'tokens_used = daily_token_usage.tokens_used + EXCLUDED.tokens_used',
+    ));
+    expect(queries).toContainEqual(expect.stringContaining(
+      'SELECT tokens_used FROM daily_token_usage',
+    ));
+    expect(queries.join(' ')).not.toContain('SELECT tokens FROM daily_token_usage');
   });
 });

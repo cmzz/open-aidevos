@@ -323,7 +323,14 @@ export class TokenBudgetTracker {
     if (!Number.isSafeInteger(tokens) || tokens < 0) throw new RangeError('Token usage must be a non-negative safe integer');
     const day = this.utcDay();
     await withOrgTransaction(this.pgPool, orgId, async (client) => {
-      await client.query(`INSERT INTO daily_token_usage (org_id, usage_day, tokens) VALUES ($1, $2, $3) ON CONFLICT (org_id, usage_day) DO UPDATE SET tokens = daily_token_usage.tokens + EXCLUDED.tokens`, [orgId, day, tokens]);
+      await client.query(
+        `INSERT INTO daily_token_usage (org_id, usage_day, tokens_used, updated_at)
+         VALUES ($1, $2, $3, now())
+         ON CONFLICT (org_id, usage_day) DO UPDATE SET
+           tokens_used = daily_token_usage.tokens_used + EXCLUDED.tokens_used,
+           updated_at = now()`,
+        [orgId, day, tokens],
+      );
     });
   }
 
@@ -331,8 +338,11 @@ export class TokenBudgetTracker {
     if (!this.pgPool) return this.getDailyUsage(orgId);
     const day = this.utcDay();
     return withOrgTransaction(this.pgPool, orgId, async (client) => {
-      const result = await client.query<{ tokens: number | string }>('SELECT tokens FROM daily_token_usage WHERE org_id = $1 AND usage_day = $2', [orgId, day]);
-      return result.rows[0] ? Number(result.rows[0].tokens) : 0;
+      const result = await client.query<{ tokens_used: number | string }>(
+        'SELECT tokens_used FROM daily_token_usage WHERE org_id = $1 AND usage_day = $2',
+        [orgId, day],
+      );
+      return result.rows[0] ? Number(result.rows[0].tokens_used) : 0;
     });
   }
 
