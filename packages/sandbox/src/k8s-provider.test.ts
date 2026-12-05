@@ -1,11 +1,16 @@
+import { execFileSync } from 'node:child_process';
+import { createServer, type Server } from 'node:https';
+import type { AddressInfo } from 'node:net';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   buildKubernetesSandboxJobManifest,
+  createCaAwareHttpsFetch,
   K8sHttpApiTransport,
   KubernetesJobSandboxProvider,
+  readServiceAccountCaCert,
 } from './k8s-provider.js';
 
 type ManifestInput = Parameters<typeof buildKubernetesSandboxJobManifest>[0];
@@ -356,5 +361,207 @@ describe('054 KubernetesJobSandboxProvider hardening', () => {
 
     expect(result.timedOut).toBe(false);
     expect(result.exitCode).toBe(42);
+  });
+});
+
+describe('073 Kubernetes CA and hydrate support', () => {
+  let temporaryDirectory: string;
+  let caCertPem: string;
+  let tlsServer: Server;
+  let tlsOrigin: string;
+
+  beforeAll(async () => {
+    temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'aidevos--k8s-ca-'));
+    const certPath = path.join(temporaryDirectory, 'cert.pem');
+    const keyPath = path.join(temporaryDirectory, 'key.pem');
+    execFileSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-keyout',
+        keyPath,
+        '-out',
+        certPath,
+        '-days',
+        '1',
+        '-subj',
+        '/CN=localhost',
+        '-addext',
+        'subjectAltName=DNS:localhost,IP:127.0.0.1',
+      ],
+      { stdio: 'ignore' },
+    );
+    const { readFile } = await import('node:fs/promises');
+    caCertPem = (await readFile(certPath, 'utf8')).trim();
+    tlsServer = createServer(
+      {
+        cert: caCertPem,
+        key: await readFile(keyPath, 'utf8'),
+      },
+      (_request, response) => {
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ items: [] }));
+      },
+    );
+    await new Promise<void>((resolve, reject) => {
+      tlsServer.once('error', reject);
+      tlsServer.listen(0, '127.0.0.1', resolve);
+    });
+    const address = tlsServer.address() as AddressInfo;
+    tlsOrigin = `https://127.0.0.1:${address.port}`;
+  });
+
+  afterAll(async () => {
+    if (tlsServer) {
+      await new Promise<void>((resolve) => tlsServer.close(() => resolve()));
+    }
+    if (temporaryDirectory) {
+      await rm(temporaryDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies HTTPS with explicit and ServiceAccount CA certificates', async () => {
+    const caPath = path.join(temporaryDirectory, 'service-account-ca.crt');
+    await writeFile(caPath, `${caCertPem}\n`, 'utf8');
+    expect(readServiceAccountCaCert(caPath)).toBe(caCertPem);
+
+    for (const options of [
+      { caCertPem },
+      { serviceAccountCaPath: caPath },
+    ]) {
+      const transport = new K8sHttpApiTransport({
+        apiServerUrl: tlsOrigin,
+        bearerToken: 'test-token',
+        ...options,
+      });
+      await expect(transport.listJobs('aidevos-open', 'aidevos-open.managed=true')).resolves.toEqual([]);
+    }
+
+    const withoutCa = new K8sHttpApiTransport({
+      apiServerUrl: tlsOrigin,
+      bearerToken: 'test-token',
+      serviceAccountCaPath: path.join(temporaryDirectory, 'missing-ca.crt'),
+    });
+    await expect(withoutCa.listJobs('aidevos-open', 'aidevos-open.managed=true')).rejects.toThrow();
+  });
+
+  it('uses the CA-aware fetch wrapper only for HTTPS requests', async () => {
+    const fetchImpl = createCaAwareHttpsFetch(caCertPem);
+    const response = await fetchImpl(`${tlsOrigin}/apis/batch/v1/jobs`);
+    expect(response.ok).toBe(true);
+    await expect(fetchImpl('http://127.0.0.1')).rejects.toThrow(
+      'CA-verified HTTPS transport requires an https:// API server URL',
+    );
+  });
+
+  it('mounts the enterprise CA ConfigMap and injects CA paths', () => {
+    const manifest = buildKubernetesSandboxJobManifest(
+      manifestInput({ caBundleConfigMap: 'corp-ca' }),
+    );
+    const podSpec = manifest.spec.template.spec;
+    expect(podSpec.volumes).toContainEqual({
+      name: 'corp-ca',
+      configMap: { name: 'corp-ca', optional: true },
+    });
+    expect(podSpec.containers[0]?.volumeMounts).toContainEqual({
+      name: 'corp-ca',
+      mountPath: '/etc/ssl/corp-ca',
+      readOnly: true,
+    });
+    expect(podSpec.containers[0]?.env).toContainEqual({
+      name: 'LLM_GATEWAY_CA_BUNDLE',
+      value: '/etc/ssl/corp-ca/ca.crt',
+    });
+    expect(podSpec.containers[0]?.env).toContainEqual({
+      name: 'NODE_EXTRA_CA_CERTS',
+      value: '/etc/ssl/corp-ca/ca.crt',
+    });
+  });
+
+  it('launches, waits for, and deletes a writable Phase-1 hydrate Job', async () => {
+    const manifests: Array<Awaited<ReturnType<typeof buildKubernetesSandboxJobManifest>>> = [];
+    const deleted: string[] = [];
+    const provider = new KubernetesJobSandboxProvider({
+      namespace: 'aidevos-open',
+      workerId: 'w1',
+      workspacePvcName: 'workspace',
+      workspaceRoot: '/shared-workspaces',
+      caBundleConfigMap: 'corp-ca',
+      enableContainerHydrate: true,
+      transport: {
+        async createJob(_namespace, manifest) {
+          manifests.push(manifest);
+          return { jobName: manifest.metadata.name };
+        },
+        async waitJob() {
+          return { exitCode: 0, logs: 'dependencies installed', timedOut: false };
+        },
+        async listJobs() {
+          return [];
+        },
+        async deleteJob(_namespace, jobName) {
+          deleted.push(jobName);
+        },
+      },
+    });
+
+    await provider.hydrate({
+      attempt: { orgId: 'o1', runId: 'r1', taskId: 't1', generation: 1, leaseEpoch: 1 },
+      source: { digest: 'a'.repeat(64), uri: 'file:///shared-workspaces/team/run-1' },
+      toolchain: { imageDigest: 'node:22-alpine@sha256:1', language: 'node' },
+      registries: [{ ecosystem: 'npm', url: 'https://packages.example.test' }],
+      deadline: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    const manifest = manifests[0];
+    expect(manifest?.metadata.labels['aidevos-open.phase']).toBe('hydrate');
+    expect(manifest?.spec.template.spec.containers[0]?.volumeMounts?.[0]).toMatchObject({
+      readOnly: false,
+      subPath: 'team/run-1',
+    });
+    expect(manifest?.spec.template.spec.containers[0]?.command?.[2]).toContain(
+      'pnpm install --frozen-lockfile --ignore-scripts',
+    );
+    expect(deleted).toEqual([manifest?.metadata.name]);
+  });
+
+  it('fails closed on a non-zero hydrate exit and still deletes the Job', async () => {
+    const deleted: string[] = [];
+    const provider = new KubernetesJobSandboxProvider({
+      namespace: 'aidevos-open',
+      workerId: 'w1',
+      workspacePvcName: 'workspace',
+      workspaceRoot: '/shared-workspaces',
+      enableContainerHydrate: true,
+      transport: {
+        async createJob(_namespace, manifest) {
+          return { jobName: manifest.metadata.name };
+        },
+        async waitJob() {
+          return { exitCode: 17, logs: 'install failed', timedOut: false };
+        },
+        async listJobs() {
+          return [];
+        },
+        async deleteJob(_namespace, jobName) {
+          deleted.push(jobName);
+        },
+      },
+    });
+
+    await expect(
+      provider.hydrate({
+        attempt: { orgId: 'o1', runId: 'r1', taskId: 't1', generation: 1, leaseEpoch: 1 },
+        source: { digest: 'a'.repeat(64), uri: 'file:///shared-workspaces/team/run-1' },
+        toolchain: { imageDigest: 'node:22-alpine@sha256:1', language: 'node' },
+        registries: [],
+        deadline: new Date(Date.now() + 60_000).toISOString(),
+      }),
+    ).rejects.toThrow('Phase-1 hydrate failed');
+    expect(deleted).toHaveLength(1);
   });
 });

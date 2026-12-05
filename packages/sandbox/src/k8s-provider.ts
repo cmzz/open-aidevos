@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { request as httpsRequest } from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
@@ -16,6 +17,8 @@ import { filterSandboxEnv } from './index.js';
 
 export const IN_CLUSTER_SERVICE_ACCOUNT_TOKEN_PATH =
   '/var/run/secrets/kubernetes.io/serviceaccount/token';
+export const IN_CLUSTER_SERVICE_ACCOUNT_CA_PATH =
+  '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt';
 
 const ATTEMPT_KEY_ANNOTATION = 'aidevos-open.attempt_key';
 
@@ -24,6 +27,10 @@ interface K8sJobVolume {
   emptyDir?: Record<string, unknown>;
   persistentVolumeClaim?: {
     claimName: string;
+  };
+  configMap?: {
+    name: string;
+    optional: boolean;
   };
 }
 
@@ -194,6 +201,34 @@ function buildWorkspaceVolume(input: {
   };
 }
 
+function buildCaBundleVolume(caBundleConfigMap?: string): {
+  volume?: K8sJobVolume;
+  volumeMount?: K8sJobVolumeMount;
+  env: Record<string, string>;
+} {
+  const configMapName = caBundleConfigMap?.trim();
+  if (!configMapName) return { env: {} };
+
+  return {
+    volume: {
+      name: 'corp-ca',
+      configMap: {
+        name: configMapName,
+        optional: true,
+      },
+    },
+    volumeMount: {
+      name: 'corp-ca',
+      mountPath: '/etc/ssl/corp-ca',
+      readOnly: true,
+    },
+    env: {
+      LLM_GATEWAY_CA_BUNDLE: '/etc/ssl/corp-ca/ca.crt',
+      NODE_EXTRA_CA_CERTS: '/etc/ssl/corp-ca/ca.crt',
+    },
+  };
+}
+
 export function buildKubernetesSandboxJobManifest(input: {
   namespace: string;
   workerId: string;
@@ -205,6 +240,7 @@ export function buildKubernetesSandboxJobManifest(input: {
   runtimeClassName?: string;
   workspacePvcName?: string;
   workspaceRoot?: string;
+  caBundleConfigMap?: string;
   limits: ResourceLimits;
   command: string[];
   env: Record<string, string | undefined>;
@@ -234,6 +270,8 @@ export function buildKubernetesSandboxJobManifest(input: {
     readOnly: readOnlyWorkspace,
   });
   const safeEnv = filterSandboxEnv(input.env);
+  const caBundle = buildCaBundleVolume(input.caBundleConfigMap ?? process.env.LLM_GATEWAY_CA_CONFIG_MAP);
+  Object.assign(safeEnv, caBundle.env);
 
   return {
     apiVersion: 'batch/v1',
@@ -264,6 +302,7 @@ export function buildKubernetesSandboxJobManifest(input: {
           volumes: [
             workspace.volume,
             { name: 'tmp', emptyDir: { sizeLimit: '512Mi' } },
+            ...(caBundle.volume ? [caBundle.volume] : []),
           ],
           containers: [
             {
@@ -275,6 +314,7 @@ export function buildKubernetesSandboxJobManifest(input: {
               volumeMounts: [
                 workspace.volumeMount,
                 { name: 'tmp', mountPath: '/tmp', readOnly: false },
+                ...(caBundle.volumeMount ? [caBundle.volumeMount] : []),
               ],
               securityContext: {
                 allowPrivilegeEscalation: false,
@@ -319,6 +359,8 @@ export class KubernetesJobSandboxProvider implements SandboxProvider {
   private readonly runtimeClassName?: string;
   private readonly workspacePvcName?: string;
   private readonly workspaceRoot?: string;
+  private readonly caBundleConfigMap?: string;
+  private readonly enableContainerHydrate: boolean;
   private readonly transport: K8sTransport;
 
   constructor(options: {
@@ -327,6 +369,8 @@ export class KubernetesJobSandboxProvider implements SandboxProvider {
     runtimeClassName?: string;
     workspacePvcName?: string;
     workspaceRoot?: string;
+    caBundleConfigMap?: string;
+    enableContainerHydrate?: boolean;
     transport: K8sTransport;
   }) {
     this.namespace = options.namespace;
@@ -334,6 +378,10 @@ export class KubernetesJobSandboxProvider implements SandboxProvider {
     this.runtimeClassName = options.runtimeClassName;
     this.workspacePvcName = options.workspacePvcName ?? process.env.K8S_SANDBOX_WORKSPACE_PVC;
     this.workspaceRoot = options.workspaceRoot ?? process.env.SANDBOX_WORKSPACE_ROOT;
+    this.caBundleConfigMap =
+      options.caBundleConfigMap ?? process.env.LLM_GATEWAY_CA_CONFIG_MAP;
+    this.enableContainerHydrate =
+      options.enableContainerHydrate ?? process.env.ENABLE_CONTAINER_HYDRATE === 'true';
     this.name = options.runtimeClassName === 'kata' ? 'kata' : 'kubernetes';
     this.transport = options.transport;
   }
@@ -349,6 +397,64 @@ export class KubernetesJobSandboxProvider implements SandboxProvider {
       .createHash('sha256')
       .update(JSON.stringify({ source: input.source.digest, image: input.toolchain.imageDigest, ns: this.namespace }))
       .digest('hex');
+
+    if (this.enableContainerHydrate && this.workspacePvcName && this.workspaceRoot) {
+      const npmRegistry = input.registries.find((registry) => registry.ecosystem === 'npm')?.url;
+      const manifest = buildKubernetesSandboxJobManifest({
+        namespace: this.namespace,
+        workerId: this.workerId,
+        attempt: input.attempt,
+        input: input.source,
+        toolchain: input.toolchain,
+        network: 'gateway-only',
+        readOnlyWorkspace: false,
+        runtimeClassName: this.runtimeClassName,
+        workspacePvcName: this.workspacePvcName,
+        workspaceRoot: this.workspaceRoot,
+        caBundleConfigMap: this.caBundleConfigMap,
+        limits: {
+          cpuMillis: 2000,
+          memoryMiB: 2048,
+          pidsLimit: 256,
+          timeoutSeconds: 300,
+        },
+        command: ['sh', '-c', 'exit 1'],
+        env: {
+          CI: 'true',
+          HOME: '/tmp',
+          ...(npmRegistry ? { NPM_CONFIG_REGISTRY: npmRegistry } : {}),
+        },
+      });
+      manifest.metadata.name = `aidevos-hydrate-${crypto
+        .createHash('sha256')
+        .update(attemptKeyOf(input.attempt))
+        .digest('hex')
+        .slice(0, 12)}`;
+      manifest.metadata.labels['app.kubernetes.io/component'] = 'sandbox-hydrate';
+      manifest.metadata.labels['aidevos-open.phase'] = 'hydrate';
+      manifest.spec.template.metadata.labels['app.kubernetes.io/component'] = 'sandbox-hydrate';
+      manifest.spec.template.metadata.labels['aidevos-open.phase'] = 'hydrate';
+      const hydrateContainer = manifest.spec.template.spec.containers[0];
+      if (!hydrateContainer) throw new Error('Hydrate Job manifest is missing its sandbox container');
+      hydrateContainer.command = [
+        'sh',
+        '-c',
+        'if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile --ignore-scripts; elif [ -f package-lock.json ]; then npm ci --ignore-scripts; else echo "No pnpm-lock.yaml or package-lock.json found" >&2; exit 1; fi',
+      ];
+
+      const created = await this.transport.createJob(this.namespace, manifest);
+      try {
+        const result = await this.transport.waitJob(this.namespace, created.jobName);
+        if (result.exitCode !== 0 || result.timedOut === true) {
+          throw new Error(
+            `Phase-1 hydrate failed (exit=${result.exitCode}, timedOut=${result.timedOut === true}): ${result.logs.slice(0, 500)}`,
+          );
+        }
+      } finally {
+        await this.transport.deleteJob(this.namespace, created.jobName).catch(() => undefined);
+      }
+    }
+
     return { digest, uri: input.source.uri };
   }
 
@@ -374,6 +480,7 @@ export class KubernetesJobSandboxProvider implements SandboxProvider {
       runtimeClassName: this.runtimeClassName,
       workspacePvcName: this.workspacePvcName,
       workspaceRoot: this.workspaceRoot,
+      caBundleConfigMap: this.caBundleConfigMap,
       limits: input.limits,
       command: input.command,
       env: input.env,
@@ -423,6 +530,8 @@ export interface K8sHttpApiTransportOptions {
   apiServerUrl?: string;
   bearerToken?: string;
   serviceAccountTokenPath?: string;
+  serviceAccountCaPath?: string;
+  caCertPem?: string;
   pollIntervalMs?: number;
   fetchImpl?: typeof fetch;
 }
@@ -434,6 +543,70 @@ function readServiceAccountToken(tokenPath: string): string {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
     throw error;
   }
+}
+
+export function readServiceAccountCaCert(
+  caPath: string = IN_CLUSTER_SERVICE_ACCOUNT_CA_PATH,
+): string {
+  try {
+    return readFileSync(caPath, 'utf8').trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    throw error;
+  }
+}
+
+export function createCaAwareHttpsFetch(caCertPem: string): typeof fetch {
+  if (!caCertPem.trim()) {
+    throw new Error('A non-empty CA certificate is required for CA-verified HTTPS');
+  }
+
+  return async (input, init) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    if (url.protocol !== 'https:') {
+      throw new Error('CA-verified HTTPS transport requires an https:// API server URL');
+    }
+
+    const body = request.body ? Buffer.from(await request.arrayBuffer()) : undefined;
+    return await new Promise<Response>((resolve, reject) => {
+      const req = httpsRequest(
+        url,
+        {
+          method: request.method,
+          headers: Object.fromEntries(request.headers.entries()),
+          ca: caCertPem,
+          rejectUnauthorized: true,
+          signal: request.signal,
+        },
+        (response) => {
+          const chunks: Buffer[] = [];
+          response.on('data', (chunk: Buffer | string) => {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          });
+          response.on('error', reject);
+          response.on('end', () => {
+            const headers = new Headers();
+            for (const [name, values] of Object.entries(response.headers)) {
+              for (const value of Array.isArray(values) ? values : values ? [values] : []) {
+                headers.append(name, String(value));
+              }
+            }
+            resolve(
+              new Response(Buffer.concat(chunks), {
+                status: response.statusCode ?? 500,
+                statusText: response.statusMessage,
+                headers,
+              }),
+            );
+          });
+        },
+      );
+      req.on('error', reject);
+      if (body) req.write(body);
+      req.end();
+    });
+  };
 }
 
 interface K8sCondition {
@@ -500,7 +673,18 @@ export class K8sHttpApiTransport implements K8sTransport {
         options.serviceAccountTokenPath ?? IN_CLUSTER_SERVICE_ACCOUNT_TOKEN_PATH,
       );
     this.pollIntervalMs = options.pollIntervalMs ?? 1500;
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    const useCaAwareFetch = options.fetchImpl === undefined && this.apiServerUrl.startsWith('https://');
+    const caCertPem = useCaAwareFetch
+      ? options.caCertPem?.trim() ||
+        readServiceAccountCaCert(
+          options.serviceAccountCaPath ?? IN_CLUSTER_SERVICE_ACCOUNT_CA_PATH,
+        )
+      : '';
+    this.fetchImpl =
+      options.fetchImpl ??
+      (this.apiServerUrl.startsWith('https://') && caCertPem
+        ? createCaAwareHttpsFetch(caCertPem)
+        : fetch);
   }
 
   private headers(): Record<string, string> {

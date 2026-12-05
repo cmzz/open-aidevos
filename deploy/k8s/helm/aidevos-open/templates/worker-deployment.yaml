@@ -44,6 +44,34 @@ spec:
               value: {{ .Values.worker.workspacePvcName | quote }}
             - name: SANDBOX_WORKSPACE_ROOT
               value: {{ .Values.worker.workspaceRoot | quote }}
+            - name: OBJECT_STORE_MODE
+              value: {{ .Values.objectStore.mode | quote }}
+            - name: OBJECT_STORE_ROOT
+              value: {{ .Values.objectStore.filesystem.root | quote }}
+            - name: MIRROR_ROOT
+              value: "/var/lib/aidevos/mirrors"
+            {{ if eq .Values.objectStore.mode "s3" }}
+            - name: OBJECT_STORE_ENDPOINT
+              value: {{ .Values.objectStore.s3.endpoint | quote }}
+            - name: OBJECT_STORE_REGION
+              value: {{ .Values.objectStore.s3.region | quote }}
+            - name: OBJECT_STORE_BUCKET
+              value: {{ .Values.objectStore.s3.bucket | quote }}
+            - name: OBJECT_STORE_FORCE_PATH_STYLE
+              value: {{ .Values.objectStore.s3.forcePathStyle | quote }}
+            - name: OBJECT_STORE_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.objectStore.s3.secretName }}
+                  key: {{ .Values.objectStore.s3.accessKeyKey }}
+            - name: OBJECT_STORE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.objectStore.s3.secretName }}
+                  key: {{ .Values.objectStore.s3.secretKeyKey }}
+            {{ else if ne .Values.objectStore.mode "filesystem" }}
+            {{ fail "objectStore.mode must be filesystem or s3" }}
+            {{ end }}
             {{ if .Values.worker.runtimeClassName }}
             - name: K8S_RUNTIME_CLASS
               value: {{ .Values.worker.runtimeClassName | quote }}
@@ -72,6 +100,8 @@ spec:
               drop:
                 - ALL
           volumeMounts:
+            - name: aidevos-data
+              mountPath: /var/lib/aidevos
             - name: tmp
               mountPath: /tmp
             - name: sandbox-workspace
@@ -80,6 +110,8 @@ spec:
               mountPath: /etc/ssl/corp-ca
               readOnly: true
       volumes:
+        - name: aidevos-data
+          emptyDir: {}
         - name: tmp
           emptyDir:
             sizeLimit: 128Mi

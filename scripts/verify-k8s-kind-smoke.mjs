@@ -153,7 +153,8 @@ function assertNetworkPolicyEgressIsolation(documents) {
 }
 
 function assertNoRawSecretLiterals(documents) {
-  const sensitiveName = /(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE[_-]?KEY|API[_-]?KEY|CREDENTIAL|DATABASE_URL|DB_.*URL)/i;
+  const sensitiveName =
+    /(?:SECRET|TOKEN(?!_ENDPOINT)|PASSWORD|PASSWD|PRIVATE[_-]?KEY|API[_-]?KEY|CREDENTIAL|DATABASE_URL|DB_.*URL)/i;
   const environmentValue = /-\s+name:\s*([^\n]+)\n\s+value:\s*([^\n]+)/g;
 
   for (const document of documents) {
@@ -214,6 +215,12 @@ function verifyProviderInvariants(providerSource) {
     'subPath: workspaceSubPathFromUri(input.input.uri, input.workspaceRoot)',
     'const safeEnv = filterSandboxEnv(input.env);',
     'env: Object.entries(safeEnv).map(([name, value]) => ({ name, value }))',
+    'IN_CLUSTER_SERVICE_ACCOUNT_CA_PATH',
+    'rejectUnauthorized: true',
+    'caBundleConfigMap',
+    "manifest.metadata.labels['aidevos-open.phase'] = 'hydrate'",
+    'pnpm install --frozen-lockfile --ignore-scripts',
+    'npm ci --ignore-scripts',
   ];
 
   for (const fragment of requiredFragments) {
@@ -262,10 +269,11 @@ function verifyChartInputs() {
   const values = read(valuesPath);
   const kindValues = read(kindValuesPath);
 
-  assert(parseVersion(chart, 'Chart.yaml') === '0.2.0', 'Chart.yaml version must be 0.2.0');
+  assert(parseVersion(chart, 'Chart.yaml') === '0.3.0', 'Chart.yaml version must be 0.3.0');
   assert(
-    readWorkerValue(values, 'sandboxImage', 'values.yaml') === 'node:22-alpine',
-    'values.yaml worker.sandboxImage must be node:22-alpine',
+    readWorkerValue(values, 'sandboxImage', 'values.yaml') ===
+      'ghcr.io/cmzz/open-aidevos-sandbox-node:0.3.0',
+    'values.yaml worker.sandboxImage must be ghcr.io/cmzz/open-aidevos-sandbox-node:0.3.0',
   );
   assert(
     readWorkerValue(kindValues, 'sandboxImage', 'values-kind.yaml') === 'node:22-alpine',
@@ -321,6 +329,9 @@ function runSelfCheck() {
       read(controlPlaneDeploymentPath),
       read(workerDeploymentPath),
       read(networkPolicyPath),
+      read(resolve(chartDirectory, 'templates/migration-job.yaml')),
+      read(resolve(chartDirectory, 'templates/workspace-pvc.yaml')),
+      read(resolve(chartDirectory, 'templates/ingress.yaml')),
     ].join('\n---\n');
     const documents = splitManifestDocuments(chartTemplates);
     assertUniqueManifests(documents);

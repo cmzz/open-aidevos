@@ -6,6 +6,23 @@ controlPlane:
   oidcIssuer: "https://sso.corp.internal"
   oidcAudience: "aidevos-open"
   oidcJwksUri: "https://sso.corp.internal/.well-known/jwks.json"
+  oidcBrowser:
+    enabled: false
+    clientId: ""
+    authorizationEndpoint: ""
+    tokenEndpoint: ""
+    redirectUri: ""
+    postLoginRedirectUrl: ""
+    scopes: ""
+    clientSecretName: "aidevos-open-oidc"
+    clientSecretKey: client-secret
+  vault:
+    enabled: false
+    address: ""
+    namespace: ""
+    transitMount: transit
+    tokenSecretName: "aidevos-open-vault"
+    tokenKey: token
   # hmac | kms
   attestationMode: kms
 
@@ -18,6 +35,43 @@ worker:
   runtimeClassName: kata
   workspacePvcName: "aidevos-open-workspace"
   workspaceRoot: "/shared-workspaces"
+
+migrations:
+  enabled: true
+  backoffLimit: 1
+  activeDeadlineSeconds: 300
+
+persistence:
+  workspacePvc:
+    create: false
+    size: 20Gi
+    accessModes:
+      - ReadWriteMany
+    storageClassName: ""
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: aidevos-open.example.internal
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+objectStore:
+  mode: filesystem
+  filesystem:
+    root: /var/lib/aidevos/objects
+  s3:
+    endpoint: ""
+    region: us-east-1
+    bucket: ""
+    forcePathStyle: true
+    secretName: "aidevos-open-object-store"
+    accessKeyKey: access-key
+    secretKeyKey: "secret-key"
 
 llmGateway:
   endpoint: "https://llm.corp.internal/v1"

@@ -415,4 +415,20 @@ describe('documentation guards', () => {
     expect(kindValues).toContain('sandboxImage: "node:22-alpine"');
     expect(kindValues).not.toContain('open-aidevos-sandbox-node');
   });
+
+  it('guards production Kubernetes templates and worker secret isolation', () => {
+    const migration = read('deploy/k8s/helm/aidevos-open/templates/migration-job.yaml');
+    const workspacePvc = read('deploy/k8s/helm/aidevos-open/templates/workspace-pvc.yaml');
+    const ingress = read('deploy/k8s/helm/aidevos-open/templates/ingress.yaml');
+    const worker = read('deploy/k8s/helm/aidevos-open/templates/worker-deployment.yaml');
+
+    expect(migration).toContain('helm.sh/hook: pre-install,pre-upgrade');
+    expect(migration).toContain('node');
+    expect(migration).toContain('packages/db/dist/migrate.js');
+    expect(workspacePvc).toContain('kind: PersistentVolumeClaim');
+    expect(ingress).toContain('kind: Ingress');
+    for (const forbiddenSecretBinding of ['DATABASE_URL', 'VAULT_TOKEN', 'OIDC_CLIENT_SECRET']) {
+      expect(worker).not.toContain(forbiddenSecretBinding);
+    }
+  });
 });

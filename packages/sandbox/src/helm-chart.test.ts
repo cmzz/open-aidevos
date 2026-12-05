@@ -14,6 +14,9 @@ const templateNames = [
   'worker-deployment.yaml',
   'networkpolicy-sandbox.yaml',
   'pdb.yaml',
+  'migration-job.yaml',
+  'workspace-pvc.yaml',
+  'ingress.yaml',
 ] as const;
 
 const legacyTemplateNames = [
@@ -197,6 +200,50 @@ describe('aidevos-open production Helm chart', () => {
 
     expect(worker).not.toContain('docker.sock');
     expect(worker).not.toContain('DATABASE_URL');
+    expect(worker).not.toContain('VAULT_TOKEN');
+    expect(worker).not.toContain('OIDC_CLIENT_SECRET');
+  });
+
+  it('wires writable state and production migration, PVC, ingress, S3, OIDC, and Vault settings', async () => {
+    const values = await readChartFile('values.yaml');
+    const controlPlane = await readTemplate('control-plane-deployment.yaml');
+    const worker = await readTemplate('worker-deployment.yaml');
+    const migration = await readTemplate('migration-job.yaml');
+    const workspacePvc = await readTemplate('workspace-pvc.yaml');
+    const ingress = await readTemplate('ingress.yaml');
+
+    expect(values).toContain('migrations:');
+    expect(values).toContain('persistence:');
+    expect(values).toContain('workspacePvc:');
+    expect(values).toContain('ingress:');
+    expect(values).toContain('objectStore:');
+    expect(values).toContain('mode: filesystem');
+    expect(values).toContain('oidcBrowser:');
+    expect(values).toContain('vault:');
+
+    for (const template of [controlPlane, worker]) {
+      expect(template).toContain('mountPath: /var/lib/aidevos');
+      expect(template).toContain('name: aidevos-data');
+      expect(template).toContain('name: OBJECT_STORE_MODE');
+      expect(template).toContain('name: OBJECT_STORE_ROOT');
+      expect(template).toContain('name: MIRROR_ROOT');
+      expect(template).toContain('name: OBJECT_STORE_ENDPOINT');
+      expect(template).toContain('name: OBJECT_STORE_ACCESS_KEY');
+      expect(template).toContain('name: OBJECT_STORE_SECRET_KEY');
+    }
+
+    expect(controlPlane).toContain('name: OIDC_CLIENT_ID');
+    expect(controlPlane).toContain('name: OIDC_CLIENT_SECRET');
+    expect(controlPlane).toContain('name: VAULT_ADDR');
+    expect(controlPlane).toContain('name: VAULT_TOKEN');
+    expect(migration).toContain('helm.sh/hook: pre-install,pre-upgrade');
+    expect(migration).toContain('- packages/db/dist/migrate.js');
+    expect(migration).toContain('runAsNonRoot: true');
+    expect(migration).toContain('- ALL');
+    expect(workspacePvc).toContain('kind: PersistentVolumeClaim');
+    expect(workspacePvc).toContain('name: {{ .Values.worker.workspacePvcName }}');
+    expect(ingress).toContain('kind: Ingress');
+    expect(ingress).toContain('name: {{ $.Release.Name }}-control-plane');
   });
 
   it('wires hmac/kms attestation, optional runtime, sandbox image, and PVC handoff', async () => {
@@ -291,5 +338,35 @@ describe('aidevos-open production Helm chart', () => {
       expect(resources.length).toBeGreaterThan(0);
       expect(new Set(identities).size).toBe(resources.length);
     }
+  });
+
+  it('renders the optional ingress and workspace PVC when explicitly enabled', async () => {
+    if (!(await findHelm())) return;
+
+    const { stdout } = await execFileAsync('helm', [
+      'template',
+      'aidevos-open',
+      chartDirectory,
+      '--namespace',
+      'aidevos-open',
+      '--values',
+      path.join(chartDirectory, 'values.yaml'),
+      '--set',
+      'ingress.enabled=true',
+      '--set',
+      'persistence.workspacePvc.create=true',
+    ]);
+    const resources = parseYamlDocuments(stdout);
+
+    expect(resources).toContainEqual({
+      apiVersion: 'networking.k8s.io/v1',
+      kind: 'Ingress',
+      name: 'aidevos-open',
+    });
+    expect(resources).toContainEqual({
+      apiVersion: 'v1',
+      kind: 'PersistentVolumeClaim',
+      name: 'aidevos-open-workspace',
+    });
   });
 });

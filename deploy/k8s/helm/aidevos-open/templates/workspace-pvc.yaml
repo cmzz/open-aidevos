@@ -1,0 +1,19 @@
+{{- if .Values.persistence.workspacePvc.create }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Values.worker.workspacePvcName }}
+  labels:
+    app.kubernetes.io/name: aidevos-open
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: sandbox-workspace
+spec:
+  accessModes:
+    {{- toYaml .Values.persistence.workspacePvc.accessModes | nindent 4 }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.workspacePvc.size }}
+  {{- with .Values.persistence.workspacePvc.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+{{- end }}
