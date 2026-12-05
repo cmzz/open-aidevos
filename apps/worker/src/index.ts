@@ -123,6 +123,7 @@ export interface ClaimedPayload {
       backend?: CoderBackendName;
       model?: string;
       modelRoute?: string;
+      gatewayRoute?: string;
       wireApi?: 'responses' | 'chat';
       readOnly?: boolean;
       commands?: string[];
@@ -534,16 +535,66 @@ function makeScratchDir(config: WorkerRuntimeConfig): string {
   return dir;
 }
 
-function buildGatewaySettings(
+export function resolveGatewayEndpointForRoute(
+  baseEndpoint: string | undefined,
+  backend: CoderBackendName,
+  gatewayRoute?: string,
+): string | undefined {
+  const trimmedRoute = gatewayRoute?.trim();
+  const normalizedRoute = trimmedRoute
+    ? trimmedRoute
+      .replace(/^\/?routes\//, '')
+      .replace(/^\/+|\/+$/g, '')
+    : undefined;
+  if (normalizedRoute !== undefined) {
+    if (!normalizedRoute || normalizedRoute.includes('/') || normalizedRoute.includes('..')) {
+      throw new Error('INVALID_GATEWAY_ROUTE: route ID must not contain path traversal');
+    }
+    if (!baseEndpoint) return undefined;
+    const origin = new URL(baseEndpoint).origin;
+    const routePath = `/routes/${encodeURIComponent(normalizedRoute)}`;
+    return backend === 'claude-code' ? `${origin}${routePath}` : `${origin}${routePath}/v1`;
+  }
+
+  if (!baseEndpoint) return undefined;
+  return backend === 'claude-code'
+    ? baseEndpoint.replace(/\/v1\/?$/, '')
+    : baseEndpoint;
+}
+
+function assertSupportedCoderBackend(backend: CoderBackendName | undefined): void {
+  if (backend === 'acp') {
+    throw new Error('UNSUPPORTED_CODER_BACKEND: acp backend is not implemented');
+  }
+}
+
+function resolveCliBackend(
+  backend: CoderBackendName,
+): Extract<CoderBackendName, 'claude-code' | 'codex' | 'opencode' | 'internal-cli'> {
+  assertSupportedCoderBackend(backend);
+  return backend === 'claude-code' ||
+    backend === 'codex' ||
+    backend === 'opencode' ||
+    backend === 'internal-cli'
+    ? backend
+    : 'codex';
+}
+
+export function buildGatewaySettings(
   config: WorkerRuntimeConfig,
   backend: CoderBackendName,
   model: string,
   modelRoute?: string,
+  gatewayRoute?: string,
+  wireApi?: 'responses' | 'chat',
 ) {
-  const gatewayEndpoint =
-    config.llmGatewayEndpoint && backend === 'claude-code'
-      ? config.llmGatewayEndpoint.replace(/\/v1\/?$/, '')
-      : config.llmGatewayEndpoint;
+  assertSupportedCoderBackend(backend);
+  const gatewayEndpoint = resolveGatewayEndpointForRoute(
+    config.llmGatewayEndpoint,
+    backend,
+    gatewayRoute,
+  );
+  const caBundleMount = process.env.LLM_GATEWAY_CA_BUNDLE?.trim() || undefined;
   const gatewayEnv = gatewayEndpoint
     ? buildGatewayRuntimeEnv(
         {
@@ -551,6 +602,7 @@ function buildGatewaySettings(
           protocol: backend === 'claude-code' ? 'anthropic-compatible' : 'openai-compatible',
           models: { [modelRoute ?? 'coding-primary']: model },
           auth: { kind: 'api_key', secretRef: 'gateway://managed' },
+          ...(caBundleMount ? { caBundleMount } : {}),
           network: 'private',
         },
         modelRoute ?? 'coding-primary',
@@ -567,7 +619,9 @@ function buildGatewaySettings(
     gatewayEndpoint,
     gatewayEnv,
     sentinelEnv,
-    wireApi: process.env.CODEX_WIRE_API === 'chat' ? ('chat' as const) : ('responses' as const),
+    wireApi:
+      wireApi ??
+      (process.env.CODEX_WIRE_API === 'chat' ? ('chat' as const) : ('responses' as const)),
   };
 }
 
@@ -702,6 +756,8 @@ export async function runWorkerOnce(options: {
 
   try {
     if (task.kind === 'agent') {
+      assertSupportedCoderBackend(task.input.backend);
+      assertSupportedCoderBackend(task.input.implementerBackend);
       if (task.input.role === 'investigate') {
         task.input.readOnly = true;
         const sourceRepo = project?.localRepoPath;
@@ -787,14 +843,15 @@ export async function runWorkerOnce(options: {
               : backend === 'opencode'
                 ? process.env.OPENCODE_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol'
                 : process.env.CODEX_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol');
-          const cliBackend =
-            backend === 'claude-code' ||
-            backend === 'codex' ||
-            backend === 'opencode' ||
-            backend === 'internal-cli'
-              ? backend
-              : 'codex';
-          const gateway = buildGatewaySettings(config, backend, resolvedModel, task.input.modelRoute);
+          const cliBackend = resolveCliBackend(backend);
+          const gateway = buildGatewaySettings(
+            config,
+            backend,
+            resolvedModel,
+            task.input.modelRoute,
+            task.input.gatewayRoute,
+            task.input.wireApi,
+          );
           const cliPlan = buildFreshContextCliPlan({
             backend: cliBackend,
             prompt: missionPrompt,
@@ -909,13 +966,7 @@ export async function runWorkerOnce(options: {
           task.input.implementerModel?.trim() ||
           process.env.DEFAULT_AGENT_MODEL?.trim() ||
           process.env.CODEX_MODEL?.trim();
-        const cliBackend =
-          reviewerBackend === 'claude-code' ||
-          reviewerBackend === 'codex' ||
-          reviewerBackend === 'opencode' ||
-          reviewerBackend === 'internal-cli'
-            ? reviewerBackend
-            : 'codex';
+        const cliBackend = resolveCliBackend(reviewerBackend);
         const missionPrompt = buildSpecAuditorMissionPrompt({
           workdir: reviewDir,
           specChangeKey: run.specChangeKey,
@@ -927,9 +978,11 @@ export async function runWorkerOnce(options: {
         });
         const gateway = buildGatewaySettings(
           config,
-          cliBackend,
+          reviewerBackend,
           reviewerModel,
           task.input.modelRoute,
+          task.input.gatewayRoute,
+          task.input.wireApi,
         );
         const cliPlan = buildFreshContextCliPlan({
           backend: cliBackend,
@@ -1130,11 +1183,15 @@ export async function runWorkerOnce(options: {
             : backend === 'opencode'
               ? process.env.OPENCODE_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol'
               : process.env.CODEX_MODEL ?? process.env.DEFAULT_AGENT_MODEL ?? 'auto/gpt-6.1-sol');
-        const cliBackend =
-          backend === 'claude-code' || backend === 'codex' || backend === 'opencode' || backend === 'internal-cli'
-            ? backend
-            : 'codex';
-        const gateway = buildGatewaySettings(config, backend, resolvedModel, task.input.modelRoute);
+        const cliBackend = resolveCliBackend(backend);
+        const gateway = buildGatewaySettings(
+          config,
+          backend,
+          resolvedModel,
+          task.input.modelRoute,
+          task.input.gatewayRoute,
+          task.input.wireApi,
+        );
         const cliPlan = buildFreshContextCliPlan({
           backend: cliBackend,
           prompt: missionPrompt,
