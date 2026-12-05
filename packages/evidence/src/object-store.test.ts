@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { FileSystemObjectStore, S3CompatibleObjectStore } from './object-store.js';
+import {
+  createObjectStoreFromEnv,
+  FileSystemObjectStore,
+  resolveS3ObjectStoreConfigFromEnv,
+  S3CompatibleObjectStore,
+} from './object-store.js';
 
 describe('012 ObjectStore (FileSystem + S3/MinIO SigV4)', () => {
   it('stores and verifies SHA-256 digests on FileSystemObjectStore fail-closed', async () => {
@@ -69,5 +74,91 @@ describe('012 ObjectStore (FileSystem + S3/MinIO SigV4)', () => {
     expect(ref.uri).toBe('s3://aidevos-evidence/attestations/r1-g1.json');
     const out = await s3.getJson<{ headSha: string }>(ref.uri, ref.sha256);
     expect(out.headSha).toBe('a'.repeat(40));
+  });
+
+  it('prefers OBJECT_STORE_* and falls back to legacy S3_* configuration', () => {
+    expect(
+      resolveS3ObjectStoreConfigFromEnv({
+        OBJECT_STORE_ENDPOINT: 'http://object-store.internal:9000',
+        OBJECT_STORE_BUCKET: 'object-store-bucket',
+        OBJECT_STORE_REGION: 'eu-central-1',
+        OBJECT_STORE_ACCESS_KEY: 'object-access',
+        OBJECT_STORE_SECRET_KEY: 'object-secret',
+        S3_ENDPOINT: 'http://legacy.internal:9000',
+        S3_BUCKET: 'legacy-bucket',
+        S3_REGION: 'us-west-2',
+        S3_ACCESS_KEY_ID: 'legacy-access',
+        S3_SECRET_ACCESS_KEY: 'legacy-secret',
+      }),
+    ).toEqual({
+      endpoint: 'http://object-store.internal:9000',
+      bucket: 'object-store-bucket',
+      region: 'eu-central-1',
+      accessKeyId: 'object-access',
+      secretAccessKey: 'object-secret',
+    });
+
+    expect(
+      resolveS3ObjectStoreConfigFromEnv({
+        S3_ENDPOINT: 'http://legacy.internal:9000',
+        S3_BUCKET: 'legacy-bucket',
+        S3_REGION: 'us-west-2',
+        S3_ACCESS_KEY_ID: 'legacy-access',
+        S3_SECRET_ACCESS_KEY: 'legacy-secret',
+      }),
+    ).toEqual({
+      endpoint: 'http://legacy.internal:9000',
+      bucket: 'legacy-bucket',
+      region: 'us-west-2',
+      accessKeyId: 'legacy-access',
+      secretAccessKey: 'legacy-secret',
+    });
+  });
+
+  it('fails closed when explicit S3 mode has incomplete configuration', () => {
+    expect(() =>
+      resolveS3ObjectStoreConfigFromEnv({
+        OBJECT_STORE_MODE: 's3',
+        OBJECT_STORE_ENDPOINT: 'http://object-store.internal:9000',
+        OBJECT_STORE_BUCKET: 'object-store-bucket',
+      }),
+    ).toThrow(
+      'S3 object store mode requires endpoint, bucket, access key, and secret key',
+    );
+  });
+
+  it('always honors explicit filesystem mode even when S3 variables exist', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-obj-mode-'));
+    try {
+      const store = createObjectStoreFromEnv(root, {
+        OBJECT_STORE_MODE: 'filesystem',
+        OBJECT_STORE_ENDPOINT: 'http://object-store.internal:9000',
+        OBJECT_STORE_BUCKET: 'object-store-bucket',
+        OBJECT_STORE_ACCESS_KEY: 'object-access',
+        OBJECT_STORE_SECRET_KEY: 'object-secret',
+      });
+      expect(store).toBeInstanceOf(FileSystemObjectStore);
+      expect(store.kind).toBe('filesystem');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('creates an S3 store from the shared validated env parser', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aidevos-obj-s3-mode-'));
+    try {
+      const store = createObjectStoreFromEnv(root, {
+        OBJECT_STORE_MODE: 's3',
+        OBJECT_STORE_ENDPOINT: 'http://object-store.internal:9000',
+        OBJECT_STORE_BUCKET: 'object-store-bucket',
+        OBJECT_STORE_REGION: 'eu-central-1',
+        OBJECT_STORE_ACCESS_KEY: 'object-access',
+        OBJECT_STORE_SECRET_KEY: 'object-secret',
+      });
+      expect(store).toBeInstanceOf(S3CompatibleObjectStore);
+      expect(store.kind).toBe('s3');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

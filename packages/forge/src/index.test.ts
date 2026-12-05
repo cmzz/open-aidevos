@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createRetryingFetchClient,
+  DefaultSecretResolver,
   type ForgeHttpClient,
   GitForgeRegistry,
   GiteaForgeAdapter,
@@ -18,6 +19,52 @@ import {
   resolveGitHubApiBase,
   resolveGitLabApiBase,
 } from './index.js';
+
+describe('DefaultSecretResolver Vault path allowlist', () => {
+  it('allows canonical mount prefixes and rejects sibling paths before fetching', async () => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(JSON.stringify({ data: { data: { token: 'project-token' } } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ) as typeof fetch;
+    const resolver = new DefaultSecretResolver(
+      {
+        VAULT_ADDR: 'https://vault.internal',
+        VAULT_TOKEN: 'vault-token',
+        VAULT_ALLOWED_PATH_PREFIXES: '/secret/forge/team-a/',
+      },
+      fetchImpl,
+    );
+
+    await expect(
+      resolver.resolve('vault://secret/forge/team-a/project#token'),
+    ).resolves.toBe('project-token');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    await expect(
+      resolver.resolve('vault://secret/forge/team-a-private/project#token'),
+    ).rejects.toThrow(/not allowed by VAULT_ALLOWED_PATH_PREFIXES/i);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when an explicitly configured allowlist has no entries', async () => {
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+    const resolver = new DefaultSecretResolver(
+      {
+        VAULT_ADDR: 'https://vault.internal',
+        VAULT_TOKEN: 'vault-token',
+        VAULT_ALLOWED_PATH_PREFIXES: ' , ',
+      },
+      fetchImpl,
+    );
+
+    await expect(
+      resolver.resolve('vault://secret/forge/team-a/project#token'),
+    ).rejects.toThrow(/not allowed by VAULT_ALLOWED_PATH_PREFIXES/i);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
 
 function expectedDeliveryId(
   forgeKind: string,

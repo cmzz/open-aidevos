@@ -242,6 +242,8 @@ function selectHighestEnterpriseRole(roles: EnterpriseRole[]): EnterpriseRole {
 
 function reportedTokenUsage(tokenUsage: {
   totalTokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
   promptTokens?: number;
   completionTokens?: number;
 } | undefined): number | null {
@@ -249,8 +251,8 @@ function reportedTokenUsage(tokenUsage: {
     Number.isSafeInteger(value) && (value ?? -1) >= 0 ? (value as number) : null;
   const totalTokens = validTokens(tokenUsage?.totalTokens);
   if (totalTokens !== null) return totalTokens;
-  const promptTokens = validTokens(tokenUsage?.promptTokens);
-  const completionTokens = validTokens(tokenUsage?.completionTokens);
+  const promptTokens = validTokens(tokenUsage?.inputTokens ?? tokenUsage?.promptTokens);
+  const completionTokens = validTokens(tokenUsage?.outputTokens ?? tokenUsage?.completionTokens);
   if (promptTokens === null && completionTokens === null) return null;
   return (promptTokens ?? 0) + (completionTokens ?? 0);
 }
@@ -1058,8 +1060,13 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
   const oidcStateStorage = createOidcStateStorage(pgPool);
   const resolveTokenForProject = async (proj: ProjectRecord): Promise<string> => {
     if (proj.forgeSecretRef) {
-      const resolved = await secretResolver.resolve(proj.forgeSecretRef).catch(() => '');
-      if (resolved) return resolved;
+      const resolved = await secretResolver.resolve(proj.forgeSecretRef);
+      if (!resolved.trim()) {
+        throw new Error(
+          `Forge secret reference resolved to an empty token for project ${proj.id} (fail-closed)`,
+        );
+      }
+      return resolved;
     }
     return process.env[`${proj.forgeKind.toUpperCase()}_TOKEN`] ?? '';
   };
@@ -1183,17 +1190,50 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
   ): Promise<string> => {
     const proj = await specStore.findProjectByForgeRepo(forgeKind, repo.instance, repo.id).catch(() => null);
     if (proj?.forgeSecretRef) {
-      const resolved = await secretResolver.resolve(proj.forgeSecretRef).catch(() => '');
-      if (resolved) return resolved;
+      const resolved = await secretResolver.resolve(proj.forgeSecretRef);
+      if (!resolved.trim()) {
+        throw new Error(
+          `Forge secret reference resolved to an empty token for project ${proj.id} (fail-closed)`,
+        );
+      }
+      return resolved;
     }
     return process.env[fallbackEnvVar] ?? '';
   };
 
+  const bundleResolver = (uri: string, expectedSha256?: string) =>
+    objectStore.getBytes(uri, expectedSha256);
   const forgeRegistry = new GitForgeRegistry()
-    .register(new GitHubForgeAdapter('github', (repo) => resolveProjectToken('github', repo, 'GITHUB_TOKEN')))
-    .register(new GitHubForgeAdapter('ghe', (repo) => resolveProjectToken('ghe', repo, 'GHE_TOKEN')))
-    .register(new GitLabForgeAdapter((repo) => resolveProjectToken('gitlab', repo, 'GITLAB_TOKEN')))
-    .register(new GiteaForgeAdapter((repo) => resolveProjectToken('gitea', repo, 'GITEA_TOKEN')));
+    .register(
+      new GitHubForgeAdapter(
+        'github',
+        (repo) => resolveProjectToken('github', repo, 'GITHUB_TOKEN'),
+        undefined,
+        bundleResolver,
+      ),
+    )
+    .register(
+      new GitHubForgeAdapter(
+        'ghe',
+        (repo) => resolveProjectToken('ghe', repo, 'GHE_TOKEN'),
+        undefined,
+        bundleResolver,
+      ),
+    )
+    .register(
+      new GitLabForgeAdapter(
+        (repo) => resolveProjectToken('gitlab', repo, 'GITLAB_TOKEN'),
+        undefined,
+        bundleResolver,
+      ),
+    )
+    .register(
+      new GiteaForgeAdapter(
+        (repo) => resolveProjectToken('gitea', repo, 'GITEA_TOKEN'),
+        undefined,
+        bundleResolver,
+      ),
+    );
   for (const custom of options.forgeAdapters ?? []) {
     forgeRegistry.register(custom);
   }
@@ -3547,6 +3587,19 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
       claimed.run.generation,
     );
     const candidateEvidence = evidence.find((e) => e.kind === 'candidate');
+    const prevEvidence =
+      claimed.run.generation > 1
+        ? await publisher.listEvidenceDurable(
+            claimed.run.orgId,
+            claimed.run.id,
+            claimed.run.generation - 1,
+          )
+        : [];
+    const prevCandidateEvidence =
+      claimed.run.generation > 1
+        ? prevEvidence.find((e) => e.kind === 'candidate')
+        : undefined;
+    const effectiveCandidate = candidateEvidence ?? prevCandidateEvidence;
     const issueIntakeId = claimed.run.issueIntakeId;
     let specAuthoringContext: ReturnType<
       typeof enrichSpecAuthoringClaimContext
@@ -3640,11 +3693,6 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     }> = [];
     if (claimed.run.generation > 1) {
       const prevGen = claimed.run.generation - 1;
-      const prevEvidence = await publisher.listEvidenceDurable(
-        claimed.run.orgId,
-        claimed.run.id,
-        prevGen,
-      );
       previousFailureFeedback = prevEvidence
         .filter((e) => e.kind === 'verification')
         .filter((e) => {
@@ -3685,7 +3733,8 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
           ...claimed.task,
           input: reviewInput,
         },
-        candidateBundleUri: candidateEvidence?.objectUri ?? null,
+        candidateBundleUri: effectiveCandidate?.objectUri ?? null,
+        candidateBundleDigest: effectiveCandidate?.objectSha ?? null,
         previousFailureFeedback,
         ...(specAuthoringContext
           ? {
@@ -3772,6 +3821,8 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
       output?: Record<string, unknown>;
       tokenUsage?: {
         totalTokens?: number;
+        inputTokens?: number;
+        outputTokens?: number;
         promptTokens?: number;
         completionTokens?: number;
       };

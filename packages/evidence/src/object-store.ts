@@ -109,6 +109,51 @@ export interface S3ObjectStoreConfig {
   fetchImpl?: typeof fetch;
 }
 
+function firstConfiguredValue(
+  primary: string | undefined,
+  fallback: string | undefined,
+): string | undefined {
+  return primary?.trim() || fallback?.trim() || undefined;
+}
+
+export function resolveS3ObjectStoreConfigFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): S3ObjectStoreConfig | null {
+  const mode = env.OBJECT_STORE_MODE?.trim().toLowerCase();
+  if (mode !== undefined && mode !== 's3' && mode !== 'filesystem') {
+    throw new Error('OBJECT_STORE_MODE must be filesystem or s3');
+  }
+  if (mode === 'filesystem') return null;
+
+  const endpoint = firstConfiguredValue(env.OBJECT_STORE_ENDPOINT, env.S3_ENDPOINT);
+  const bucket = firstConfiguredValue(env.OBJECT_STORE_BUCKET, env.S3_BUCKET);
+  const accessKeyId = firstConfiguredValue(
+    env.OBJECT_STORE_ACCESS_KEY,
+    env.S3_ACCESS_KEY_ID,
+  );
+  const secretAccessKey = firstConfiguredValue(
+    env.OBJECT_STORE_SECRET_KEY,
+    env.S3_SECRET_ACCESS_KEY,
+  );
+  if (!endpoint || !bucket || !accessKeyId || !secretAccessKey) {
+    if (mode === 's3') {
+      throw new Error(
+        'S3 object store mode requires endpoint, bucket, access key, and secret key',
+      );
+    }
+    return null;
+  }
+
+  return {
+    endpoint,
+    bucket,
+    region:
+      firstConfiguredValue(env.OBJECT_STORE_REGION, env.S3_REGION) ?? 'us-east-1',
+    accessKeyId,
+    secretAccessKey,
+  };
+}
+
 function hmac(key: Buffer | string, msg: string): Buffer {
   return crypto.createHmac('sha256', key).update(msg, 'utf8').digest();
 }
@@ -239,20 +284,11 @@ export class S3CompatibleObjectStore implements ObjectStore {
   }
 }
 
-export function createObjectStoreFromEnv(rootFallback: string): ObjectStore {
-  if (
-    process.env.S3_ENDPOINT &&
-    process.env.S3_BUCKET &&
-    process.env.S3_ACCESS_KEY_ID &&
-    process.env.S3_SECRET_ACCESS_KEY
-  ) {
-    return new S3CompatibleObjectStore({
-      endpoint: process.env.S3_ENDPOINT,
-      bucket: process.env.S3_BUCKET,
-      region: process.env.S3_REGION ?? 'us-east-1',
-      accessKeyId: process.env.S3_ACCESS_KEY_ID,
-      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
-    });
-  }
+export function createObjectStoreFromEnv(
+  rootFallback: string,
+  env: NodeJS.ProcessEnv = process.env,
+): ObjectStore {
+  const s3Config = resolveS3ObjectStoreConfigFromEnv(env);
+  if (s3Config) return new S3CompatibleObjectStore(s3Config);
   return new FileSystemObjectStore(rootFallback);
 }

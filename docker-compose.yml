@@ -152,7 +152,7 @@ services:
       # Task sandboxes NEVER receive /var/run/docker.sock, DB credentials, or Forge write keys.
       - /var/run/docker.sock:/var/run/docker.sock
       - object_store:/var/lib/aidevos/objects
-      - repo_mirrors:/var/lib/aidevos/mirrors:ro
+      - repo_mirrors:/var/lib/aidevos/mirrors
       - sandbox_workspaces:/var/lib/aidevos/workspaces
     environment:
       CONTROL_PLANE_URL: http://control-plane:4100
