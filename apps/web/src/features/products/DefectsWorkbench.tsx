@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useToast } from '../../components/ui/Toast';
+import { useWorkspace } from '../../lib/workspace';
 
 export interface DefectAttachment {
   id: string;
@@ -87,6 +88,7 @@ export function DefectsWorkbench({
   defects: DefectRecord[];
   onChanged: () => Promise<void>;
 }): React.ReactElement {
+  const { api } = useWorkspace();
   const { pushToast } = useToast();
   const [priorityFilter, setPriorityFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -128,27 +130,19 @@ export function DefectsWorkbench({
     if (!title.trim()) return;
     setBusy(true);
     try {
-      const res = await fetch(`/api/v1/requirements/${encodeURIComponent(slug)}/defects`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ title: title.trim(), description: description.trim(), priority }),
+      const defect = await api.createRequirementDefect(slug, {
+        title: title.trim(),
+        description: description.trim(),
+        priority,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '创建缺陷失败');
-      const defectId = data.defect.id as string;
+      const defectId = defect.id;
 
       for (const file of selectedFiles.slice(0, 8)) {
         const contentBase64 = await fileToBase64(file);
-        await fetch(
-          `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${defectId}/attachments`,
-          {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ filename: file.name, contentBase64 }),
-          },
-        );
+        await api.uploadDefectAttachment(slug, defectId, {
+          filename: file.name,
+          contentBase64,
+        });
       }
 
       setTitle('');
@@ -166,16 +160,9 @@ export function DefectsWorkbench({
 
   async function handleStatusChange(defectId: string, nextStatus: string) {
     try {
-      const res = await fetch(
-        `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${defectId}`,
-        {
-          method: 'PATCH',
-          credentials: 'include',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ status: nextStatus }),
-        },
-      );
-      if (!res.ok) throw new Error('更新状态失败');
+      await api.updateRequirementDefect(slug, defectId, {
+        status: nextStatus as DefectRecord['status'],
+      });
       pushToast('ok', `状态已更新为「${STATUS_LABELS[nextStatus] ?? nextStatus}」`);
       await onChanged();
     } catch (err) {
@@ -189,19 +176,10 @@ export function DefectsWorkbench({
     try {
       for (const file of Array.from(files).slice(0, 8)) {
         const contentBase64 = await fileToBase64(file);
-        const res = await fetch(
-          `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${defectId}/attachments`,
-          {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ filename: file.name, contentBase64 }),
-          },
-        );
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          throw new Error(data.error || '上传截图失败（限 PNG/JPEG/WebP/GIF 且最多 8 张）');
-        }
+        await api.uploadDefectAttachment(slug, defectId, {
+          filename: file.name,
+          contentBase64,
+        });
       }
       pushToast('ok', '缺陷截图已上传');
       await onChanged();
@@ -224,22 +202,10 @@ export function DefectsWorkbench({
           contentBase64: await fileToBase64(file),
         })),
       );
-      const res = await fetch(
-        `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${defectId}/comments`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            body: text || '（附截图）',
-            ...(attachments.length > 0 ? { attachments } : {}),
-          }),
-        },
-      );
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || '评论失败');
-      }
+      await api.createRequirementDefectComment(slug, defectId, {
+        body: text || '（附截图）',
+        ...(attachments.length > 0 ? { attachments } : {}),
+      });
       setCommentDrafts((prev) => ({ ...prev, [defectId]: '' }));
       setCommentFiles((prev) => ({ ...prev, [defectId]: [] }));
       pushToast('ok', '排查记录已添加');
@@ -256,16 +222,7 @@ export function DefectsWorkbench({
     if (!trimmed) return;
     setBusy(true);
     try {
-      const res = await fetch(
-        `/api/v1/requirements/${encodeURIComponent(slug)}/comments/${commentId}`,
-        {
-          method: 'PATCH',
-          credentials: 'include',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ body: trimmed }),
-        },
-      );
-      if (!res.ok) throw new Error('更新评论失败');
+      await api.updateRequirementComment(slug, commentId, { body: trimmed });
       setEditingCommentId(null);
       setEditingCommentBody('');
       pushToast('ok', '评论已更新');
@@ -280,11 +237,7 @@ export function DefectsWorkbench({
   async function handleDeleteComment(commentId: string) {
     setBusy(true);
     try {
-      const res = await fetch(
-        `/api/v1/requirements/${encodeURIComponent(slug)}/comments/${commentId}`,
-        { method: 'DELETE', credentials: 'include' },
-      );
-      if (!res.ok) throw new Error('删除评论失败');
+      await api.deleteRequirementComment(slug, commentId);
       pushToast('ok', '评论已删除');
       await onChanged();
     } catch (err) {
@@ -296,11 +249,7 @@ export function DefectsWorkbench({
 
   async function handleCopyForAi(defectId: string) {
     try {
-      const res = await fetch(
-        `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${defectId}/context`,
-        { credentials: 'include' },
-      );
-      const md = await res.text();
+      const md = await api.getRequirementDefectContext(slug, defectId);
       await navigator.clipboard.writeText(md);
       setCopiedId(defectId);
       pushToast('ok', '已复制缺陷上下文（Markdown）');
@@ -313,17 +262,7 @@ export function DefectsWorkbench({
   async function handleDispatchBugfix(defectId: string) {
     setDispatchingId(defectId);
     try {
-      const res = await fetch(
-        `/api/v1/requirements/${encodeURIComponent(slug)}/defects/${defectId}/dispatch-bugfix`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'content-type': 'application/json' },
-          body: '{}',
-        },
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || '派发修复计划失败');
+      const data = await api.dispatchDefectBugfix(slug, defectId);
       pushToast('ok', `已一键派发 Bugfix 交付计划（目标角色 ${data.targetMember?.repoRole ?? 'repo'}），缺陷已流转为处理中`);
       await onChanged();
     } catch (err) {

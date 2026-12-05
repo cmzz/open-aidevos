@@ -51,6 +51,7 @@ function ConsoleRoutes(): React.ReactElement {
           <Route path="/inbox" element={<ReviewQueuePage />} />
           <Route path="/products" element={<ProductsPage />} />
           <Route path="/plans" element={<PlansPage />} />
+          <Route path="/plans/:planId" element={<PlansPage />} />
           <Route path="/runs" element={<FleetPage />} />
           <Route path="/specs" element={<SpecsPage />} />
           <Route path="/issues" element={<Navigate to="/plans?tab=issues" replace />} />
