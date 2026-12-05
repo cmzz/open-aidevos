@@ -1,4 +1,5 @@
 import { buildControlPlaneApp } from './app.js';
+import type { OidcBrowserConfig } from './app.js';
 import type { OidcVerifierConfig } from './auth/oidc.js';
 
 function loadOidcConfigFromEnv(): OidcVerifierConfig | undefined {
@@ -26,6 +27,30 @@ function loadOidcConfigFromEnv(): OidcVerifierConfig | undefined {
   };
 }
 
+export function loadOidcBrowserConfigFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): OidcBrowserConfig | undefined {
+  const clientId = env.OIDC_CLIENT_ID;
+  const redirectUri = env.OIDC_REDIRECT_URI;
+  const authorizationEndpoint = env.OIDC_AUTHORIZATION_ENDPOINT;
+  if (!clientId || !redirectUri || !authorizationEndpoint) {
+    return undefined;
+  }
+  const scopes = (env.OIDC_SCOPES ?? '')
+    .split(/[,\s]+/)
+    .map((scope) => scope.trim())
+    .filter(Boolean);
+  return {
+    clientId,
+    redirectUri,
+    authorizationEndpoint,
+    tokenEndpoint: env.OIDC_TOKEN_ENDPOINT,
+    clientSecret: env.OIDC_CLIENT_SECRET,
+    scopes: scopes.length > 0 ? scopes : undefined,
+    postLoginRedirectUrl: env.OIDC_POST_LOGIN_REDIRECT_URL,
+  };
+}
+
 const host = process.env.HOST ?? '127.0.0.1';
 const port = Number(process.env.PORT ?? 4100);
 const oidcConfig = loadOidcConfigFromEnv();
@@ -46,6 +71,7 @@ if (process.env.AUTH_MODE === 'oidc' && !oidcConfig) {
 
 const app = buildControlPlaneApp({
   oidcConfig,
+  oidcBrowserConfig: loadOidcBrowserConfigFromEnv(),
   workerAuthToken: process.env.WORKER_AUTH_TOKEN,
   trackerWebhookSecrets,
   logger: true,

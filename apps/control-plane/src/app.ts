@@ -84,16 +84,18 @@ import {
 import {
   hasRequiredRole,
   verifyOidcBearerTokenAsync,
+  type EnterpriseRole,
   type OidcVerifierConfig,
   type VerifiedIdentity,
 } from './auth/oidc.js';
 import {
   AccountConflictError,
+  AccountDisabledError,
   AccountNotFoundError,
   LastOwnerError,
-  OidcStateStore,
   PERSONAL_ACCESS_TOKEN_PREFIX,
   createAccountRepository,
+  createOidcStateStorage,
   createPkcePair,
   generatePersonalAccessToken,
   generateSessionToken,
@@ -102,6 +104,7 @@ import {
   hashPassword,
   hashSessionToken,
   mapAccountRoleToEnterpriseRole,
+  mapEnterpriseRoleToAccountRole,
   serializeClearedSessionCookie,
   serializeSessionCookie,
   verifyPassword,
@@ -109,6 +112,7 @@ import {
   type AccountRepository,
   type AccountRole,
   type ApiTokenRecord,
+  type ProvisionOidcUserResult,
   type UserAccount,
 } from './auth/accounts.js';
 import { ControlPlaneOrchestrator } from './orchestrator-store.js';
@@ -190,10 +194,14 @@ export interface ControlPlaneApp extends FastifyInstance {
 export interface OidcBrowserConfig {
   authorizationEndpoint?: string;
   authorizationUrl?: string;
+  tokenEndpoint?: string;
   clientId: string;
   redirectUri: string;
+  clientSecret?: string;
   scopes?: string[];
   additionalParams?: Record<string, string>;
+  postLoginRedirectUrl?: string;
+  fetchImpl?: typeof fetch;
 }
 
 const DEFAULT_ORG_ID = '00000000-0000-0000-0000-000000000001';
@@ -210,6 +218,112 @@ const DEFAULT_CAPACITY_POLICY = {
 
 function isAccountRole(value: unknown): value is AccountRole {
   return value === 'owner' || value === 'maintainer' || value === 'reviewer' || value === 'viewer';
+}
+
+function selectHighestEnterpriseRole(roles: EnterpriseRole[]): EnterpriseRole {
+  const priority: Record<EnterpriseRole, number> = {
+    viewer: 1,
+    approver: 2,
+    operator: 3,
+    org_admin: 4,
+  };
+  return roles.reduce<EnterpriseRole>(
+    (highest, role) => (priority[role] > priority[highest] ? role : highest),
+    'viewer',
+  );
+}
+
+function readOidcProfileClaims(
+  idToken: string,
+  subject: string,
+): { email: string; displayName: string } {
+  const payloadSegment = idToken.split('.')[1] ?? '';
+  const padded = payloadSegment.replace(/-/g, '+').replace(/_/g, '/');
+  const payload = JSON.parse(
+    Buffer.from(padded + '='.repeat((4 - (padded.length % 4)) % 4), 'base64').toString('utf8'),
+  ) as {
+    email?: unknown;
+    name?: unknown;
+    preferred_username?: unknown;
+  };
+  const email =
+    typeof payload.email === 'string' && payload.email.trim() ? payload.email.trim() : subject;
+  const name =
+    typeof payload.name === 'string' && payload.name.trim()
+      ? payload.name.trim()
+      : typeof payload.preferred_username === 'string' && payload.preferred_username.trim()
+        ? payload.preferred_username.trim()
+        : email;
+  return { email, displayName: name };
+}
+
+function sanitizeOidcPostLoginRedirect(value?: string): string {
+  const fallback = '/';
+  if (!value || !value.startsWith('/') || value.startsWith('//')) {
+    return fallback;
+  }
+  try {
+    const base = new URL('https://oidc-post-login.invalid');
+    const resolved = new URL(value, base);
+    if (resolved.origin !== base.origin) {
+      return fallback;
+    }
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return fallback;
+  }
+}
+
+class OidcTokenExchangeError extends Error {}
+
+async function exchangeOidcAuthorizationCode(input: {
+  tokenEndpoint: string;
+  clientId: string;
+  clientSecret?: string;
+  redirectUri: string;
+  code: string;
+  codeVerifier: string;
+  fetchImpl?: typeof fetch;
+}): Promise<string> {
+  const form = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code: input.code,
+    redirect_uri: input.redirectUri,
+    client_id: input.clientId,
+    code_verifier: input.codeVerifier,
+  });
+  if (input.clientSecret) {
+    form.set('client_secret', input.clientSecret);
+  }
+
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(input.tokenEndpoint, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: form,
+    });
+  } catch {
+    throw new OidcTokenExchangeError('OIDC token endpoint request failed');
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new OidcTokenExchangeError('OIDC token endpoint returned invalid JSON');
+  }
+  if (!response.ok || !payload || typeof payload !== 'object') {
+    throw new OidcTokenExchangeError('OIDC token exchange failed');
+  }
+  const idToken = (payload as { id_token?: unknown }).id_token;
+  if (typeof idToken !== 'string' || !idToken) {
+    throw new OidcTokenExchangeError('OIDC token response did not contain id_token');
+  }
+  return idToken;
 }
 
 function lowestAccountRole(left: AccountRole, right: AccountRole): AccountRole {
@@ -919,7 +1033,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     : new InMemoryDeliveryPlanRepository();
   const accountRepository =
     options.accountRepository ?? createAccountRepository(pgPool);
-  const oidcStateStore = new OidcStateStore();
+  const oidcStateStorage = createOidcStateStorage(pgPool);
   const resolveTokenForProject = async (proj: ProjectRecord): Promise<string> => {
     if (proj.forgeSecretRef) {
       const resolved = await secretResolver.resolve(proj.forgeSecretRef).catch(() => '');
@@ -1959,7 +2073,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     }
     try {
       const pkce = createPkcePair();
-      const stateRecord = oidcStateStore.create(pkce.codeVerifier);
+      const stateRecord = await oidcStateStorage.create(pkce.codeVerifier);
       const authorizationUrl = new URL(authorizationEndpoint);
       authorizationUrl.searchParams.set('response_type', 'code');
       authorizationUrl.searchParams.set('client_id', config.clientId);
@@ -1984,17 +2098,94 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Control
     const query = request.query as Record<string, unknown>;
     const state = typeof query.state === 'string' ? query.state : '';
     const code = typeof query.code === 'string' ? query.code : '';
-    const stateRecord = oidcStateStore.consume(state);
+    const stateRecord = await oidcStateStorage.consume(state);
     if (!stateRecord || !code) {
       return reply.code(400).send({
         error: 'invalid_oidc_callback',
         message: 'OIDC state or authorization code is missing or invalid.',
       });
     }
-    return reply.code(501).send({
-      error: 'oidc_token_exchange_not_implemented',
-      message: 'OIDC token exchange is not configured; no identity was created.',
+
+    const config = options.oidcBrowserConfig;
+    const oidcConfig = options.oidcConfig;
+    if (!config?.tokenEndpoint || !oidcConfig) {
+      return reply.code(501).send({
+        error: 'oidc_token_exchange_not_configured',
+        message: 'OIDC token endpoint and verifier configuration are required.',
+      });
+    }
+
+    let idToken: string;
+    try {
+      idToken = await exchangeOidcAuthorizationCode({
+        tokenEndpoint: config.tokenEndpoint,
+        clientId: config.clientId,
+        clientSecret: config.clientSecret,
+        redirectUri: config.redirectUri,
+        code,
+        codeVerifier: stateRecord.codeVerifier,
+        fetchImpl: config.fetchImpl,
+      });
+    } catch {
+      return reply.code(401).send({
+        error: 'oidc_token_exchange_failed',
+        message: 'OIDC authorization code exchange failed.',
+      });
+    }
+
+    let identity: VerifiedIdentity;
+    try {
+      identity = await verifyOidcBearerTokenAsync(idToken, oidcConfig);
+    } catch {
+      return reply.code(401).send({
+        error: 'oidc_token_exchange_failed',
+        message: 'OIDC id_token verification failed.',
+      });
+    }
+
+    const profile = readOidcProfileClaims(idToken, identity.subject);
+    let provisioned: ProvisionOidcUserResult;
+    try {
+      provisioned = await accountRepository.provisionOidcUser({
+        provider: 'oidc',
+        subject: identity.subject,
+        email: profile.email,
+        displayName: profile.displayName,
+        orgId: identity.orgId,
+        role: mapEnterpriseRoleToAccountRole(selectHighestEnterpriseRole(identity.roles)),
+      });
+    } catch (error) {
+      if (error instanceof AccountDisabledError) {
+        return reply.code(403).send({
+          error: 'oidc_user_disabled',
+          message: 'The linked account is disabled.',
+        });
+      }
+      return reply.code(401).send({
+        error: 'oidc_identity_provisioning_failed',
+        message: 'OIDC identity could not be provisioned for the verified organization.',
+      });
+    }
+
+    const sessionToken = generateSessionToken();
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60_000).toISOString();
+    await accountRepository.createSession({
+      userId: provisioned.user.id,
+      activeOrgId: provisioned.membership.orgId,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt,
     });
+    reply.header(
+      'set-cookie',
+      serializeSessionCookie(sessionToken, {
+        expiresAt,
+        secure: process.env.NODE_ENV === 'production',
+      }),
+    );
+    return reply
+      .code(302)
+      .header('location', sanitizeOidcPostLoginRedirect(config.postLoginRedirectUrl))
+      .send();
   });
 
   app.get('/api/v1/auth/tokens', async (request, reply) => {

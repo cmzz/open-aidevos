@@ -105,6 +105,20 @@ export interface UpdateMemberInput {
   role: AccountRole;
 }
 
+export interface ProvisionOidcUserInput {
+  provider: string;
+  subject: string;
+  email: string;
+  displayName: string;
+  orgId: string;
+  role: AccountRole;
+}
+
+export interface ProvisionOidcUserResult {
+  user: UserAccount;
+  membership: AccountMembership;
+}
+
 export interface AccountRepository {
   isInitialized(): Promise<boolean>;
   setup(input: SetupAccountInput): Promise<SetupAccountResult>;
@@ -124,6 +138,7 @@ export interface AccountRepository {
   getMember(orgId: string, userId: string): Promise<AccountMembership | null>;
   listUserMemberships(userId: string): Promise<AccountMembership[]>;
   createMember(input: CreateMemberInput): Promise<{ user: UserAccount; membership: AccountMembership }>;
+  provisionOidcUser(input: ProvisionOidcUserInput): Promise<ProvisionOidcUserResult>;
   updateMember(input: UpdateMemberInput): Promise<AccountMembership>;
   deleteMember(orgId: string, userId: string): Promise<void>;
 }
@@ -143,6 +158,15 @@ export class AccountNotFoundError extends Error {
   constructor(message = 'Account record was not found') {
     super(message);
     this.name = 'AccountNotFoundError';
+  }
+}
+
+export class AccountDisabledError extends Error {
+  readonly code = 'account_disabled';
+
+  constructor(message = 'Account is disabled') {
+    super(message);
+    this.name = 'AccountDisabledError';
   }
 }
 
@@ -346,6 +370,11 @@ export interface OidcStateRecord {
   expiresAt: string;
 }
 
+export interface OidcStateStorage {
+  create(codeVerifier: string): Promise<OidcStateRecord>;
+  consume(state: string): Promise<OidcStateRecord | null>;
+}
+
 export class OidcStateStore {
   private readonly states = new Map<string, OidcStateRecord>();
 
@@ -402,6 +431,70 @@ export class OidcStateStore {
   }
 }
 
+interface OidcStateRow {
+  state: string;
+  code_verifier: string;
+  created_at: Date | string;
+  expires_at: Date | string;
+}
+
+export class PostgresOidcStateStore implements OidcStateStorage {
+  constructor(
+    private readonly pool: Pool,
+    private readonly ttlMs = 10 * 60_000,
+  ) {
+    if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+      throw new Error('OIDC state store TTL must be positive');
+    }
+  }
+
+  async create(codeVerifier: string): Promise<OidcStateRecord> {
+    createCodeChallenge(codeVerifier);
+    await this.pruneExpired();
+    const result = await this.pool.query<OidcStateRow>(
+      `INSERT INTO oidc_pkce_states (state, code_verifier, created_at, expires_at)
+       VALUES ($1, $2, now(), now() + ($3 * interval '1 second'))
+       RETURNING state, code_verifier, created_at, expires_at`,
+      [crypto.randomBytes(32).toString('base64url'), codeVerifier, this.ttlMs / 1_000],
+    );
+    return mapOidcStateRow(result.rows[0]!);
+  }
+
+  async consume(state: string): Promise<OidcStateRecord | null> {
+    if (!state) {
+      return null;
+    }
+    await this.pruneExpired();
+    const result = await this.pool.query<OidcStateRow>(
+      `DELETE FROM oidc_pkce_states
+       WHERE state = $1 AND expires_at > now()
+       RETURNING state, code_verifier, created_at, expires_at`,
+      [state],
+    );
+    return result.rows[0] ? mapOidcStateRow(result.rows[0]) : null;
+  }
+
+  private async pruneExpired(): Promise<void> {
+    await this.pool.query('DELETE FROM oidc_pkce_states WHERE expires_at <= now()');
+  }
+}
+
+class InMemoryOidcStateStorage implements OidcStateStorage {
+  private readonly store = new OidcStateStore();
+
+  async create(codeVerifier: string): Promise<OidcStateRecord> {
+    return this.store.create(codeVerifier);
+  }
+
+  async consume(state: string): Promise<OidcStateRecord | null> {
+    return this.store.consume(state);
+  }
+}
+
+export function createOidcStateStorage(pool?: Pool): OidcStateStorage {
+  return pool ? new PostgresOidcStateStore(pool) : new InMemoryOidcStateStorage();
+}
+
 function assertPassword(password: string): void {
   if (typeof password !== 'string' || password.length === 0 || password.length > 1_024) {
     throw new Error('Password must contain between 1 and 1024 characters');
@@ -439,6 +532,23 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+function normalizeOidcProvisioningInput(input: ProvisionOidcUserInput): Required<
+  Pick<ProvisionOidcUserInput, 'provider' | 'subject' | 'email' | 'displayName' | 'orgId'>
+> {
+  const provider = input.provider.trim();
+  const subject = input.subject.trim();
+  const email = normalizeEmail(input.email);
+  const displayName = input.displayName.trim();
+  const orgId = input.orgId.trim();
+  if (!provider || !subject || !email || !displayName || !orgId) {
+    throw new Error('OIDC provider, subject, email, displayName, and orgId are required');
+  }
+  if (orgId === 'default') {
+    throw new AccountNotFoundError('A verified organization id is required');
+  }
+  return { provider, subject, email, displayName, orgId };
+}
+
 function nowIso(): string {
   return new Date().toISOString();
 }
@@ -454,7 +564,9 @@ function accountError(error: unknown): never {
 export class InMemoryAccountRepository implements AccountRepository {
   private readonly users = new Map<string, UserAccount>();
   private readonly usersByEmail = new Map<string, string>();
+  private readonly identities = new Map<string, string>();
   private readonly memberships = new Map<string, AccountMembership>();
+  private readonly orgIds = new Set<string>();
   private readonly sessions = new Map<string, AccountSession>();
   private readonly apiTokens = new Map<string, ApiTokenRecord>();
 
@@ -466,6 +578,7 @@ export class InMemoryAccountRepository implements AccountRepository {
     if (this.users.size > 0) {
       throw new AccountConflictError('Initial account setup has already been completed');
     }
+    this.orgIds.add(input.orgId);
     return this.createInitialAccount(input);
   }
 
@@ -671,6 +784,60 @@ export class InMemoryAccountRepository implements AccountRepository {
     };
   }
 
+  async provisionOidcUser(input: ProvisionOidcUserInput): Promise<ProvisionOidcUserResult> {
+    const normalized = normalizeOidcProvisioningInput(input);
+    const identityKey = this.identityKey(normalized.provider, normalized.subject);
+    let userId = this.identities.get(identityKey);
+    let user = userId ? this.users.get(userId) : undefined;
+
+    if (!user) {
+      userId = this.usersByEmail.get(normalized.email);
+      user = userId ? this.users.get(userId) : undefined;
+    }
+
+    if (!user) {
+      const createdAt = nowIso();
+      user = {
+        id: crypto.randomUUID(),
+        email: normalized.email,
+        displayName: normalized.displayName,
+        passwordHash: null,
+        status: 'active',
+        createdAt,
+        updatedAt: createdAt,
+      };
+      this.users.set(user.id, user);
+      this.usersByEmail.set(user.email, user.id);
+    }
+
+    if (user.status !== 'active') {
+      throw new AccountDisabledError();
+    }
+
+    this.identities.set(identityKey, user.id);
+    this.orgIds.add(normalized.orgId);
+    const membershipKey = this.membershipKey(normalized.orgId, user.id);
+    const current = this.memberships.get(membershipKey);
+    const membership: AccountMembership = current
+      ? {
+          ...current,
+          role: input.role,
+          updatedAt: nowIso(),
+        }
+      : {
+          orgId: normalized.orgId,
+          userId: user.id,
+          role: input.role,
+          createdAt: nowIso(),
+          updatedAt: nowIso(),
+        };
+    this.memberships.set(membershipKey, membership);
+    return {
+      user: { ...user },
+      membership: { ...membership },
+    };
+  }
+
   async updateMember(input: UpdateMemberInput): Promise<AccountMembership> {
     const key = this.membershipKey(input.orgId, input.userId);
     const membership = this.memberships.get(key);
@@ -744,6 +911,10 @@ export class InMemoryAccountRepository implements AccountRepository {
 
   private membershipKey(orgId: string, userId: string): string {
     return `${orgId}:${userId}`;
+  }
+
+  private identityKey(provider: string, subject: string): string {
+    return JSON.stringify([provider, subject]);
   }
 
   private tokenKey(orgId: string, tokenId: string): string {
@@ -1105,6 +1276,77 @@ export class PostgresAccountRepository implements AccountRepository {
     }
   }
 
+  async provisionOidcUser(input: ProvisionOidcUserInput): Promise<ProvisionOidcUserResult> {
+    const normalized = normalizeOidcProvisioningInput(input);
+    try {
+      return await withOrgTransaction(this.pool, normalized.orgId, async (client) => {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+          JSON.stringify([normalized.provider, normalized.subject]),
+        ]);
+        await client.query(
+          `INSERT INTO orgs (id, slug) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`,
+          [normalized.orgId, `org-${normalized.orgId}`],
+        );
+
+        const identityResult = await client.query<{ user_id: string }>(
+          `SELECT user_id FROM user_identities WHERE provider = $1 AND subject = $2`,
+          [normalized.provider, normalized.subject],
+        );
+        let userId = identityResult.rows[0]?.user_id;
+        let user: UserAccount | undefined;
+
+        if (userId) {
+          const userResult = await client.query<UserRow>(
+            'SELECT * FROM users WHERE id = $1',
+            [userId],
+          );
+          user = userResult.rows[0] ? mapUserRow(userResult.rows[0]) : undefined;
+        } else {
+          const userResult = await client.query<UserRow>(
+            'SELECT * FROM users WHERE email = $1',
+            [normalized.email],
+          );
+          user = userResult.rows[0] ? mapUserRow(userResult.rows[0]) : undefined;
+          userId = user?.id;
+        }
+
+        if (!user) {
+          user = await this.insertUser(client, {
+            email: normalized.email,
+            displayName: normalized.displayName,
+            passwordHash: null,
+          }, nowIso());
+          userId = user.id;
+        }
+
+        if (user.status !== 'active' || !userId) {
+          throw new AccountDisabledError();
+        }
+
+        await client.query(
+          `INSERT INTO user_identities (user_id, provider, subject)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (provider, subject) DO NOTHING`,
+          [userId, normalized.provider, normalized.subject],
+        );
+        const membershipResult = await client.query<MembershipRow>(
+          `INSERT INTO org_memberships (org_id, user_id, role)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (org_id, user_id)
+           DO UPDATE SET role = EXCLUDED.role, updated_at = now()
+           RETURNING *`,
+          [normalized.orgId, userId, input.role],
+        );
+        return {
+          user,
+          membership: mapMembershipRow(membershipResult.rows[0]!),
+        };
+      });
+    } catch (error) {
+      return accountError(error);
+    }
+  }
+
   async updateMember(input: UpdateMemberInput): Promise<AccountMembership> {
     return withOrgTransaction(this.pool, input.orgId, async (client) => {
       const currentResult = await client.query<{ role: AccountRole }>(
@@ -1258,6 +1500,15 @@ function mapApiTokenRow(row: ApiTokenRow, tokenHash = ''): ApiTokenRecord {
     revokedAt: toDateOrNull(row.revoked_at),
     createdAt: toIso(row.created_at),
     lastUsedAt: toDateOrNull(row.last_used_at),
+  };
+}
+
+function mapOidcStateRow(row: OidcStateRow): OidcStateRecord {
+  return {
+    state: row.state,
+    codeVerifier: row.code_verifier,
+    createdAt: toIso(row.created_at),
+    expiresAt: toIso(row.expires_at),
   };
 }
 
