@@ -63,19 +63,63 @@ export interface AuditEventRecord {
   createdAt: string;
 }
 
+export type PersistenceErrorReporter = (operation: string, error: unknown) => void;
+
+export interface TrustedEvidenceAndPublisherOptions {
+  objectStore?: ObjectStore;
+  pgRepo?: PgOrchestrationRepository | null;
+  onPersistenceError?: PersistenceErrorReporter;
+  maxMemoryEntries?: number;
+}
+
 export class TrustedEvidenceAndPublisher {
   private readonly evidence: StoredEvidenceRecord[] = [];
   private readonly pullRequests = new Map<string, StoredPullRequest>();
   private readonly auditEvents: AuditEventRecord[] = [];
   private auditSeq = 0;
+  private readonly deps: TrustedEvidenceAndPublisherOptions;
+  private readonly onPersistenceError: PersistenceErrorReporter;
+  private readonly maxMemoryEntries: number;
 
-  constructor(
-    private readonly attestor: Attestor,
-    private readonly deps: {
-      objectStore?: ObjectStore;
-      pgRepo?: PgOrchestrationRepository | null;
-    } = {},
-  ) {}
+  constructor(private readonly attestor: Attestor, options: TrustedEvidenceAndPublisherOptions = {}) {
+    if (
+      options.pgRepo &&
+      options.maxMemoryEntries !== undefined &&
+      (!Number.isInteger(options.maxMemoryEntries) || options.maxMemoryEntries < 0)
+    ) {
+      throw new RangeError('maxMemoryEntries must be a non-negative integer');
+    }
+    this.deps = options;
+    this.onPersistenceError = options.onPersistenceError ?? console.error;
+    this.maxMemoryEntries = options.pgRepo
+      ? options.maxMemoryEntries ?? 2000
+      : Number.POSITIVE_INFINITY;
+  }
+
+  private reportPersistenceError(operation: string, error: unknown): void {
+    this.onPersistenceError(operation, error);
+  }
+
+  private trimMemoryCaches(): void {
+    if (!this.deps.pgRepo) return;
+    if (this.evidence.length > this.maxMemoryEntries) {
+      this.evidence.splice(0, this.evidence.length - this.maxMemoryEntries);
+    }
+    if (this.auditEvents.length > this.maxMemoryEntries) {
+      this.auditEvents.splice(0, this.auditEvents.length - this.maxMemoryEntries);
+    }
+    while (this.pullRequests.size > this.maxMemoryEntries) {
+      const oldestKey = this.pullRequests.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.pullRequests.delete(oldestKey);
+    }
+  }
+
+  private cachePullRequest(key: string, pullRequest: StoredPullRequest): void {
+    this.pullRequests.delete(key);
+    this.pullRequests.set(key, pullRequest);
+    this.trimMemoryCaches();
+  }
 
   recordEvidence(
     record: Omit<StoredEvidenceRecord, 'id' | 'createdAt'>,
@@ -104,8 +148,11 @@ export class TrustedEvidenceAndPublisher {
           objectUri: saved.objectUri,
           envelope: saved.envelope ?? (saved.payload as unknown as SignatureEnvelope | null) ?? null,
         })
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          this.reportPersistenceError('recordEvidence', error);
+        });
     }
+    this.trimMemoryCaches();
     return saved;
   }
 
@@ -232,8 +279,11 @@ export class TrustedEvidenceAndPublisher {
           actorSubject: input.actorSubject,
           payload: input.payload,
         })
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          this.reportPersistenceError('appendAudit', error);
+        });
     }
+    this.trimMemoryCaches();
     return evt;
   }
 
@@ -262,10 +312,16 @@ export class TrustedEvidenceAndPublisher {
   }
 
   async markPullRequestState(orgId: string, runId: string, generation: number, state: PrState): Promise<void> {
-    const pr = this.pullRequests.get(`${orgId}:${runId}:g${generation}`);
-    if (pr) pr.state = state;
+    const prKey = `${orgId}:${runId}:g${generation}`;
+    const pr = this.pullRequests.get(prKey);
+    if (pr) {
+      pr.state = state;
+      this.cachePullRequest(prKey, pr);
+    }
     if (this.deps.pgRepo) {
-      await this.deps.pgRepo.markPullRequestState(orgId, runId, generation, state).catch(() => undefined);
+      await this.deps.pgRepo.markPullRequestState(orgId, runId, generation, state).catch((error: unknown) => {
+        this.reportPersistenceError('markPullRequestState', error);
+      });
     }
   }
 
@@ -364,9 +420,11 @@ export class TrustedEvidenceAndPublisher {
         state: 'intent',
         createdAt: new Date().toISOString(),
       };
-      this.pullRequests.set(prKey, pr);
+      this.cachePullRequest(prKey, pr);
       if (this.deps.pgRepo) {
-        await this.deps.pgRepo.upsertPullRequestIntent(pr).catch(() => undefined);
+        await this.deps.pgRepo.upsertPullRequestIntent(pr).catch((error: unknown) => {
+          this.reportPersistenceError('upsertPullRequestIntent', error);
+        });
       }
     }
 
@@ -400,9 +458,11 @@ export class TrustedEvidenceAndPublisher {
     }
 
     pr.state = 'reconciling';
-    this.pullRequests.set(prKey, pr);
+    this.cachePullRequest(prKey, pr);
     if (this.deps.pgRepo) {
-      await this.deps.pgRepo.upsertPullRequestIntent(pr).catch(() => undefined);
+      await this.deps.pgRepo.upsertPullRequestIntent(pr).catch((error: unknown) => {
+        this.reportPersistenceError('upsertPullRequestIntent', error);
+      });
     }
 
     const proofBody = [
@@ -443,9 +503,11 @@ export class TrustedEvidenceAndPublisher {
     pr.externalId = review.id;
     pr.url = review.url;
     pr.state = 'open';
-    this.pullRequests.set(prKey, pr);
+    this.cachePullRequest(prKey, pr);
     if (this.deps.pgRepo) {
-      await this.deps.pgRepo.upsertPullRequestIntent(pr).catch(() => undefined);
+      await this.deps.pgRepo.upsertPullRequestIntent(pr).catch((error: unknown) => {
+        this.reportPersistenceError('upsertPullRequestIntent', error);
+      });
     }
 
     this.appendAudit({

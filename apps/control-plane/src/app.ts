@@ -178,6 +178,15 @@ export interface ControlPlaneOptions {
   logger?: boolean;
 }
 
+export interface LeaseReapResult {
+  reapedTaskIds: string[];
+  pgReaped: number;
+}
+
+export interface ControlPlaneApp extends FastifyInstance {
+  reapExpiredLeasesInternal(): Promise<LeaseReapResult>;
+}
+
 export interface OidcBrowserConfig {
   authorizationEndpoint?: string;
   authorizationUrl?: string;
@@ -870,7 +879,7 @@ function buildDefaultAttestor(): Attestor {
   return new HmacKeyringAttestor(keyId, { [keyId]: hmacSecret });
 }
 
-export function buildControlPlaneApp(options: ControlPlaneOptions = {}): FastifyInstance {
+export function buildControlPlaneApp(options: ControlPlaneOptions = {}): ControlPlaneApp {
   const configuredAuthMode = process.env.AUTH_MODE;
   const authMode =
     options.authMode ??
@@ -938,7 +947,16 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
     leaseReaps: 0,
   };
 
-  const app = Fastify({ logger: options.logger ?? false, routerOptions: { maxParamLength: 1024 } });
+  const reapExpiredLeasesInternal = async (): Promise<LeaseReapResult> => {
+    const out = await orchestrator.reapExpiredLeases();
+    metrics.leaseReaps += out.reapedTaskIds.length + out.pgReaped;
+    return out;
+  };
+
+  const app = Object.assign(
+    Fastify({ logger: options.logger ?? false, routerOptions: { maxParamLength: 1024 } }),
+    { reapExpiredLeasesInternal },
+  );
   const verifiedIdentities = new WeakMap<object, VerifiedIdentity>();
   const requestAuth = new WeakMap<
     object,
@@ -3640,9 +3658,7 @@ export function buildControlPlaneApp(options: ControlPlaneOptions = {}): Fastify
   });
 
   app.post('/api/v1/admin/reap-leases', async () => {
-    const out = await orchestrator.reapExpiredLeases();
-    metrics.leaseReaps += out.reapedTaskIds.length + out.pgReaped;
-    return out;
+    return reapExpiredLeasesInternal();
   });
 
   // 016: Cross-model adversarial review gate evaluation endpoint

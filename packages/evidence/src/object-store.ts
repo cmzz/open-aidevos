@@ -28,6 +28,10 @@ function sanitizeKey(key: string): string {
   return normalized;
 }
 
+function isWithinRoot(target: string, root: string): boolean {
+  return target === root || target.startsWith(root + path.sep);
+}
+
 /**
  * Content-addressed filesystem ObjectStore for local dev & Compose shared volumes.
  * Verifies SHA-256 on reads (fail-closed against tampering/corruption).
@@ -46,7 +50,7 @@ export class FileSystemObjectStore implements ObjectStore {
     const digest = sha256Hex(buf);
     const safeKey = sanitizeKey(key);
     const target = path.resolve(this.root, safeKey);
-    if (!target.startsWith(this.root + path.sep) && target !== this.root) {
+    if (!isWithinRoot(target, this.root)) {
       throw new Error(`ObjectStore path escape blocked: ${key}`);
     }
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -69,8 +73,16 @@ export class FileSystemObjectStore implements ObjectStore {
       throw new Error(`FileSystemObjectStore cannot read non-file URI: ${uri}`);
     }
     const target = path.resolve(uri.slice('file://'.length));
+    if (!isWithinRoot(target, this.root)) {
+      throw new Error(`ObjectStore path escape blocked: ${uri}`);
+    }
     if (!fs.existsSync(target)) {
       throw new Error(`Object not found at ${target}`);
+    }
+    const realRoot = fs.realpathSync(this.root);
+    const realTarget = fs.realpathSync(target);
+    if (!isWithinRoot(realTarget, realRoot)) {
+      throw new Error(`ObjectStore path escape blocked: ${uri}`);
     }
     const buf = fs.readFileSync(target);
     if (expectedSha256) {
